@@ -12,3 +12,6 @@ go.work.sum
 
 # build_css.sh may drop a local Tailwind CLI here; it is never part of a release
 node_modules
+
+# Task prompt for the P2P hybrid phase (local only)
+jacred-pg-p2p-prompt.md

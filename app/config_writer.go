@@ -92,6 +92,39 @@ func MarshalYAML(cfg Config) string {
 	writeIndented(&b, 2, "max_conns", cfg.Postgres.MaxConns)
 	b.WriteString("\n")
 
+	// Hybrid P2P node: DHT participant, metadata spider, BEP 44 federation
+	b.WriteString("p2p:\n")
+	writeIndented(&b, 2, "enable", cfg.P2P.Enable)
+	writeIndented(&b, 2, "listen_port", cfg.P2P.ListenPort)
+	writeIndented(&b, 2, "external_addr", cfg.P2P.ExternalAddr)
+	writeIndented(&b, 2, "max_peers_cache", cfg.P2P.MaxPeersCache)
+	writeIndented(&b, 2, "state_dir", cfg.P2P.StateDir)
+	writeIndented(&b, 2, "routing_file", cfg.P2P.RoutingFile)
+	b.WriteString("  spider:\n")
+	writeIndented(&b, 4, "enable", cfg.P2P.Spider.Enable)
+	writeIndented(&b, 4, "workers", cfg.P2P.Spider.Workers)
+	writeIndented(&b, 4, "queue_size", cfg.P2P.Spider.QueueSize)
+	writeIndented(&b, 4, "max_concurrent", cfg.P2P.Spider.MaxConcurrent)
+	writeIndented(&b, 4, "metadata_timeout", cfg.P2P.Spider.MetadataTimeout)
+	b.WriteString("  federation:\n")
+	writeIndented(&b, 4, "enable", cfg.P2P.Federation.Enable)
+	if len(cfg.P2P.Federation.BootstrapPeers) == 0 {
+		b.WriteString("    bootstrap_peers: []\n")
+	} else {
+		quoted := make([]string, 0, len(cfg.P2P.Federation.BootstrapPeers))
+		for _, p := range cfg.P2P.Federation.BootstrapPeers {
+			quoted = append(quoted, strconv.Quote(p))
+		}
+		// Written raw: yamlScalar would quote the brackets and the list would
+		// read back as one long address.
+		b.WriteString("    bootstrap_peers: [" + strings.Join(quoted, ", ") + "]\n")
+	}
+	writeIndented(&b, 4, "publish_interval", cfg.P2P.Federation.PublishInterval)
+	writeIndented(&b, 4, "subscribe_interval", cfg.P2P.Federation.SubscribeInterval)
+	writeIndented(&b, 4, "items_per_bundle", cfg.P2P.Federation.ItemsPerBundle)
+	writeIndented(&b, 4, "bundle_ttl", cfg.P2P.Federation.BundleTTL)
+	b.WriteString("\n")
+
 	// Torznab XML endpoints
 	b.WriteString("torznab:\n")
 	writeIndented(&b, 2, "enable", cfg.Torznab.Enable)

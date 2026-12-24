@@ -1,0 +1,186 @@
+package p2p
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/anacrolix/dht/v2"
+	"github.com/anacrolix/torrent/metainfo"
+
+	"jacred/app"
+)
+
+// freeUDPPort returns a port the kernel just handed out. There is a window
+// between closing the probe socket and the DHT server binding it, which is
+// why the test retries New() instead of trusting the port blindly.
+func freeUDPPort(t *testing.T) int {
+	t.Helper()
+	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("probe udp: %v", err)
+	}
+	port := conn.LocalAddr().(*net.UDPAddr).Port
+	_ = conn.Close()
+	return port
+}
+
+func newTestEngine(t *testing.T, store Store) *Node {
+	t.Helper()
+	settings := app.P2PSettings{
+		Enable:       true,
+		ExternalAddr: "203.0.113.9:6881",
+		StateDir:     t.TempDir(),
+		Spider:       app.P2PSpiderSettings{Enable: true},
+		Federation:   app.P2PFederationSettings{Enable: true},
+	}
+	// No network in a unit test: the routing table starts empty and bootstrap
+	// is a no-op.
+	noBootstrap := func() ([]dht.Addr, error) { return nil, nil }
+	var n *Node
+	var err error
+	for i := 0; i < 5; i++ {
+		settings.ListenPort = freeUDPPort(t)
+		n, err = New(Config{
+			Settings:  settings,
+			Store:     store,
+			Logf:      func(string, ...any) {},
+			Bootstrap: noBootstrap,
+		})
+		if err == nil {
+			break
+		}
+	}
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return n
+}
+
+func TestNewLoadsIndexAndReportsStatus(t *testing.T) {
+	store := newFakeStore()
+	h := hashOf(31)
+	if _, err := store.UpsertRecords([]Record{{Btih: h, Title: "Фильм", Name: "Фильм"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	n := newTestEngine(t, store)
+	defer n.Close()
+
+	if !n.Known(h) {
+		t.Fatal("an indexed info-hash is not in the RAM set after New")
+	}
+	st := n.Status()
+	if st.KnownHashes != 1 {
+		t.Errorf("KnownHashes = %d, want 1", st.KnownHashes)
+	}
+	if st.ListenAddr == "" {
+		t.Error("status does not name the listen address")
+	}
+	if len(st.PublicKey) != 64 {
+		t.Errorf("PublicKey = %q, want 64 hex chars", st.PublicKey)
+	}
+	if !strings.Contains(st.ExternalAddr, "203.0.113.9") {
+		t.Errorf("ExternalAddr = %q", st.ExternalAddr)
+	}
+
+	// The JSON shape is what the settings page reads: keep the key names.
+	b, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("marshal status: %v", err)
+	}
+	for _, key := range []string{
+		`"listen_addr"`, `"external_addr"`, `"public_key"`, `"node_id"`, `"routing_nodes"`,
+		`"known_hashes"`, `"cached_peers"`, `"cached_hashes"`, `"inbound_queries"`,
+		`"get_peers_asked"`, `"get_peers_private_denied"`, `"uptime"`, `"spider"`, `"federation"`,
+	} {
+		if !strings.Contains(string(b), key) {
+			t.Errorf("status JSON lacks %s", key)
+		}
+	}
+	if strings.Contains(string(b), `"private"`) {
+		t.Errorf("status leaks internals: %s", b)
+	}
+}
+
+// A private record must never be handed to a get_peers, and a hash nobody ever
+// announced must not be either: the answer is the cached addresses and nothing
+// more.
+func TestPeerStoreOnlyServesCachedPeers(t *testing.T) {
+	store := newFakeStore()
+	n := newTestEngine(t, store)
+	defer n.Close()
+
+	h := hashOf(32)
+	ih := metainfo.Hash(h)
+	if got := n.peerStore.GetPeers(ih); len(got) != 0 {
+		t.Fatalf("peer store claims peers for an unknown hash: %v", got)
+	}
+	ap := addrPort(t, "198.51.100.4:51413")
+	n.peers.Add(h, ap)
+	got := n.peerStore.GetPeers(ih)
+	if len(got) != 1 {
+		t.Fatalf("GetPeers = %v, want one address", got)
+	}
+	if got[0].Port != 51413 || got[0].IP.String() != "198.51.100.4" {
+		t.Fatalf("GetPeers = %+v, want 198.51.100.4:51413", got[0])
+	}
+
+	// A private torrent is never answered, whatever the cache holds.
+	n.known.Add(h, true)
+	if got := n.peerStore.GetPeers(ih); len(got) != 0 {
+		t.Fatalf("GetPeers for a private torrent = %v", got)
+	}
+}
+
+// CheckPort must answer "unknown" rather than "closed" when there is nobody to
+// ask: a fresh node cannot know how the internet sees it.
+func TestCheckPortWithoutPeers(t *testing.T) {
+	store := newFakeStore()
+	n := newTestEngine(t, store)
+	defer n.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	st := n.CheckPort(ctx)
+	if st.ListenPort == 0 {
+		t.Fatal("CheckPort did not name the listening port")
+	}
+	if st.ObservedAddr != "" {
+		t.Fatalf("ObservedAddr = %q with an empty routing table", st.ObservedAddr)
+	}
+	if st.OK {
+		t.Fatal("CheckPort reports OK without any evidence of reachability")
+	}
+	if st.Note == "" {
+		t.Fatal("CheckPort gave no explanation")
+	}
+}
+
+func TestFederationStatsReflectConfig(t *testing.T) {
+	store := newFakeStore()
+	n := newTestEngine(t, store)
+	defer n.Close()
+
+	st := n.Status().Federation
+	if !st.PublishEnabled || !st.SubscribeEnabled {
+		t.Fatalf("federation flags = %+v, want both enabled", st)
+	}
+	if st.Cursor != 0 || st.Peers != 0 {
+		t.Fatalf("fresh node federation = %+v, want zero cursor and no peers", st)
+	}
+}
+
+func TestNodeCloseIsIdempotent(t *testing.T) {
+	store := newFakeStore()
+	n := newTestEngine(t, store)
+	if err := n.Close(); err != nil {
+		t.Fatalf("first Close: %v", err)
+	}
+	if err := n.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+}

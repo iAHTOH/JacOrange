@@ -187,6 +187,35 @@ postgres:
   dsn: ""
   max_conns: 15
 
+# ── Hybrid P2P node (see internal/p2p) ────────────────────────────────────────
+# The local DHT participant, the ut_metadata spider and the BEP 44 federation.
+# Needs postgres.enable: only the info-hash-keyed schema can hold a torrent no
+# tracker indexes. external_addr is what the outside world sees ("host:port");
+# it is also the &x.pe= hint put into the magnets handed to clients, so a
+# client can reach this node even when every tracker is blocked.
+
+p2p:
+  enable: false
+  listen_port: 6881
+  external_addr: ""
+  max_peers_cache: 500000
+  state_dir: "Data/p2p"
+  routing_file: ""
+  spider:
+    enable: true
+    workers: 25
+    queue_size: 4096
+    max_concurrent: 25
+    metadata_timeout: "12s"
+  federation:
+    enable: false
+    bootstrap_peers: []
+    publish_interval: "15m"
+    # How often subscribed peers are polled for a newer delta.
+    subscribe_interval: "5m"
+    items_per_bundle: 10
+    bundle_ttl: "168h"
+
 # ── Multi-instance sync ───────────────────────────────────────────────────────
 # Pull torrent data from another jacred instance running elsewhere.
 

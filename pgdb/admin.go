@@ -14,7 +14,7 @@ import (
 // work with either backend. Where the file backend inspects a bucket file, the
 // PostgreSQL backend asks the same question in SQL.
 
-// SaveChangesToFile is a no-op: in PostgreSQL mode every bucket write is already
+// SaveChangesToFile is a no-op: in PostgreSQL mode every write is already
 // durable, so the periodic masterDb.bz save (and the .gz flush behind it) has
 // nothing to do.
 func (db *DB) SaveChangesToFile() error { return nil }
@@ -78,14 +78,35 @@ func (db *DB) RestoreAllUnreadable(date string) []filedb.BucketRestoreOutcome {
 	return []filedb.BucketRestoreOutcome{}
 }
 
-// RemoveNullValues scrubs records with nothing in them. PostgreSQL columns are
-// NOT NULL, so the only case left is a row without a name or title — reported,
-// not auto-deleted.
+// bucketKeyExpr is the SQL spelling of a bucket key; the diagnostics report it
+// under the same "fdbKey" field the file backend uses.
+const bucketKeyExpr = `t.search_name || ':' || t.search_orig_name`
+
+// primaryURLExpr joins the topic url of the tracker that carries a torrent.
+// Rows the DHT produced have none, and the magnet stands in for it.
+const primaryURLJoin = `
+	LEFT JOIN LATERAL (
+		SELECT topic_url FROM torrent_sources
+		 WHERE btih = t.btih AND topic_url <> ''
+		 ORDER BY tracker LIMIT 1
+	) src ON true`
+
+const primaryURLExpr = `COALESCE(src.topic_url, '')`
+
+// noTrackerExpr is true when no tracker row exists for a torrent. The DHT
+// spider and the federation legitimately produce such rows, so the diagnostics
+// only complain about torrents that claim to come from a tracker.
+const noTrackerExpr = `t.origin = 'tracker'
+	AND NOT EXISTS (SELECT 1 FROM torrent_sources s WHERE s.btih = t.btih AND s.tracker <> '')`
+
+// RemoveNullValues scrubs records that carry neither a title nor a name.
+// Every other column is NOT NULL in the schema, so there is nothing else to
+// clean.
 func (db *DB) RemoveNullValues() (int, int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	tag, err := db.pool.Exec(ctx,
-		`DELETE FROM torrents WHERE btrim(url) = '' OR btrim(title) = ''`)
+		`DELETE FROM torrents WHERE btrim(title) = '' AND btrim(name) = ''`)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -108,33 +129,30 @@ func (db *DB) FindCorrupt(sampleSize int) map[string]any {
 	var total int
 	_ = db.pool.QueryRow(ctx, `SELECT count(*) FROM torrents`).Scan(&total)
 
-	type bucket struct {
+	type section struct {
 		count  int
 		sample []map[string]any
 	}
-	sections := map[string]*bucket{
+	sections := map[string]*section{
 		"nullValue":           {},
 		"missingName":         {},
 		"missingOriginalname": {},
 		"missingTrackerName":  {},
 	}
-	queries := map[string]string{
-		"missingName":         `SELECT bucket_key, url, title FROM torrents WHERE btrim(name) = '' LIMIT $1`,
-		"missingOriginalname": `SELECT bucket_key, url, title FROM torrents WHERE btrim(original_title) = '' LIMIT $1`,
-		"missingTrackerName":  `SELECT bucket_key, url, title FROM torrents WHERE btrim(tracker) = '' LIMIT $1`,
-		"nullValue":           `SELECT bucket_key, url, title FROM torrents WHERE btrim(url) = '' OR btrim(title) = '' LIMIT $1`,
+	where := map[string]string{
+		"missingName":         `btrim(t.name) = ''`,
+		"missingOriginalname": `btrim(t.original_name) = ''`,
+		"missingTrackerName":  noTrackerExpr,
+		"nullValue":           `btrim(t.title) = '' OR (t.origin = 'tracker' AND ` + primaryURLExpr + ` = '')`,
 	}
-	counts := map[string]string{
-		"missingName":         `SELECT count(*) FROM torrents WHERE btrim(name) = ''`,
-		"missingOriginalname": `SELECT count(*) FROM torrents WHERE btrim(original_title) = ''`,
-		"missingTrackerName":  `SELECT count(*) FROM torrents WHERE btrim(tracker) = ''`,
-		"nullValue":           `SELECT count(*) FROM torrents WHERE btrim(url) = '' OR btrim(title) = ''`,
-	}
-	for name, q := range counts {
+	for name, cond := range where {
+		q := `SELECT count(*) FROM torrents t` + primaryURLJoin + ` WHERE ` + cond
 		_ = db.pool.QueryRow(ctx, q).Scan(&sections[name].count)
-	}
-	for name, q := range queries {
-		rows, err := db.pool.Query(ctx, q, sampleSize)
+
+		sampleQ := `SELECT ` + bucketKeyExpr + `, ` + primaryURLExpr + `, t.title
+		              FROM torrents t` + primaryURLJoin + `
+		             WHERE ` + cond + ` LIMIT $1`
+		rows, err := db.pool.Query(ctx, sampleQ, sampleSize)
 		if err != nil {
 			continue
 		}
@@ -172,17 +190,18 @@ func (db *DB) FindCorrupt(sampleSize int) map[string]any {
 func (db *DB) FindDuplicateKeys(tracker string, excludeNumeric bool) map[string]any {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	q := `SELECT bucket_key, count(*) FROM torrents
-	      WHERE search_name = search_orig AND search_name <> ''`
+	q := `SELECT ` + bucketKeyExpr + `, count(*)
+	        FROM torrents t
+	       WHERE t.search_name = t.search_orig_name AND t.search_name <> ''`
 	args := []any{}
-	if strings.TrimSpace(tracker) != "" {
-		q += ` AND tracker = $1`
-		args = append(args, strings.TrimSpace(tracker))
+	if name := strings.TrimSpace(tracker); name != "" {
+		q += ` AND EXISTS (SELECT 1 FROM torrent_sources s WHERE s.btih = t.btih AND s.tracker = $1)`
+		args = append(args, name)
 	}
 	if excludeNumeric {
-		q += ` AND search_name !~ '^[0-9]+$'`
+		q += ` AND t.search_name !~ '^[0-9]+$'`
 	}
-	q += ` GROUP BY bucket_key ORDER BY count(*) DESC LIMIT 500`
+	q += ` GROUP BY 1 ORDER BY count(*) DESC LIMIT 500`
 
 	rows, err := db.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -201,8 +220,9 @@ func (db *DB) FindDuplicateKeys(tracker string, excludeNumeric bool) map[string]
 	return map[string]any{"ok": true, "count": len(keys), "keys": keys}
 }
 
-// FindEmptySearchFields reports records whose _sn/_so search aliases are empty
-// (they live in raw_meta in the PostgreSQL schema).
+// FindEmptySearchFields reports records whose search aliases are empty. They
+// are columns now (search_name / search_orig_name), which makes the check an
+// index scan instead of a JSON walk over every row.
 func (db *DB) FindEmptySearchFields(sampleSize int) map[string]any {
 	if sampleSize <= 0 {
 		sampleSize = 20
@@ -218,14 +238,17 @@ func (db *DB) FindEmptySearchFields(sampleSize int) map[string]any {
 		_ = db.pool.QueryRow(ctx, q).Scan(&n)
 		return n
 	}
-	emptySn := count(`SELECT count(*) FROM torrents WHERE coalesce(btrim(raw_meta->>'_sn'),'') = ''`)
-	emptySo := count(`SELECT count(*) FROM torrents WHERE coalesce(btrim(raw_meta->>'_so'),'') = ''`)
+	emptySn := count(`SELECT count(*) FROM torrents WHERE coalesce(btrim(search_name),'') = ''`)
+	emptySo := count(`SELECT count(*) FROM torrents WHERE coalesce(btrim(search_orig_name),'') = ''`)
 	emptyBoth := count(`SELECT count(*) FROM torrents
-	                    WHERE coalesce(btrim(raw_meta->>'_sn'),'') = ''
-	                      AND coalesce(btrim(raw_meta->>'_so'),'') = ''`)
+	                    WHERE coalesce(btrim(search_name),'') = ''
+	                      AND coalesce(btrim(search_orig_name),'') = ''`)
 
-	sample := func(q string) []map[string]any {
+	sample := func(cond string) []map[string]any {
 		out := []map[string]any{}
+		q := `SELECT ` + bucketKeyExpr + `, ` + primaryURLExpr + `, t.title, t.name, t.original_name
+		        FROM torrents t` + primaryURLJoin + `
+		       WHERE ` + cond + ` LIMIT $1`
 		rows, err := db.pool.Query(ctx, q, sampleSize)
 		if err != nil {
 			return out
@@ -242,15 +265,14 @@ func (db *DB) FindEmptySearchFields(sampleSize int) map[string]any {
 		}
 		return out
 	}
-	const cols = `SELECT bucket_key, url, title, name, original_title FROM torrents `
 	return map[string]any{
 		"ok":            true,
 		"totalFdbKeys":  len(db.masterEntries()),
 		"totalTorrents": total,
 		"emptySearchFields": map[string]any{
-			"emptySn":   map[string]any{"count": emptySn, "sample": sample(cols + `WHERE coalesce(btrim(raw_meta->>'_sn'),'') = '' LIMIT $1`)},
-			"emptySo":   map[string]any{"count": emptySo, "sample": sample(cols + `WHERE coalesce(btrim(raw_meta->>'_so'),'') = '' LIMIT $1`)},
-			"emptyBoth": map[string]any{"count": emptyBoth, "sample": sample(cols + `WHERE coalesce(btrim(raw_meta->>'_sn'),'') = '' AND coalesce(btrim(raw_meta->>'_so'),'') = '' LIMIT $1`)},
+			"emptySn":   map[string]any{"count": emptySn, "sample": sample(`coalesce(btrim(t.search_name),'') = ''`)},
+			"emptySo":   map[string]any{"count": emptySo, "sample": sample(`coalesce(btrim(t.search_orig_name),'') = ''`)},
+			"emptyBoth": map[string]any{"count": emptyBoth, "sample": sample(`coalesce(btrim(t.search_name),'') = '' AND coalesce(btrim(t.search_orig_name),'') = ''`)},
 			"total":     emptySn + emptySo + emptyBoth,
 		},
 	}

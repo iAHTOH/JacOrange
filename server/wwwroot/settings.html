@@ -384,6 +384,136 @@
           </div>
         </details>
 
+        <!-- P2P: DHT + spider + BEP 44 federation -->
+        <details class="section">
+          <summary>
+            <span>p2p — DHT-узел, спайдер метаданных и федерация (BEP 44)</span>
+            <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
+          </summary>
+          <div class="body space-y-4">
+            <p class="text-sm text-gray-500 dark:text-gray-400">
+              Собственный <strong>DHT-узел</strong>: находит раздачи, которых нет ни на одном
+              трекере, забирает по <code>ut_metadata</code> только info-hash и пишет их в ту же
+              таблицу, что и парсеры. <strong>Федерация</strong> обменивается дельтами через
+              подписанные Ed25519 записи BEP 44, а сами дельты едут торрентами.
+              Требует <code>postgres.enable</code> — btih-ключ это то, чем адресуется торрент,
+              которого не видел ни один трекер.
+            </p>
+            <div class="grid-fields">
+              <div class="checkbox-row">
+                <input type="checkbox" id="cb_p2p_enable" data-path="p2p.enable"/>
+                <label for="cb_p2p_enable" title="Включает DHT-узел, спайдер и федерацию. Нужен проброшенный UDP-порт.">enable — поднять узел</label>
+              </div>
+              <div>
+                <label class="field-label" title="UDP-порт DHT-узла. Он же попадает в announce и в x.pe= магнитов.">listen_port</label>
+                <input type="number" class="field-input" data-path="p2p.listen_port" min="1" max="65535" placeholder="6881"/>
+              </div>
+              <div>
+                <label class="field-label" title="Что видит интернет: host:port. Пусто — определить через STUN и по ответам узлов DHT.">external_addr</label>
+                <input class="field-input" data-path="p2p.external_addr" placeholder="1.2.3.4:6881"/>
+              </div>
+              <div>
+                <label class="field-label" title="Сколько пиров держать в памяти (infohash → адреса).">max_peers_cache</label>
+                <input type="number" class="field-input" data-path="p2p.max_peers_cache" min="1000" step="1000" placeholder="500000"/>
+              </div>
+              <div>
+                <label class="field-label" title="Каталог состояния: ключ узла, таблица маршрутизации, курсор публикации, бандлы.">state_dir</label>
+                <input class="field-input" data-path="p2p.state_dir" placeholder="Data/p2p"/>
+              </div>
+            </div>
+
+            <p class="text-sm font-semibold text-gray-700 dark:text-gray-300">spider — ut_metadata</p>
+            <div class="grid-fields">
+              <div class="checkbox-row">
+                <input type="checkbox" id="cb_p2p_spider_enable" data-path="p2p.spider.enable"/>
+                <label for="cb_p2p_spider_enable">enable</label>
+              </div>
+              <div>
+                <label class="field-label" title="Сколько infohash-ов разрешается одновременно.">workers</label>
+                <input type="number" class="field-input" data-path="p2p.spider.workers" min="1" max="200" placeholder="25"/>
+              </div>
+              <div>
+                <label class="field-label" title="Ёмкость очереди infohash-ов, увиденных в DHT-трафике.">queue_size</label>
+                <input type="number" class="field-input" data-path="p2p.spider.queue_size" min="16" placeholder="4096"/>
+              </div>
+              <div>
+                <label class="field-label" title="Сколько загрузок метаданных идёт одновременно.">max_concurrent</label>
+                <input type="number" class="field-input" data-path="p2p.spider.max_concurrent" min="1" placeholder="25"/>
+              </div>
+              <div>
+                <label class="field-label" title="Сколько ждать info-hash у свары. Формат Go duration: 30s, 1m.">metadata_timeout</label>
+                <input class="field-input" data-path="p2p.spider.metadata_timeout" placeholder="30s"/>
+              </div>
+            </div>
+
+            <p class="text-sm font-semibold text-gray-700 dark:text-gray-300">federation — BEP 44</p>
+            <div class="grid-fields">
+              <div class="checkbox-row">
+                <input type="checkbox" id="cb_p2p_fed_enable" data-path="p2p.federation.enable"/>
+                <label for="cb_p2p_fed_enable" title="Публиковать свои дельты и забирать дельты подписок.">enable</label>
+              </div>
+              <div>
+                <label class="field-label" title="Как часто публиковать новую дельту (и переобъявлять прошлую, если новых записей нет).">publish_interval</label>
+                <input class="field-input" data-path="p2p.federation.publish_interval" placeholder="15m"/>
+              </div>
+              <div>
+                <label class="field-label" title="Как часто опрашивать подписки.">subscribe_interval</label>
+                <input class="field-input" data-path="p2p.federation.subscribe_interval" placeholder="5m"/>
+              </div>
+              <div>
+                <label class="field-label" title="Сколько записей копить до публикации бандла.">items_per_bundle</label>
+                <input type="number" class="field-input" data-path="p2p.federation.items_per_bundle" min="1" placeholder="500"/>
+              </div>
+              <div>
+                <label class="field-label" title="Сколько живёт опубликованный бандл на диске.">bundle_ttl</label>
+                <input class="field-input" data-path="p2p.federation.bundle_ttl" placeholder="24h"/>
+              </div>
+            </div>
+            <div>
+              <label class="field-label" title="Публичные ключи узлов (hex, по одному на строку), на которые подписаться при старте. Действующее состояние подписок — ниже, в таблице p2p_peers.">bootstrap_peers (hex-ключи, по одному на строку)</label>
+              <textarea class="field-textarea" data-path="p2p.federation.bootstrap_peers" data-type="lines" rows="2"></textarea>
+            </div>
+
+            <p class="text-sm font-semibold text-gray-700 dark:text-gray-300">Состояние узла</p>
+            <div id="p2pStatus" class="text-xs font-mono text-gray-600 dark:text-gray-400 leading-relaxed">загрузка…</div>
+            <div class="flex flex-wrap gap-2 items-center">
+              <button type="button" id="p2pPortBtn"
+                class="inline-flex items-center gap-1.5 px-3 h-9 rounded-lg bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-300 text-sm font-medium transition-colors">
+                Проверить порт
+              </button>
+              <button type="button" id="p2pRefreshBtn"
+                class="inline-flex items-center gap-1.5 px-3 h-9 rounded-lg bg-gray-50 dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 text-sm font-medium transition-colors">
+                Обновить состояние
+              </button>
+              <span id="p2pPortResult" class="text-xs"></span>
+            </div>
+
+            <p class="text-sm font-semibold text-gray-700 dark:text-gray-300">Подписки (p2p_peers)</p>
+            <div id="p2pPeers" class="space-y-2 text-sm"></div>
+            <div class="grid-fields">
+              <div>
+                <label class="field-label" title="Публичный ключ узла из его настроек (раздел p2p, 64 hex-символа).">публичный ключ</label>
+                <input id="p2pPeerKey" class="field-input" placeholder="hex, 64 символа"/>
+              </div>
+              <div>
+                <label class="field-label">имя</label>
+                <input id="p2pPeerName" class="field-input" placeholder="например, home-seed"/>
+              </div>
+              <div>
+                <label class="field-label" title="1 — принимать только записи с трекером (проверяемые), 2 — принимать всё, что подписал пир.">trust_level</label>
+                <select id="p2pPeerTrust" class="field-input">
+                  <option value="1">1 — только записи с трекером</option>
+                  <option value="2">2 — всё, что подписано</option>
+                </select>
+              </div>
+            </div>
+            <button type="button" id="p2pPeerAddBtn"
+              class="inline-flex items-center gap-1.5 px-3 h-9 rounded-lg bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-300 text-sm font-medium transition-colors">
+              Подписаться
+            </button>
+          </div>
+        </details>
+
         <!-- Trackers -->
         <details class="section">
           <summary>
@@ -758,7 +888,141 @@
         proxyEl.innerHTML = cur.globalproxy.map((p, i) => proxyCard(i, p)).join('');
       });
 
+
+      // P2P panel: live status, the port check and the subscription table.
+      // Independent of the config form: the form fields above save with the
+      // rest of the settings, the peer table lives in PostgreSQL and is edited
+      // through its own API right away.
+      const p2pStatusEl = document.getElementById('p2pStatus');
+      const p2pPeersEl = document.getElementById('p2pPeers');
+      const p2pPortResult = document.getElementById('p2pPortResult');
+
+      function p2pRow(label, value) {
+        return '<div><span class="text-gray-500 dark:text-gray-500">' + escapeHtml(label) + ':</span> ' + escapeHtml(String(value)) + '</div>';
+      }
+
+      async function loadP2P() {
+        if (!p2pStatusEl) return;
+        try {
+          const r = await fetch('/admin/p2p/status');
+          const js = await r.json();
+          if (!js.enabled) {
+            p2pStatusEl.innerHTML = '<div class="text-amber-600 dark:text-amber-400">узел не запущен: ' + escapeHtml(js.reason || 'p2p.enable is false') + '</div>';
+            p2pPeersEl.innerHTML = '';
+            return;
+          }
+          const st = js.status;
+          const sp = st.spider || {};
+          const fd = st.federation || {};
+          p2pStatusEl.innerHTML = [
+            p2pRow('узлы DHT', st.routing_nodes + ' (good ' + st.good_nodes + ')'),
+            p2pRow('известных хешей', st.known_hashes),
+            p2pRow('кэш пиров', st.cached_peers + ' на ' + st.cached_hashes + ' хешах'),
+            p2pRow('входящих запросов', st.inbound_queries + (st.inbound_last ? ', последний ' + st.inbound_last : '')),
+            p2pRow('get_peers', st.get_peers_asked + ' (по приватным пусто: ' + st.get_peers_private_denied + ')'),
+            p2pRow('спайдер', 'воркеров ' + (sp.workers || 0) + '/' + (sp.max_concurrent_meta || 0) + ', в очереди ' + (sp.queued || 0) + ', поймано ' + (sp.caught || 0) + ', уже известны ' + (sp.known_skipped || 0) + ', приватные ' + (sp.private_skipped || 0) + ', сохранено ' + (sp.stored || 0) + ', отфильтровано ' + (sp.filtered || 0) + ', не дождались метаданных ' + (sp.failed || 0) + ', очередь переполнена ' + (sp.queue_full || 0)),
+            p2pRow('федерация', 'подписок ' + (fd.peers || 0) + ', курсор ' + (fd.cursor || 0) + ', импортировано бандлов ' + (fd.bundles_ingested || 0) + ' / записей ' + (fd.records_ingested || 0) + (fd.last_publish ? ', публикация ' + fd.last_publish : '')),
+            p2pRow('публичный ключ', st.public_key || '—'),
+            p2pRow('адрес', (st.listen_addr || '—') + ' → ' + (st.external_addr || 'не определён')),
+            p2pRow('аптайм', st.uptime || '—'),
+          ].join('');
+        } catch (e) {
+          p2pStatusEl.innerHTML = '<div class="text-red-500">не удалось получить состояние: ' + escapeHtml(e.message) + '</div>';
+        }
+        loadP2PPeers();
+      }
+
+      async function loadP2PPeers() {
+        try {
+          const r = await fetch('/admin/p2p/peers');
+          const js = await r.json();
+          const peers = js.peers || [];
+          if (!peers.length) {
+            p2pPeersEl.innerHTML = '<div class="text-xs text-gray-500 dark:text-gray-400">подписок нет</div>';
+            return;
+          }
+          p2pPeersEl.innerHTML = peers.map(p => `
+            <div class="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700">
+              <span class="font-medium">${escapeHtml(p.name || '—')}</span>
+              <code class="text-xs text-gray-500 dark:text-gray-400">${escapeHtml((p.public_key || '').slice(0, 16))}…</code>
+              <span class="text-xs text-gray-500 dark:text-gray-400">seq ${p.seq || 0}</span>
+              <span class="text-xs ${p.active ? 'text-emerald-600' : 'text-gray-400'}">${p.active ? 'активна' : 'выключена'}</span>
+              <span class="text-xs text-gray-500 dark:text-gray-400">trust ${p.trust_level || 1}</span>
+              <span class="text-xs text-gray-500 dark:text-gray-400">${escapeHtml(p.last_seen || '')}</span>
+              <button type="button" data-p2p-remove="${escapeHtml(p.public_key)}"
+                class="ml-auto px-2 h-8 rounded-lg bg-red-50 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/50 text-red-700 dark:text-red-300 text-xs font-medium">удалить</button>
+            </div>`).join('');
+        } catch (e) {
+          p2pPeersEl.innerHTML = '<div class="text-xs text-red-500">' + escapeHtml(e.message) + '</div>';
+        }
+      }
+
+      async function p2pPeerAction(payload) {
+        const r = await fetch('/admin/p2p/peers', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const js = await r.json().catch(() => ({}));
+        if (!r.ok || !js.ok) throw new Error(js.error || ('HTTP ' + r.status));
+        await loadP2PPeers();
+      }
+
+      const p2pPortBtn = document.getElementById('p2pPortBtn');
+      if (p2pPortBtn) {
+        p2pPortBtn.addEventListener('click', async () => {
+          p2pPortBtn.disabled = true;
+          p2pPortResult.textContent = 'спрашиваю узлы DHT…';
+          try {
+            const r = await fetch('/admin/p2p/portcheck', { method: 'POST' });
+            const js = await r.json();
+            if (!js.enabled) {
+              p2pPortResult.textContent = js.reason || 'узел не запущен';
+            } else {
+              const p = js.port || {};
+              p2pPortResult.textContent = (p.ok ? '✓ ' : '✗ ') + (p.note || '') +
+                (p.observed_addr ? ' · узлы видят ' + p.observed_addr : '') +
+                ' · слушаем ' + (p.listen_port || '?');
+              p2pPortResult.className = 'text-xs ' + (p.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400');
+            }
+          } catch (e) {
+            p2pPortResult.textContent = 'ошибка: ' + e.message;
+          } finally {
+            p2pPortBtn.disabled = false;
+          }
+        });
+        document.getElementById('p2pRefreshBtn').addEventListener('click', loadP2P);
+        document.getElementById('p2pPeerAddBtn').addEventListener('click', async () => {
+          const key = document.getElementById('p2pPeerKey').value.trim();
+          if (!key) { showToast('Укажите публичный ключ пира', 'error'); return; }
+          try {
+            await p2pPeerAction({
+              public_key: key,
+              name: document.getElementById('p2pPeerName').value.trim(),
+              trust_level: Number(document.getElementById('p2pPeerTrust').value || 1),
+              active: true
+            });
+            document.getElementById('p2pPeerKey').value = '';
+            document.getElementById('p2pPeerName').value = '';
+            showToast('Подписка сохранена', 'success');
+          } catch (e) {
+            showToast('Ошибка: ' + e.message, 'error');
+          }
+        });
+        p2pPeersEl.addEventListener('click', async e => {
+          const btn = e.target.closest('[data-p2p-remove]');
+          if (!btn) return;
+          if (!confirm('Удалить подписку?')) return;
+          try {
+            await p2pPeerAction({ public_key: btn.dataset.p2pRemove, remove: true });
+          } catch (err) {
+            showToast('Ошибка: ' + err.message, 'error');
+          }
+        });
+      }
+
       load();
+      loadP2P();
     })();
   </script>
 </body>

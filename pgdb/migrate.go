@@ -2,53 +2,94 @@ package pgdb
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"strings"
+	"time"
+
+	"jacred/core"
+	"jacred/internal/p2p"
 )
 
-// schemaSQL creates the torrents table. Every field a TorrentDetails map can
-// carry is either a column (the ones searches, dedup and stats need) or lives
-// in raw_meta (JSONB) — so a record round-trips through the database without
-// losing a single key.
+// The schema is keyed by info-hash. That is the one identifier every source
+// agrees on: a tracker calls the same torrent by its topic url, the DHT by its
+// btih, a .torrent file by its info dict. Everything else — one row per
+// tracker, several announce lists, the seeders each tracker reports, the
+// federation's publication order — hangs off that key.
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS torrents (
-    id             text        PRIMARY KEY,
-    bucket_key     text        NOT NULL,
-    tracker        text        NOT NULL DEFAULT '',
-    url            text        NOT NULL UNIQUE,
-    title          text        NOT NULL DEFAULT '',
-    name           text        NOT NULL DEFAULT '',
-    original_title text        NOT NULL DEFAULT '',
-    relased        integer     NOT NULL DEFAULT 0,
-    size           bigint      NOT NULL DEFAULT 0,
-    size_name      text        NOT NULL DEFAULT '',
-    create_time    timestamptz,
-    update_time    timestamptz,
-    sid            integer     NOT NULL DEFAULT 0,
-    pir            integer     NOT NULL DEFAULT 0,
-    magnet         text        NOT NULL DEFAULT '',
-    videotype      text        NOT NULL DEFAULT '',
-    quality        integer     NOT NULL DEFAULT 0,
-    voices         text[]      NOT NULL DEFAULT '{}',
-    seasons        integer[]   NOT NULL DEFAULT '{}',
-    languages      text[]      NOT NULL DEFAULT '{}',
-    kp_id          text        NOT NULL DEFAULT '',
-    imdb_id        text        NOT NULL DEFAULT '',
-    types          text[]      NOT NULL DEFAULT '{}',
-    search_name    text        NOT NULL DEFAULT '',
-    search_orig    text        NOT NULL DEFAULT '',
-    raw_meta       jsonb       NOT NULL DEFAULT '{}'::jsonb
+    btih             bytea       PRIMARY KEY CHECK (octet_length(btih) = 20),
+    seq_id           bigserial   NOT NULL,
+    title            text        NOT NULL DEFAULT '',
+    name             text        NOT NULL DEFAULT '',
+    original_name    text        NOT NULL DEFAULT '',
+    search_name      text        NOT NULL DEFAULT '',
+    search_orig_name text        NOT NULL DEFAULT '',
+    release_year     integer     NOT NULL DEFAULT 0,
+    size_bytes       bigint      NOT NULL DEFAULT 0,
+    size_name        text        NOT NULL DEFAULT '',
+    quality          integer     NOT NULL DEFAULT 0,
+    video_type       text        NOT NULL DEFAULT '',
+    voices           text[]      NOT NULL DEFAULT '{}',
+    languages        text[]      NOT NULL DEFAULT '{}',
+    seasons          integer[]   NOT NULL DEFAULT '{}',
+    types            text[]      NOT NULL DEFAULT '{}',
+    files            jsonb,
+    trackers         text[]      NOT NULL DEFAULT '{}',
+    seeders          integer     NOT NULL DEFAULT 0,
+    leechers         integer     NOT NULL DEFAULT 0,
+    is_private       boolean     NOT NULL DEFAULT false,
+    magnet           text        NOT NULL DEFAULT '',
+    kp_id            text        NOT NULL DEFAULT '',
+    imdb_id          text        NOT NULL DEFAULT '',
+    origin           text        NOT NULL DEFAULT 'tracker',
+    raw_meta         jsonb       NOT NULL DEFAULT '{}'::jsonb,
+    created_at       timestamptz NOT NULL DEFAULT now(),
+    updated_at       timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS torrent_sources (
+    btih       bytea       NOT NULL REFERENCES torrents (btih) ON DELETE CASCADE,
+    tracker    text        NOT NULL,
+    topic_url  text        NOT NULL DEFAULT '',
+    magnet     text        NOT NULL DEFAULT '',
+    seeders    integer     NOT NULL DEFAULT 0,
+    leechers   integer     NOT NULL DEFAULT 0,
+    extra      jsonb       NOT NULL DEFAULT '{}'::jsonb,
+    first_seen timestamptz NOT NULL DEFAULT now(),
+    checked_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (btih, tracker)
+);
+
+CREATE TABLE IF NOT EXISTS p2p_peers (
+    public_key  bytea       PRIMARY KEY,
+    addr        text        NOT NULL DEFAULT '',
+    name        text        NOT NULL DEFAULT '',
+    seq         bigint      NOT NULL DEFAULT 0,
+    last_seen   timestamptz NOT NULL DEFAULT now(),
+    valid_until timestamptz NOT NULL DEFAULT now(),
+    active      boolean     NOT NULL DEFAULT true,
+    trust_level integer     NOT NULL DEFAULT 1
 )`
 
-// btreeIdxSQL holds the indexes that only need core PostgreSQL.
+// fixupSQL carries the columns that were added to a table after its first
+// release. CREATE TABLE IF NOT EXISTS does nothing on a database that already
+// has the table, so without these an upgraded node keeps the old shape and the
+// first write that names a new column fails.
+const fixupSQL = `
+ALTER TABLE p2p_peers ADD COLUMN IF NOT EXISTS trust_level integer NOT NULL DEFAULT 1`
+
+// btreeIdxSQL holds the indexes that need nothing but core PostgreSQL.
 const btreeIdxSQL = `
-CREATE INDEX IF NOT EXISTS torrents_bucket_key_idx ON torrents (bucket_key);
-CREATE INDEX IF NOT EXISTS torrents_search_name_idx ON torrents (search_name);
-CREATE INDEX IF NOT EXISTS torrents_search_orig_idx ON torrents (search_orig);
-CREATE INDEX IF NOT EXISTS torrents_kp_id_idx ON torrents (kp_id);
-CREATE INDEX IF NOT EXISTS torrents_imdb_id_idx ON torrents (imdb_id);
-CREATE INDEX IF NOT EXISTS torrents_tracker_idx ON torrents (tracker);
-CREATE INDEX IF NOT EXISTS torrents_update_time_idx ON torrents (update_time)`
+CREATE INDEX IF NOT EXISTS torrents_seq_id_idx ON torrents (seq_id);
+CREATE INDEX IF NOT EXISTS torrents_updated_at_idx ON torrents (updated_at);
+CREATE INDEX IF NOT EXISTS torrents_search_alias_idx ON torrents (search_name, search_orig_name);
+CREATE INDEX IF NOT EXISTS torrents_trackers_idx ON torrents USING gin (trackers);
+CREATE INDEX IF NOT EXISTS torrents_kp_id_idx ON torrents (kp_id) WHERE kp_id <> '';
+CREATE INDEX IF NOT EXISTS torrents_imdb_id_idx ON torrents (imdb_id) WHERE imdb_id <> '';
+CREATE INDEX IF NOT EXISTS torrent_sources_tracker_idx ON torrent_sources (tracker);
+CREATE INDEX IF NOT EXISTS torrent_sources_topic_url_idx ON torrent_sources (topic_url);
+CREATE INDEX IF NOT EXISTS p2p_peers_valid_until_idx ON p2p_peers (valid_until)`
 
 // trgmIdxSQL holds the fuzzy-search indexes. They need pg_trgm, so they are
 // applied separately and a failure is a warning rather than a fatal error —
@@ -56,20 +97,31 @@ CREATE INDEX IF NOT EXISTS torrents_update_time_idx ON torrents (update_time)`
 // substring searches.
 const trgmIdxSQL = `
 CREATE INDEX IF NOT EXISTS torrents_title_trgm_idx ON torrents USING gin (title gin_trgm_ops);
-CREATE INDEX IF NOT EXISTS torrents_original_title_trgm_idx ON torrents USING gin (original_title gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS torrents_name_trgm_idx ON torrents USING gin (name gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS torrents_original_name_trgm_idx ON torrents USING gin (original_name gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS torrents_search_name_trgm_idx ON torrents USING gin (search_name gin_trgm_ops);
-CREATE INDEX IF NOT EXISTS torrents_search_orig_trgm_idx ON torrents USING gin (search_orig gin_trgm_ops)`
+CREATE INDEX IF NOT EXISTS torrents_search_orig_name_trgm_idx ON torrents USING gin (search_orig_name gin_trgm_ops)`
 
 // migrate applies the schema. Idempotent: every statement is IF NOT EXISTS, so
-// it runs on every start.
+// it runs on every start. A database created by the earlier bucket-file-shaped
+// schema is renamed to torrents_legacy and then converted row by row.
 func (db *DB) migrate(ctx context.Context) error {
+	if renamed, err := db.renameLegacyTable(ctx); err != nil {
+		return err
+	} else if renamed {
+		log.Printf("pgdb: legacy torrents table detected — migrating to the btih schema")
+	}
 	trgm := true
 	if _, err := db.pool.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS pg_trgm`); err != nil {
 		trgm = false
 		log.Printf("pgdb: warning: could not enable pg_trgm (%v) — fuzzy (GIN) indexes will be skipped", err)
 	}
 	for _, stmt := range splitStatements(schemaSQL) {
+		if _, err := db.pool.Exec(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	for _, stmt := range splitStatements(fixupSQL) {
 		if _, err := db.pool.Exec(ctx, stmt); err != nil {
 			return err
 		}
@@ -86,7 +138,220 @@ func (db *DB) migrate(ctx context.Context) error {
 			}
 		}
 	}
+	return db.migrateLegacyRows(ctx)
+}
+
+// renameLegacyTable moves a bucket-file-shaped `torrents` table out of the way.
+// The old table is recognised by its `id` column (a hash of the url); the new
+// one has `btih` and no `id`. The legacy rows are converted by migrateLegacyRows
+// on the same start, so an upgrade loses nothing.
+func (db *DB) renameLegacyTable(ctx context.Context) (bool, error) {
+	var hasID, hasBtih bool
+	err := db.pool.QueryRow(ctx, `
+		SELECT
+			EXISTS (SELECT 1 FROM information_schema.columns
+			         WHERE table_schema = current_schema() AND table_name = 'torrents' AND column_name = 'id'),
+			EXISTS (SELECT 1 FROM information_schema.columns
+			         WHERE table_schema = current_schema() AND table_name = 'torrents' AND column_name = 'btih')
+	`).Scan(&hasID, &hasBtih)
+	if err != nil {
+		return false, err
+	}
+	if !hasID || hasBtih {
+		return false, nil
+	}
+	if _, err := db.pool.Exec(ctx, `ALTER TABLE torrents RENAME TO torrents_legacy`); err != nil {
+		return false, err
+	}
+	// The legacy table's indexes keep their names across a rename, and the new
+	// table wants those names (torrents_kp_id_idx, …). Left in place, every
+	// CREATE INDEX IF NOT EXISTS below would see the name taken and skip
+	// itself, leaving the new table without its indexes once the legacy table
+	// is dropped. The old indexes are of no use to the migration anyway.
+	if _, err := db.pool.Exec(ctx, `
+		DO $$
+		DECLARE r record;
+		BEGIN
+			FOR r IN SELECT indexname FROM pg_indexes
+			          WHERE schemaname = current_schema() AND tablename = 'torrents_legacy'
+			LOOP
+				EXECUTE format('ALTER INDEX %I RENAME TO %I', r.indexname, 'legacy_' || r.indexname);
+			END LOOP;
+		END $$`); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// legacyRow is one record of the pre-btih schema, as far as the conversion
+// needs it.
+type legacyRow struct {
+	Tracker    string
+	URL        string
+	Title      string
+	Name       string
+	OrigTitle  string
+	Relased    int32
+	Size       int64
+	SizeName   string
+	CreateTime *time.Time
+	UpdateTime *time.Time
+	Sid        int32
+	Pir        int32
+	Magnet     string
+	VideoType  string
+	Quality    int32
+	Voices     []string
+	Seasons    []int32
+	Languages  []string
+	KpID       string
+	ImdbID     string
+	Types      []string
+	SearchName string
+	SearchOrig string
+	RawMeta    []byte
+}
+
+// migrateLegacyRows converts the rows of the pre-btih table into records of the
+// btih-keyed one: one torrent per info-hash, one source per tracker. A row whose
+// magnet carries no usable info-hash has nothing to key on — it is counted and
+// reported rather than dropped without a trace.
+func (db *DB) migrateLegacyRows(ctx context.Context) error {
+	var exists bool
+	if err := db.pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM information_schema.tables
+		                WHERE table_schema = current_schema() AND table_name = 'torrents_legacy')
+	`).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+
+	rows, err := db.pool.Query(ctx, `
+		SELECT tracker, url, title, name, original_title, relased, size, size_name,
+		       create_time, update_time, sid, pir, magnet, videotype, quality,
+		       voices, seasons, languages, kp_id, imdb_id, types, search_name, search_orig, raw_meta
+		  FROM torrents_legacy`)
+	if err != nil {
+		return err
+	}
+	var (
+		batch   []p2p.Record
+		sources [][]sourceRow
+		total   int
+		skipped int
+	)
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		if _, err := db.upsertRecords(ctx, batch, sources); err != nil {
+			return err
+		}
+		batch = batch[:0]
+		sources = sources[:0]
+		return nil
+	}
+	for rows.Next() {
+		var r legacyRow
+		if err := rows.Scan(&r.Tracker, &r.URL, &r.Title, &r.Name, &r.OrigTitle, &r.Relased,
+			&r.Size, &r.SizeName, &r.CreateTime, &r.UpdateTime, &r.Sid, &r.Pir, &r.Magnet,
+			&r.VideoType, &r.Quality, &r.Voices, &r.Seasons, &r.Languages, &r.KpID, &r.ImdbID,
+			&r.Types, &r.SearchName, &r.SearchOrig, &r.RawMeta); err != nil {
+			rows.Close()
+			return err
+		}
+		total++
+		btih, ok := core.MagnetBTIH(r.Magnet)
+		if !ok {
+			skipped++
+			continue
+		}
+		batch = append(batch, legacyToRecord(btih, r))
+		sources = append(sources, []sourceRow{{
+			tracker:  r.Tracker,
+			topicURL: r.URL,
+			magnet:   r.Magnet,
+			seeders:  int(r.Sid),
+			leechers: int(r.Pir),
+		}})
+		if len(batch) >= 500 {
+			if err := flush(); err != nil {
+				rows.Close()
+				return err
+			}
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := flush(); err != nil {
+		return err
+	}
+	if _, err := db.pool.Exec(ctx, `DROP TABLE torrents_legacy`); err != nil {
+		return err
+	}
+	log.Printf("pgdb: migrated %d legacy rows to the btih schema (%d without an info-hash skipped)",
+		total-skipped, skipped)
 	return nil
+}
+
+// legacyToRecord rebuilds a record from the columns of the old schema. The
+// fields it had no column for stay empty; the old row kept them in raw_meta,
+// which is read back here.
+func legacyToRecord(btih [20]byte, r legacyRow) p2p.Record {
+	rec := p2p.Record{
+		Btih:           btih,
+		Title:          r.Title,
+		Name:           r.Name,
+		OriginalName:   r.OrigTitle,
+		SearchName:     r.SearchName,
+		SearchOrigName: r.SearchOrig,
+		ReleaseYear:    int(r.Relased),
+		SizeBytes:      r.Size,
+		SizeName:       r.SizeName,
+		Quality:        int(r.Quality),
+		VideoType:      r.VideoType,
+		Voices:         r.Voices,
+		Languages:      r.Languages,
+		Types:          r.Types,
+		Seasons:        int32ToInts(r.Seasons),
+		Seeders:        int(r.Sid),
+		Leechers:       int(r.Pir),
+		KpID:           r.KpID,
+		ImdbID:         r.ImdbID,
+		Magnet:         r.Magnet,
+		Origin:         p2p.OriginTracker,
+	}
+	if r.CreateTime != nil {
+		rec.CreatedAt = r.CreateTime.UTC()
+	}
+	if r.UpdateTime != nil {
+		rec.UpdatedAt = r.UpdateTime.UTC()
+	}
+	if len(r.RawMeta) > 0 {
+		var meta map[string]any
+		if err := json.Unmarshal(r.RawMeta, &meta); err == nil {
+			// Times are columns of the new table.
+			delete(meta, "updateTime")
+			delete(meta, "createTime")
+			rec.RawMeta = meta
+		}
+	}
+	return rec
+}
+
+func int32ToInts(in []int32) []int {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]int, 0, len(in))
+	for _, v := range in {
+		out = append(out, int(v))
+	}
+	return out
 }
 
 func splitStatements(sql string) []string {

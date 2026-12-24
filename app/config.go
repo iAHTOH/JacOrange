@@ -40,6 +40,8 @@ func parseYAMLIntoConfig(text string, cfg *Config) {
 	inEvercache := false
 	inFlareSolverrGo := false
 	inTracksInterval := false
+	inP2PSpider := false
+	inP2PFederation := false
 	currentListTarget := ""
 
 	for _, rawLine := range lines {
@@ -162,6 +164,78 @@ func parseYAMLIntoConfig(text string, cfg *Config) {
 				cfg.Postgres.DSN = unquote(v)
 			case "max_conns":
 				cfg.Postgres.MaxConns = parseIntAt("postgres", k, v)
+			}
+			continue
+		}
+		if section == "p2p" && indent == 2 && strings.Contains(trimmed, ":") {
+			k, v := splitKV(trimmed)
+			switch k {
+			case "enable":
+				cfg.P2P.Enable = parseBoolAt("p2p", k, v)
+			case "listen_port":
+				cfg.P2P.ListenPort = parseIntAt("p2p", k, v)
+			case "external_addr":
+				cfg.P2P.ExternalAddr = unquote(v)
+			case "max_peers_cache":
+				cfg.P2P.MaxPeersCache = parseIntAt("p2p", k, v)
+			case "state_dir":
+				cfg.P2P.StateDir = unquote(v)
+			case "routing_file":
+				cfg.P2P.RoutingFile = unquote(v)
+			case "spider":
+				inP2PSpider = true
+				inP2PFederation = false
+			case "federation":
+				inP2PFederation = true
+				inP2PSpider = false
+			}
+			continue
+		}
+		if section == "p2p" && indent == 4 && strings.Contains(trimmed, ":") {
+			k, v := splitKV(trimmed)
+			switch {
+			case inP2PSpider:
+				switch k {
+				case "enable":
+					cfg.P2P.Spider.Enable = parseBoolAt("p2p.spider", k, v)
+				case "workers":
+					cfg.P2P.Spider.Workers = parseIntAt("p2p.spider", k, v)
+				case "queue_size":
+					cfg.P2P.Spider.QueueSize = parseIntAt("p2p.spider", k, v)
+				case "max_concurrent", "max_concurrent_meta":
+					cfg.P2P.Spider.MaxConcurrent = parseIntAt("p2p.spider", k, v)
+				case "metadata_timeout":
+					cfg.P2P.Spider.MetadataTimeout = unquote(v)
+				case "meta_timeout_sec":
+					// The spelling the first draft of the p2p spec used: bare
+					// seconds. Still accepted so an existing init.yaml keeps
+					// meaning what its author wrote.
+					cfg.P2P.Spider.MetadataTimeout = unquote(v) + "s"
+				}
+			case inP2PFederation:
+				switch k {
+				case "enable", "publish_enable":
+					cfg.P2P.Federation.Enable = parseBoolAt("p2p.federation", k, v)
+				case "bootstrap_peers":
+					cfg.P2P.Federation.BootstrapPeers = parseInlineList(v)
+				case "publish_interval":
+					cfg.P2P.Federation.PublishInterval = unquote(v)
+				case "publish_interval_min":
+					cfg.P2P.Federation.PublishInterval = unquote(v) + "m"
+				case "subscribe_interval":
+					cfg.P2P.Federation.SubscribeInterval = unquote(v)
+				case "items_per_bundle", "min_batch_items":
+					cfg.P2P.Federation.ItemsPerBundle = parseIntAt("p2p.federation", k, v)
+				case "bundle_ttl":
+					cfg.P2P.Federation.BundleTTL = unquote(v)
+				}
+			}
+			continue
+		}
+		if section == "p2p" && indent >= 6 && strings.HasPrefix(trimmed, "- ") {
+			val := unquote(stripInlineComment(strings.TrimPrefix(trimmed, "- ")))
+			if inP2PFederation {
+				cfg.P2P.Federation.BootstrapPeers = append(cfg.P2P.Federation.BootstrapPeers, val)
 			}
 			continue
 		}

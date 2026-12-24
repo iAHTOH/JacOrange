@@ -4,20 +4,22 @@
 // endpoints, the parsers and the background jobs work unchanged regardless of
 // which backend is configured (`postgres.enable` in init.yaml).
 //
-// Design notes
+// # Design notes
 //
-// The file store groups torrents into *buckets* keyed by
-// "searchName:searchOriginal" (see core.NameToHash). Every parser loads a
-// bucket, merges incoming records into it (filedb.MergeTorrent — per-field
-// comparison, tracker-ID dedup) and writes the whole bucket back. This package
-// keeps that contract exactly: a bucket is a set of rows sharing `bucket_key`,
-// OpenRead(key) is a SELECT over that key and SaveBucket(key, bucket) is one
-// transaction that upserts every record (ON CONFLICT (url)) and drops the rows
-// that are no longer part of the bucket.
+// The schema is keyed by info-hash (`torrents.btih`, 20 bytes). An info-hash is
+// the one identifier every source agrees on, which is what makes dedup a
+// property of the data rather than of a code path: a torrent a second tracker
+// also carries does not get a second row, it gets a second row in
+// `torrent_sources` and its announce list grows. The DHT spider and the BEP 44
+// federation (internal/p2p) write the same table.
 //
-// Keeping bucket granularity is what makes the PG backend safe to introduce:
-// none of the merge/dedup/search logic is reimplemented, it is shared with the
-// file backend through filedb's *With functions (see filedb/storage.go).
+// Search aliases ("searchName:searchOriginal", see core.NameToHash) survive as
+// the (search_name, search_orig_name) pair — the bucket-file *key*, not the
+// identity. OpenRead(key) returns the torrents filed under that pair, one
+// record per tracker url, and SaveBucket(key, bucket) upserts every record of
+// the map and drops the rows that left the bucket. That is the contract the
+// parsers and filedb's shared search code were written against, and it is kept
+// exactly, so nothing in them has to know which backend is configured.
 package pgdb
 
 import (
@@ -45,7 +47,7 @@ type DB struct {
 	// filedb.DB.lockKey. A fixed shard pool keeps the table from growing.
 	keyShards [256]sync.Mutex
 
-	// master cache: bucket_key → TorrentInfo, rebuilt lazily after a write.
+	// master cache: bucket key → TorrentInfo, rebuilt lazily after a write.
 	masterMu    sync.RWMutex
 	master      map[string]filedb.TorrentInfo
 	masterAt    time.Time
@@ -55,6 +57,21 @@ type DB struct {
 	orderedMu    sync.RWMutex
 	orderedCache []filedb.MasterEntry
 	orderedDirty bool
+
+	// peerHint returns the live P2P node's external address, or "" when the
+	// node is off. Set once at startup by main; nil is a valid "no node".
+	peerHintMu sync.RWMutex
+	peerHint   func() string
+}
+
+// SetPeerHint installs the source of the x.pe= address put into the magnets
+// served to clients. The live value is what the DHT sees, which is not known
+// when the config is read and may change after a router reboot — a stale
+// external_addr from init.yaml would poison every magnet.
+func (db *DB) SetPeerHint(fn func() string) {
+	db.peerHintMu.Lock()
+	db.peerHint = fn
+	db.peerHintMu.Unlock()
 }
 
 // New connects to PostgreSQL, runs the schema migrations and returns a ready

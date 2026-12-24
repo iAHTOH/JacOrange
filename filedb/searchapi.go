@@ -720,6 +720,15 @@ func orderTorrentValues(m map[string]TorrentDetails) []TorrentDetails {
 	return out
 }
 
+// MergeDuplicateMagnets folds records that carry the same info-hash into one
+// item: tracker names are joined, announce lists united, the highest seeder
+// count kept. Both storage backends call it — the file store because one
+// torrent can live in two buckets, PostgreSQL because a bucket read hands out
+// one record per tracker url (pgdb.OpenRead).
+func MergeDuplicateMagnets(items []TorrentDetails) []TorrentDetails {
+	return mergeDuplicateMagnets(items)
+}
+
 func mergeDuplicateMagnets(items []TorrentDetails) []TorrentDetails {
 	temp := make(map[string]struct {
 		torrent      TorrentDetails

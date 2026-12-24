@@ -27,21 +27,26 @@ func (db *DB) invalidateMaster() {
 }
 
 // queryMaster builds the bucket index straight from the table: one entry per
-// bucket key, carrying its newest update time.
+// search-alias pair, carrying its newest update time. The pair index
+// (search_name, search_orig_name) makes this an index-only scan.
 func (db *DB) queryMaster() (map[string]filedb.TorrentInfo, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	rows, err := db.pool.Query(ctx,
-		`SELECT bucket_key, max(update_time) FROM torrents GROUP BY bucket_key`)
+		`SELECT search_name, search_orig_name, max(updated_at)
+		   FROM torrents
+		  GROUP BY search_name, search_orig_name`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := map[string]filedb.TorrentInfo{}
 	for rows.Next() {
-		var key string
-		var maxUpdate *time.Time
-		if err := rows.Scan(&key, &maxUpdate); err != nil {
+		var (
+			sn, so    string
+			maxUpdate *time.Time
+		)
+		if err := rows.Scan(&sn, &so, &maxUpdate); err != nil {
 			return nil, err
 		}
 		ti := filedb.TorrentInfo{}
@@ -49,7 +54,7 @@ func (db *DB) queryMaster() (map[string]filedb.TorrentInfo, error) {
 			ti.UpdateTime = maxUpdate.UTC()
 			ti.FileTime = filedb.ToFileTimeUTC(*maxUpdate)
 		}
-		out[key] = ti
+		out[torrentKey(sn, so)] = ti
 	}
 	return out, rows.Err()
 }
@@ -131,7 +136,7 @@ func (db *DB) OrderedMasterEntries() []filedb.MasterEntry {
 func (db *DB) FastDB() map[string][]string {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	rows, err := db.pool.Query(ctx, `SELECT DISTINCT search_name, search_orig, bucket_key FROM torrents`)
+	rows, err := db.pool.Query(ctx, `SELECT DISTINCT search_name, search_orig_name FROM torrents`)
 	if err != nil {
 		log.Printf("pgdb: FastDB: %v", err)
 		return map[string][]string{}
@@ -140,10 +145,11 @@ func (db *DB) FastDB() map[string][]string {
 	out := map[string][]string{}
 	seen := map[string]struct{}{}
 	for rows.Next() {
-		var sn, so, key string
-		if err := rows.Scan(&sn, &so, &key); err != nil {
+		var sn, so string
+		if err := rows.Scan(&sn, &so); err != nil {
 			continue
 		}
+		key := torrentKey(sn, so)
 		for _, alias := range []string{sn, so} {
 			if alias == "" {
 				continue
@@ -168,7 +174,7 @@ func (db *DB) LastUpdateDB() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var max *time.Time
-	if err := db.pool.QueryRow(ctx, `SELECT max(update_time) FROM torrents`).Scan(&max); err != nil || max == nil {
+	if err := db.pool.QueryRow(ctx, `SELECT max(updated_at) FROM torrents`).Scan(&max); err != nil || max == nil {
 		return "01.01.2000 01:01"
 	}
 	return max.UTC().Format("02.01.2006 15:04")
@@ -198,6 +204,10 @@ func (db *DB) RebuildIndexes() error {
 // exact aliases first, then prefixes, then interior substrings when partial is
 // set. Same policy as the file backend (filedb.searchkeys.go): exact hits must
 // never lose the read budget to fuzzy ones.
+//
+// The substring passes are plain LIKE, which pg_trgm's GIN indexes serve
+// directly; the partial index on (search_name, search_orig_name) covers the
+// exact pass.
 func (db *DB) MatchingKeys(terms []string, partial bool, limit int) map[string]struct{} {
 	out := map[string]struct{}{}
 	clean := make([]string, 0, len(terms))
@@ -222,19 +232,22 @@ func (db *DB) MatchingKeys(terms []string, partial bool, limit int) map[string]s
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var key string
-			if err := rows.Scan(&key); err != nil {
+			var sn, so string
+			if err := rows.Scan(&sn, &so); err != nil {
 				continue
 			}
 			if limit > 0 && len(out) >= limit {
 				return
 			}
-			out[key] = struct{}{}
+			out[torrentKey(sn, so)] = struct{}{}
 		}
 	}
+	const selectKeys = `SELECT DISTINCT search_name, search_orig_name FROM torrents
+	                     WHERE search_name LIKE $1 OR search_orig_name LIKE $1`
+
 	// Exact aliases.
-	collect(`SELECT DISTINCT bucket_key FROM torrents
-	         WHERE search_name = ANY($1) OR search_orig = ANY($1)`, clean)
+	collect(`SELECT DISTINCT search_name, search_orig_name FROM torrents
+	         WHERE search_name = ANY($1) OR search_orig_name = ANY($1)`, clean)
 	if !partial {
 		return out
 	}
@@ -244,17 +257,13 @@ func (db *DB) MatchingKeys(terms []string, partial bool, limit int) map[string]s
 	}
 	// Prefixes before interior substrings.
 	for _, term := range clean {
-		collect(`SELECT DISTINCT bucket_key FROM torrents
-		         WHERE search_name LIKE $1 OR search_orig LIKE $1`+limitClause,
-			escapeLike(term)+"%")
+		collect(selectKeys+limitClause, escapeLike(term)+"%")
 	}
 	for _, term := range clean {
-		if len(out) >= limit && limit > 0 {
+		if limit > 0 && len(out) >= limit {
 			break
 		}
-		collect(`SELECT DISTINCT bucket_key FROM torrents
-		         WHERE search_name LIKE $1 OR search_orig LIKE $1`+limitClause,
-			"%"+escapeLike(term)+"%")
+		collect(selectKeys+limitClause, "%"+escapeLike(term)+"%")
 	}
 	return out
 }

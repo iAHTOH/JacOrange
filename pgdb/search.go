@@ -1,6 +1,9 @@
 package pgdb
 
 import (
+	"strings"
+
+	"jacred/core"
 	"jacred/filedb"
 )
 
@@ -9,23 +12,81 @@ import (
 // filedb.BucketSource. Sharing them is deliberate: the JSON shape of
 // /api/v1.0/torrents, the Jackett endpoint and the Torznab endpoints must not
 // depend on which backend is configured.
+//
+// What the PostgreSQL backend adds is the last step: a bucket read returns one
+// record per tracker url (that is what the parsers need), while a client must
+// see one item per info-hash. finishSearch folds them and puts this node's own
+// peer address into the magnet.
 
 // Search is the title/year lookup behind the Lampa-facing endpoints.
 func (db *DB) Search(query, title, titleOriginal string, year, isSerial int) ([]filedb.TorrentDetails, error) {
-	return filedb.SearchWith(db, query, title, titleOriginal, year, isSerial)
+	items, err := filedb.SearchWith(db, query, title, titleOriginal, year, isSerial)
+	if err != nil {
+		return items, err
+	}
+	return db.finishSearch(items), nil
 }
 
 // JackettSearch serves /api/v2.0/indexers/*/results (and Torznab on top).
 func (db *DB) JackettSearch(p filedb.SearchParams) (filedb.JackettResult, error) {
-	return filedb.JackettSearchWith(db, p)
+	res, err := filedb.JackettSearchWith(db, p)
+	if err != nil {
+		return res, err
+	}
+	res.Results = db.finishSearch(res.Results)
+	return res, nil
 }
 
 // TorrentsSearch serves the /api/v1.0/torrents listing.
 func (db *DB) TorrentsSearch(p filedb.TorrentsParams) ([]filedb.TorrentDetails, error) {
-	return filedb.TorrentsSearchWith(db, p)
+	items, err := filedb.TorrentsSearchWith(db, p)
+	if err != nil {
+		return items, err
+	}
+	return db.finishSearch(items), nil
 }
 
 // Qualitys feeds the per-title quality table (the Lampa detail page).
 func (db *DB) Qualitys(name, originalname, typ string, page, take int) (map[string]map[int]filedb.QualityRowJSON, error) {
 	return filedb.QualitysWith(db, name, originalname, typ, page, take)
+}
+
+// finishSearch turns the per-tracker records a search produced into the items
+// the client sees.
+//
+// Folding duplicates is not optional here, it is what the schema means: the
+// store holds one row per info-hash, and the only reason a search can yield two
+// records for it is that two trackers carry it. The merge is the shared
+// filedb one, so the joined tracker names, the united announce list and the
+// seeder count come out exactly as they do on the file backend.
+//
+// The magnet is then rebuilt from scratch out of two things: the torrent's
+// announce list with account credentials stripped (a private tracker mints its
+// URL per account; it must not reach a client or a federation peer), and this
+// node's own peer address as x.pe=<ip:port> — that hint is what lets the
+// client's torrent engine reach the DHT cache of internal/p2p when every
+// tracker in the list is blocked or dead. The hint is only added when the
+// operator configured an address peers can actually reach.
+func (db *DB) finishSearch(items []filedb.TorrentDetails) []filedb.TorrentDetails {
+	if len(items) == 0 {
+		return items
+	}
+	items = filedb.MergeDuplicateMagnets(items)
+	peers := db.peerPoints()
+	for _, item := range items {
+		magnet := strings.TrimSpace(asString(item["magnet"]))
+		hexHash, name, fromMagnet := core.ParseMagnet(magnet)
+		if hexHash == "" {
+			continue
+		}
+		trackers := core.CleanAnnounceList(asStringSlice(item["trackers"]))
+		// Announces the merged magnet knows about but the stored list does not
+		// (an older row, a record whose magnet carried its own trackers) are
+		// kept as well — the point is that the client sees every tracker.
+		trackers = core.CleanAnnounceList(append(trackers, fromMagnet...))
+		if built := core.BuildMagnet(hexHash, name, trackers, peers); built != "" {
+			item["magnet"] = built
+		}
+	}
+	return items
 }

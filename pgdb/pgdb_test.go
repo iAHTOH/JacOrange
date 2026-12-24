@@ -172,6 +172,9 @@ func TestPGDBDeleteRemovedRecords(t *testing.T) {
 		"name":        "Матрица",
 		"relased":     1999,
 		"types":       []string{"movie"},
+		// Every row of the btih-keyed schema is keyed by an info-hash, so a
+		// record without a magnet cannot be stored at all.
+		"magnet": "magnet:?xt=urn:btih:FEDCBA9876543210FEDCBA9876543210FEDCBA98",
 	}
 	if err := db.SaveBucket(key, bucket, time.Now().UTC()); err != nil {
 		t.Fatalf("SaveBucket: %v", err)

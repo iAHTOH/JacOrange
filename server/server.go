@@ -51,6 +51,7 @@ import (
 
 	"jacred/core"
 	"jacred/filedb"
+	"jacred/internal/p2p"
 	"jacred/tracks"
 )
 
@@ -127,6 +128,11 @@ type Server struct {
 	TracksDB *tracks.DB
 	cache    *searchCache    // search result cache (5 min TTL)
 	live     liveSearchState // on-demand tracker lookups (livesearch.go)
+
+	// p2p is the DHT/spider/federation node, nil when the engine is off.
+	// Set once at startup by main via SetP2P.
+	p2pMu sync.RWMutex
+	p2p   *p2p.Node
 	// liveOverride substitutes a fake tracker for a real parser in tests.
 	liveOverride map[string]quickSearcher
 
@@ -295,6 +301,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/dev/fixselezenurls", s.handleDevFixSelezenUrls)
 	mux.HandleFunc("/dev/migrateviruseprojecturls", s.handleDevMigrateViruseprojectUrls)
 	mux.HandleFunc("/admin/config", s.handleAdminConfig)
+	mux.HandleFunc("/admin/p2p/status", s.handleAdminP2PStatus)
+	mux.HandleFunc("/admin/p2p/portcheck", s.handleAdminP2PPortCheck)
+	mux.HandleFunc("/admin/p2p/peers", s.handleAdminP2PPeers)
 	mux.HandleFunc("/schedule", s.handleSchedulePage)
 	mux.HandleFunc("/admin/scheduler", s.handleAdminScheduler)
 	mux.HandleFunc("/admin/cf-domains", s.handleAdminCFDomains)

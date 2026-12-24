@@ -19,6 +19,7 @@ import (
 	"jacred/background"
 	"jacred/core"
 	"jacred/filedb"
+	"jacred/internal/p2p"
 	"jacred/pgdb"
 	"jacred/server"
 	"jacred/tracks"
@@ -201,6 +202,39 @@ func main() {
 		wwwroot = "wwwroot"
 	}
 	srv := server.New(cfg, db, tracksDB, wwwroot)
+
+	// P2P-узел (DHT + паук ut_metadata + федерация BEP 44). Требует
+	// PostgreSQL: btih-ключ — единственное, чем можно адресовать торрент,
+	// которого нет ни на одном трекере.
+	if cfg.P2P.Enable && cfg.Postgres.Enable {
+		pdb, _ := db.(*pgdb.DB)
+		if pdb == nil {
+			log.Printf("p2p: отключён — хранилище не PostgreSQL")
+		} else {
+			node, err := p2p.New(p2p.Config{
+				Settings: cfg.P2P,
+				Store:    pdb,
+				Logf:     log.Printf,
+			})
+			if err != nil {
+				log.Printf("p2p: %v — узел не запущен", err)
+			} else {
+				// Живой адрес узла подставляется в x.pe= магнитов, которые
+				// получает Lampa: один работающий узел в сваре — это то, что
+				// делает magnet скачиваемым при заблокированных трекерах.
+				pdb.SetPeerHint(node.ExternalAddrString)
+				srv.SetP2P(node)
+				go node.Run(ctx)
+				go func() {
+					<-ctx.Done()
+					_ = node.Close()
+				}()
+				log.Printf("p2p: узел запущен (порт %d, публичный ключ %s)", cfg.P2P.ListenPortOr(), node.Key().PublicHex()[:16])
+			}
+		}
+	} else if cfg.P2P.Enable {
+		log.Printf("p2p: отключён — включите postgres.enable")
+	}
 
 	// Config hot-reload: check init.yaml mtime every 10 seconds
 	reloader := background.NewConfigReloader("init.yaml", cfg)

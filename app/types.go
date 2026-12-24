@@ -1,5 +1,11 @@
 package app
 
+import (
+	"strconv"
+	"strings"
+	"time"
+)
+
 type LoginSettings struct {
 	U string `json:"u"`
 	P string `json:"p"`
@@ -109,6 +115,173 @@ type FlareSolverrSettings struct {
 	MaxConcurrentSolves int `json:"max_concurrent_solves,omitempty"`
 }
 
+// DefaultMaxPeersCache is how many infohash → peers entries the router keeps
+// in RAM. 500k entries is a couple of hundred megabytes of Go maps — the
+// number the design settled on for a node that is expected to see the whole
+// DHT traffic of a home connection for a day.
+const DefaultMaxPeersCache = 500000
+
+// P2PSettings turns on the hybrid jacred node: the local DHT participant and
+// the metadata spider that feed the same PostgreSQL table the trackers write
+// to, so a torrent no tracker ever handed us can still be found by info-hash,
+// by name on the DHT and through the search API.
+//
+// Meaningless without postgres.enable: the btih-keyed schema is what makes a
+// torrent no tracker knows about storable and searchable at all.
+type P2PSettings struct {
+	Enable bool `json:"enable"`
+	// ListenPort is the UDP port of the DHT node and the port announced to
+	// peers (announce_peer, x.pe= in magnets).
+	ListenPort int `json:"listen_port"`
+	// ExternalAddr is what the outside world sees, "host:port". Empty means
+	// "derive from the local address of the DHT socket" — right on a LAN,
+	// wrong behind NAT, where it has to be spelled out.
+	ExternalAddr string `json:"external_addr"`
+	// MaxPeersCache caps the in-memory infohash → peers table.
+	MaxPeersCache int `json:"max_peers_cache"`
+	// StateDir holds what the engine must not lose: the node key, the routing
+	// table, the publish cursor and the published bundles.
+	StateDir string `json:"state_dir"`
+	// RoutingFile overrides the routing table path (empty = StateDir).
+	RoutingFile string                `json:"routing_file"`
+	Spider      P2PSpiderSettings     `json:"spider"`
+	Federation  P2PFederationSettings `json:"federation"`
+}
+
+// P2PSpiderSettings paces the ut_metadata spider: the queue it drains, how
+// many infohashes are resolved at once, and how long one of them may take.
+type P2PSpiderSettings struct {
+	Enable          bool   `json:"enable"`
+	Workers         int    `json:"workers"`
+	QueueSize       int    `json:"queue_size"`
+	MaxConcurrent   int    `json:"max_concurrent"`
+	MetadataTimeout string `json:"metadata_timeout"`
+}
+
+// P2PFederationSettings configures the BEP 44 federation: this node publishes
+// its own torrents as signed bundles and reads the bundles of the peers it
+// knows about.
+type P2PFederationSettings struct {
+	Enable bool `json:"enable"`
+	// BootstrapPeers are the public keys (hex, Ed25519) this node subscribes
+	// to on start. Subscriptions added at runtime live in p2p_peers and
+	// survive in the database; this list is the declarative part.
+	BootstrapPeers    []string `json:"bootstrap_peers"`
+	PublishInterval   string   `json:"publish_interval"`
+	SubscribeInterval string   `json:"subscribe_interval"`
+	ItemsPerBundle    int      `json:"items_per_bundle"`
+	BundleTTL         string   `json:"bundle_ttl"`
+}
+
+// Effective values: every duration and size has a default so a partially
+// filled init.yaml still yields a working engine, and the code never has to
+// repeat the "if zero then ..." dance.
+const (
+	DefaultP2PListenPort    = 6881
+	DefaultP2PStateDir      = "Data/p2p"
+	DefaultP2PSpiderWorkers = 25
+	DefaultP2PSpiderQueue   = 4096
+	DefaultP2PMetaTimeout   = 30 * time.Second
+	DefaultPublishInterval  = 15 * time.Minute
+	DefaultSubscribeEvery   = 5 * time.Minute
+	DefaultItemsPerBundle   = 500
+	DefaultBundleTTL        = 24 * time.Hour
+	DefaultPeersCache       = 500000
+)
+
+// StateDirPath is where the engine keeps its files.
+func (s P2PSettings) StateDirPath() string {
+	if v := strings.TrimSpace(s.StateDir); v != "" {
+		return v
+	}
+	return DefaultP2PStateDir
+}
+
+// ListenPortOr is the UDP port to bind.
+func (s P2PSettings) ListenPortOr() int {
+	if s.ListenPort > 0 {
+		return s.ListenPort
+	}
+	return DefaultP2PListenPort
+}
+
+// CacheSize is the in-memory peer cache capacity.
+func (s P2PSettings) CacheSize() int {
+	if s.MaxPeersCache > 0 {
+		return s.MaxPeersCache
+	}
+	return DefaultPeersCache
+}
+
+// Workers is the spider worker count.
+func (p P2PSpiderSettings) WorkersOr() int {
+	if p.Workers > 0 {
+		return p.Workers
+	}
+	return DefaultP2PSpiderWorkers
+}
+
+// QueueLen is the spider queue capacity.
+func (p P2PSpiderSettings) QueueLen() int {
+	if p.QueueSize > 0 {
+		return p.QueueSize
+	}
+	return DefaultP2PSpiderQueue
+}
+
+// Concurrent is the ut_metadata fetch budget. It is capped by the worker count:
+// a semaphore wider than the pool never blocks and only hides the real limit.
+func (p P2PSpiderSettings) Concurrent() int {
+	n := p.MaxConcurrent
+	if n <= 0 {
+		n = p.WorkersOr()
+	}
+	return n
+}
+
+// MetaTimeout is how long one info dictionary may take.
+func (p P2PSpiderSettings) MetaTimeout() time.Duration {
+	return parseDurationOr(p.MetadataTimeout, DefaultP2PMetaTimeout)
+}
+
+// PublishEvery is the delta export interval.
+func (f P2PFederationSettings) PublishEvery() time.Duration {
+	return parseDurationOr(f.PublishInterval, DefaultPublishInterval)
+}
+
+// SubscribeEvery is the peer poll interval.
+func (f P2PFederationSettings) SubscribeEvery() time.Duration {
+	return parseDurationOr(f.SubscribeInterval, DefaultSubscribeEvery)
+}
+
+// BundleItems is the smallest delta worth publishing.
+func (f P2PFederationSettings) BundleItems() int {
+	if f.ItemsPerBundle > 0 {
+		return f.ItemsPerBundle
+	}
+	return DefaultItemsPerBundle
+}
+
+// BundleLifetime is how long a published bundle stays on disk.
+func (f P2PFederationSettings) BundleLifetime() time.Duration {
+	return parseDurationOr(f.BundleTTL, DefaultBundleTTL)
+}
+
+func parseDurationOr(v string, def time.Duration) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return def
+	}
+	if d, err := time.ParseDuration(v); err == nil && d > 0 {
+		return d
+	}
+	// A bare number is seconds — the shape older configs used.
+	if n, err := strconv.Atoi(v); err == nil && n > 0 {
+		return time.Duration(n) * time.Second
+	}
+	return def
+}
+
 // LiveSearchSettings makes a search that finds nothing in the local index go
 // out to the trackers right now — the way Jackett answers a client: ask the
 // sites, put what comes back into the index, answer with it.
@@ -191,6 +364,7 @@ type Config struct {
 	TracksInterval      TracksIntervalConfig `json:"tracksinterval"`
 	TSURI               []string             `json:"tsuri"`           // Deprecated: TorrServer URLs, unused since native analyzer (kept for init.yaml back-compat)
 	Postgres            PostgresSettings     `json:"postgres"`        // PostgreSQL storage backend (Enable false → bucket files)
+	P2P                 P2PSettings          `json:"p2p"`             // DHT participant + metadata spider + BEP 44 federation
 	LiveSearch          LiveSearchSettings   `json:"livesearch"`      // On-demand tracker search for queries the index does not hold
 	FlareSolverr        FlareSolverrSettings `json:"flaresolverr"`    // External Byparr / FlareSolverr service
 	FlareSolverrGo      FlareSolverrGoConfig `json:"flaresolverr_go"` // Deprecated: embedded browser settings, ignored
