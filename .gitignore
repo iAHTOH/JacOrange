@@ -4,6 +4,7 @@ AGENTS.md
 Data
 init.yaml
 .claude
+.continue
 # Local module overrides (see go.work) — must never reach CI,
 # which builds against the versions pinned in go.mod.
 go.work
