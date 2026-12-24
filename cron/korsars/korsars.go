@@ -97,7 +97,7 @@ func (t *Task) MarkToday(loc *time.Location) {
 
 type Parser struct {
 	Config  app.Config
-	DB      *filedb.DB
+	DB      filedb.Storage
 	DataDir string
 	Fetcher *core.Fetcher
 	loc     *time.Location
@@ -122,7 +122,7 @@ type ParseResult struct {
 	PerCategory                                          map[string]int
 }
 
-func New(cfg app.Config, db *filedb.DB, dataDir string) *Parser {
+func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
 	loc, _ := time.LoadLocation("Europe/Moscow")
 	if loc == nil {
 		loc = time.Local
@@ -653,7 +653,7 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]filedb.
 
 func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDetails, seenURLs map[string]struct{}) (int, int, int, int, int, error) {
 	added, updated, skipped, duplicates, failed := 0, 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDir, "log"), p.Config.LogParsers && p.Config.Korsars.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Korsars.Log)
 	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	if seenURLs == nil {

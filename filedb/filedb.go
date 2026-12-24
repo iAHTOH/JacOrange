@@ -365,6 +365,13 @@ func (db *DB) LastUpdateDB() string {
 	return max.UTC().Format("02.01.2006 15:04")
 }
 func (db *DB) Search(query, title, titleOriginal string, year, isSerial int) ([]TorrentDetails, error) {
+	return SearchWith(db, query, title, titleOriginal, year, isSerial)
+}
+
+// SearchWith runs the title/year search over any BucketSource. The file-backed
+// DB and the PostgreSQL backend share this implementation so both return
+// byte-identical results for the same data.
+func SearchWith(src BucketSource, query, title, titleOriginal string, year, isSerial int) ([]TorrentDetails, error) {
 	torrents := make(map[string]TorrentDetails, 64)
 	add := func(t TorrentDetails) {
 		url := asString(t["url"])
@@ -382,9 +389,9 @@ func (db *DB) Search(query, title, titleOriginal string, year, isSerial int) ([]
 	if title != "" || titleOriginal != "" {
 		n := core.SearchName(title)
 		o := core.SearchName(titleOriginal)
-		keys := db.matchingShardKeys([]string{n, o}, false, 0)
+		keys := src.MatchingKeys([]string{n, o}, false, 0)
 		for key := range keys {
-			bucket, err := db.OpenRead(key)
+			bucket, err := src.OpenRead(key)
 			if err != nil {
 				continue
 			}
@@ -406,12 +413,12 @@ func (db *DB) Search(query, title, titleOriginal string, year, isSerial int) ([]
 		}
 	} else if strings.TrimSpace(query) != "" && len(strings.TrimSpace(query)) > 1 {
 		s := core.SearchName(query)
-		keys := db.matchingShardKeys([]string{s}, false, 0)
+		keys := src.MatchingKeys([]string{s}, false, 0)
 		if len(keys) == 0 {
-			keys = db.matchingShardKeys([]string{s}, true, 0)
+			keys = src.MatchingKeys([]string{s}, true, 0)
 		}
 		for key := range keys {
-			bucket, err := db.OpenRead(key)
+			bucket, err := src.OpenRead(key)
 			if err != nil {
 				continue
 			}
@@ -524,6 +531,18 @@ func torrentTime(t TorrentDetails, key string) time.Time {
 		return time.Time{}
 	}
 }
+
+// ParseTime parses the timestamp layouts a record field may carry. The bool
+// reports whether the value was a readable time (an empty or malformed value
+// is not an error — records legitimately ship without updateTime).
+func ParseTime(v string) (time.Time, bool) {
+	t := parseDotNetTime(v)
+	if t.IsZero() {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
 func parseDotNetTime(v string) time.Time {
 	if v == "" {
 		return time.Time{}

@@ -66,6 +66,9 @@ var (
 
 	fallbackSplitRe = regexp.MustCompile(`(\[|/|\(|\|)`)
 	dateLeadingZero = regexp.MustCompile(`^[0-9]\.`)
+	// serialWordsRe spots the season marker that tells a search hit apart from
+	// a film when the search page carries no category.
+	serialWordsRe = regexp.MustCompile(`(?i)(сезон|\[S\d{1,2}|\bS\d{1,2}E\d{1,2}\b|/ +[0-9]{1,2} +сезон)`)
 )
 
 // monthSubsts is the precompiled set of month-name normalizers used by
@@ -113,7 +116,7 @@ type ParseResult struct {
 
 type Parser struct {
 	Config  app.Config
-	DB      *filedb.DB
+	DB      filedb.Storage
 	DataDir string
 	Fetcher *core.Fetcher
 	loc     *time.Location
@@ -142,8 +145,11 @@ type Parser struct {
 	// it costs one probe per window to notice the day has rolled over. Same
 	// shape as bitru's quota handling, which stops downloading and leaves the
 	// rest for the next pass.
-	quotaMu    sync.Mutex
-	quotaUntil time.Time
+	//
+	// The gate is shared by every path that reads a details page — a sweep and
+	// an on-demand search from a client both check it before sending anything,
+	// so neither can spend a view the other was waiting for.
+	quota core.RateGate
 }
 
 // domainKey is the session-store key for the configured host. It is derived on
@@ -155,13 +161,14 @@ func (p *Parser) domainKey() string {
 	return core.DomainFromHost(requestHost(p.Config.Kinozal))
 }
 
-func New(cfg app.Config, db *filedb.DB, dataDir string) *Parser {
+func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
 	loc, _ := time.LoadLocation("Asia/Jerusalem")
 	if loc == nil {
 		loc = time.Local
 	}
 	p := &Parser{Config: cfg, DB: db, DataDir: dataDir, Fetcher: core.NewFetcher(cfg), loc: loc, tasks: map[string]map[string][]Task{}}
 	_ = p.loadTasks()
+	p.loadQuota()
 	if saved, _ := core.DefaultSessionStore().LoadAuth(p.domainKey()); saved != "" {
 		p.cookie = saved
 		log.Printf("kinozal: loaded saved cookie from disk")
@@ -576,10 +583,16 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int, arg string
 			log.Printf("kinozal: mid-run re-login skipped: %v", err)
 		}
 	}
+	return parseRowsHTML(strings.TrimRight(p.Config.Kinozal.Host, "/"), htmlBody, func(string) string { return cat }), nil
+}
+
+// parseRowsHTML turns a browse listing into records. Shared by the category
+// listing (category from the URL) and QuickSearch, where the search page
+// carries no category and it is guessed per row.
+func parseRowsHTML(host, htmlBody string, catFor func(title string) string) []filedb.TorrentDetails {
 	rows := rowSplitRe.Split(replaceBadNames(htmlBody), -1)
 	out := make([]filedb.TorrentDetails, 0, len(rows))
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	host := strings.TrimRight(p.Config.Kinozal.Host, "/")
 	for _, row := range rows[1:] {
 		if strings.TrimSpace(row) == "" {
 			continue
@@ -616,6 +629,7 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int, arg string
 		if urlPath == "" || title == "" || sidRaw == "" || pirRaw == "" || sizeName == "" {
 			continue
 		}
+		cat := catFor(title)
 		name, original, relased := parseTitle(cat, title, row)
 		if strings.TrimSpace(name) == "" {
 			name = fallbackName(title)
@@ -643,12 +657,12 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int, arg string
 			SearchOrig:   core.SearchName(firstNonEmpty(original, name)),
 		}.ToMap())
 	}
-	return out, nil
+	return out
 }
 
 func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDir, "log"), p.Config.LogParsers && p.Config.Kinozal.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Kinozal.Log)
 	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
@@ -724,31 +738,85 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDeta
 // on the rank name, which changes as the account moves up.
 var viewLimitRe = regexp.MustCompile(`раздач в сутки`)
 
-// errViewLimit says the account has no views left today. Distinct from "no
-// magnet" because the two need different responses: one row is broken, the
-// other is an account cap nothing in this code can lift.
-var errViewLimit = errors.New("kinozal: the account's daily view limit is spent")
-
 // viewLimitCooldown is how long to stop asking after the daily cap answered.
 // Short enough that a run starting after midnight notices within the hour,
 // long enough that a multi-hour sweep spends a handful of probes rather than
 // hundreds.
 const viewLimitCooldown = 30 * time.Minute
 
+// viewLimitReason is what the gate names in its error text and its log line.
+const viewLimitReason = "the account's daily view limit"
+
+// viewLimitInForce reports whether the daily cap answered recently enough that
+// another details request would be refused the same way.
 func (p *Parser) viewLimitInForce() bool {
-	p.quotaMu.Lock()
-	defer p.quotaMu.Unlock()
-	return time.Now().Before(p.quotaUntil)
+	return p.quota.InForce()
 }
 
 // noteViewLimit opens the window and reports whether this is the first sighting
-// of it, so the explanation is logged once rather than once per row.
+// of it, so the explanation is logged once rather than once per row. The window
+// is written to disk as well: a restart in the middle of the day would
+// otherwise forget the cap was spent and send a fresh probe at a site that
+// already said no (measured 2026-12-24: the first probe after a restart cost a
+// 21-second Cloudflare solve and answered exactly the same).
 func (p *Parser) noteViewLimit() bool {
-	p.quotaMu.Lock()
-	defer p.quotaMu.Unlock()
-	first := !time.Now().Before(p.quotaUntil)
-	p.quotaUntil = time.Now().Add(viewLimitCooldown)
+	first := p.quota.Block(viewLimitCooldown, viewLimitReason)
+	p.saveQuota()
 	return first
+}
+
+// viewLimitErr is the wait as an error, or nil while the gate is open.
+func (p *Parser) viewLimitErr() error {
+	return p.quota.Err(trackerName)
+}
+
+// quotaPath is the file the daily cap window survives a restart in.
+func (p *Parser) quotaPath() string {
+	return filepath.Join(p.DataDir, "temp", "kinozal_quota.json")
+}
+
+// quotaFile is what lands on disk: the end of the window and why it opened.
+type quotaFile struct {
+	Until  time.Time `json:"until"`
+	Reason string    `json:"reason"`
+}
+
+// saveQuota writes the open window. Best effort: a failed write costs one
+// probe after the next restart and nothing else.
+func (p *Parser) saveQuota() {
+	until, reason := p.quota.Snapshot()
+	if until.IsZero() || strings.TrimSpace(p.DataDir) == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(p.quotaPath()), 0o755); err != nil {
+		return
+	}
+	b, err := json.Marshal(quotaFile{Until: until, Reason: reason})
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(p.quotaPath(), b, 0o644)
+}
+
+// loadQuota reopens the window saved by an earlier process. A file whose window
+// has already closed is ignored, so the day rolling over is not delayed by it.
+func (p *Parser) loadQuota() {
+	if strings.TrimSpace(p.DataDir) == "" {
+		return
+	}
+	b, err := os.ReadFile(p.quotaPath())
+	if err != nil {
+		return
+	}
+	var qf quotaFile
+	if err := json.Unmarshal(b, &qf); err != nil {
+		return
+	}
+	p.quota.Restore(qf.Until, qf.Reason)
+	if p.quota.InForce() {
+		log.Printf("kinozal: the daily view limit window is still open from the previous run (until %s)",
+			qf.Until.Format("15:04:05"))
+	}
 }
 
 func (p *Parser) resolveMagnet(ctx context.Context, detailURL string) (string, error) {
@@ -757,8 +825,8 @@ func (p *Parser) resolveMagnet(ctx context.Context, detailURL string) (string, e
 		return "", nil
 	}
 	id := idm[1]
-	if p.viewLimitInForce() {
-		return "", errViewLimit
+	if err := p.viewLimitErr(); err != nil {
+		return "", err
 	}
 	cookie := p.getCookie()
 	host := strings.TrimRight(requestHost(p.Config.Kinozal), "/")
@@ -814,7 +882,7 @@ func (p *Parser) resolveMagnet(ctx context.Context, detailURL string) (string, e
 				"it — GET and POST both get this answer (measured, issue #5).",
 				strings.TrimSpace(text), viewLimitCooldown)
 		}
-		return "", errViewLimit
+		return "", p.viewLimitErr()
 	}
 	if len(text) < 500 {
 		log.Printf("kinozal: resolveMagnet id=%s FAILED status=%d cookie=[%s] body=%q", id, res.StatusCode, core.CookieNames(cookie), text)
@@ -826,18 +894,11 @@ func (p *Parser) resolveMagnet(ctx context.Context, detailURL string) (string, e
 
 func (p *Parser) fetchBrowse(ctx context.Context, cat string, page int, arg string) (string, error) {
 	rawURL := fmt.Sprintf("%s/browse.php?c=%s&page=%d%s", strings.TrimRight(requestHost(p.Config.Kinozal), "/"), cat, page, arg)
-	ts := p.Config.Kinozal
-	if c := p.getCookie(); c != "" {
-		ts.Cookie = c
-	}
-	data, status, err := p.Fetcher.Download(rawURL, ts)
+	data, status, err := p.Fetcher.Download(rawURL, p.downloadSettings())
 	if err != nil {
 		return "", err
 	}
-	text := core.DecodeCP1251(data)
-	if !strings.Contains(text, "Кинозал") {
-		text = string(data)
-	}
+	text := decodeKinozalBody(data)
 	if status < 200 || status >= 300 {
 		// Never ("", nil). browse.php answers 403 for a Cloudflare challenge and
 		// 302 to login.php?m=5 for a guest; both used to return an empty body
@@ -1424,3 +1485,138 @@ func asInt(v any) int {
 		return i
 	}
 }
+
+// liveSearchRows caps one on-demand search. Each row costs a details-page
+// fetch for its magnet, and those are resolved concurrently below — a handful
+// fits the client's budget, a full page of 50 does not.
+//
+// Kept small because those views are the account's daily allowance (~200, by
+// rank): a live search spends from the same pot the sweep needs for its new
+// rows, so a client browsing titles must not be able to eat a day's worth in a
+// few minutes.
+const liveSearchRows = 4
+
+// Fallback categories for a search row: kinozal's search page does not say
+// which section a result came from, and both the title regexes and the type
+// list are keyed by category. "45" is the Russian-serials section, "8" the
+// movies one.
+const (
+	liveSerialCat = "45"
+	liveMovieCat  = "8"
+)
+
+// quickSearchCat guesses the kinozal category of a search row. A season marker
+// in the title is what separates a serial from a movie.
+func quickSearchCat(title string) string {
+	if serialWordsRe.MatchString(title) {
+		return liveSerialCat
+	}
+	return liveMovieCat
+}
+
+// QuickSearch looks the query up on kinozal right now: one search page, a page
+// of rows, magnets resolved from the details pages in parallel, everything
+// stored through the ordinary save path.
+func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
+	// The daily view cap is the account's, not the sweep's: while it is in
+	// force a search would only produce rows without magnets, so it does not
+	// send anything at all and says why it is waiting.
+	if err := p.viewLimitErr(); err != nil {
+		return 0, err
+	}
+	host := strings.TrimRight(requestHost(p.Config.Kinozal), "/")
+	if host == "" {
+		return 0, fmt.Errorf("kinozal: host is not configured")
+	}
+	rawURL := host + "/browse.php?s=" + url.QueryEscape(strings.TrimSpace(query))
+	data, status, err := p.Fetcher.Download(rawURL, p.downloadSettings())
+	if err != nil {
+		return 0, err
+	}
+	if status < 200 || status >= 300 {
+		return 0, fmt.Errorf("kinozal: search answered HTTP %d", status)
+	}
+	htmlBody := decodeKinozalBody(data)
+	// Guests are bounced to login.php, which answers 200 with the login form:
+	// the only way to tell is whether the page is a real listing.
+	if htmlBody == "" || !kinozalTitleRe.MatchString(htmlBody) {
+		return 0, core.ErrNotAuthorized
+	}
+	items := parseRowsHTML(strings.TrimRight(p.Config.Kinozal.Host, "/"), htmlBody, quickSearchCat)
+	if len(items) == 0 {
+		// The page title is what separates "nothing matched" from "the tracker
+		// answered something else entirely" — a challenge, a throttle, a login
+		// form — in one line of log.
+		log.Printf("kinozal: quicksearch query=%q parsed 0 rows from %d bytes (page title %q)",
+			query, len(htmlBody), pageTitle(htmlBody))
+		return 0, nil
+	}
+	if len(items) > liveSearchRows {
+		items = items[:liveSearchRows]
+	}
+	p.resolveLiveMagnets(ctx, items)
+	added, updated, skipped, failed, err := p.saveTorrents(ctx, items)
+	if added+updated == 0 {
+		log.Printf("kinozal: quicksearch query=%q rows=%d added=%d updated=%d skipped=%d failed=%d err=%v", query, len(items), added, updated, skipped, failed, err)
+	}
+	// The cap can answer in the middle of the batch: report the wait rather
+	// than a quiet zero, so the caller knows to come back later.
+	if added+updated == 0 {
+		if capErr := p.viewLimitErr(); capErr != nil {
+			return 0, capErr
+		}
+	}
+	return added + updated, err
+}
+
+// downloadSettings is the tracker config with the session cookie attached —
+// kinozal serves listings and search results only to a logged-in session.
+func (p *Parser) downloadSettings() app.TrackerSettings {
+	ts := p.Config.Kinozal
+	if c := p.getCookie(); c != "" {
+		ts.Cookie = c
+	}
+	return ts
+}
+
+// resolveLiveMagnets fetches the details pages a few at a time and writes the
+// magnet into the record. saveTorrents would do the same one by one, which is
+// fine for a sweep and far too slow for a search a client is waiting on; a row
+// still without a magnet is skipped there.
+func (p *Parser) resolveLiveMagnets(ctx context.Context, items []filedb.TorrentDetails) {
+	const workers = 4
+	sem := make(chan struct{}, workers)
+	var wg sync.WaitGroup
+	for i := range items {
+		urlv := strings.TrimSpace(asString(items[i]["url"]))
+		if urlv == "" || strings.TrimSpace(asString(items[i]["magnet"])) != "" {
+			continue
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int, urlv string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			// resolveMagnet refuses on its own once the cap has answered, so
+			// the remaining rows cost nothing: no request leaves the process.
+			magnet, err := p.resolveMagnet(ctx, urlv)
+			if err != nil || magnet == "" {
+				return
+			}
+			items[i]["magnet"] = magnet
+		}(i, urlv)
+	}
+	wg.Wait()
+}
+
+// pageTitle pulls the <title> out of a page for diagnostics. Empty when the
+// page has none.
+func pageTitle(body string) string {
+	m := titleTagRe.FindStringSubmatch(body)
+	if len(m) < 2 {
+		return ""
+	}
+	return core.StripTagsAndCollapseSpaces(m[1])
+}
+
+var titleTagRe = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)

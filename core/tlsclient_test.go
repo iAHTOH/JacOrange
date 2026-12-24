@@ -43,16 +43,12 @@ func TestSamePage(t *testing.T) {
 }
 
 // The UA we send when nothing else supplies one has to advertise the same
-// Chrome major as the browser that mints the clearance, or the pair is
-// self-contradicting. Derived from cloakBrowserFreeTag rather than written out
-// again, so bumping the browser cannot leave a stale UA behind.
+// Chrome major as the client that mints the clearance, or the pair is
+// self-contradicting. Derived from defaultChromeMajor rather than written out
+// again, so bumping the version cannot leave a stale UA behind.
 func TestDefaultUserAgentMatchesTheBrowserBuild(t *testing.T) {
-	major := strings.TrimSuffix(strings.TrimPrefix(cloakBrowserFreeTag, "chromium-v"), ".")
-	if major == "" {
-		t.Fatalf("cannot read a Chrome major out of cloakBrowserFreeTag %q", cloakBrowserFreeTag)
-	}
-	if want := "Chrome/" + major; !strings.Contains(defaultUserAgent, want) {
-		t.Errorf("defaultUserAgent %q does not advertise %q, the CloakBrowser build it is paired with", defaultUserAgent, want)
+	if want := "Chrome/" + defaultChromeMajor + "."; !strings.Contains(defaultUserAgent, want) {
+		t.Errorf("defaultUserAgent %q does not advertise %q, the version it is paired with", defaultUserAgent, want)
 	}
 }
 

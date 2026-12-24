@@ -153,6 +153,18 @@ func parseYAMLIntoConfig(text string, cfg *Config) {
 			}
 			continue
 		}
+		if section == "postgres" && indent == 2 && strings.Contains(trimmed, ":") {
+			k, v := splitKV(trimmed)
+			switch k {
+			case "enable":
+				cfg.Postgres.Enable = parseBoolAt("postgres", k, v)
+			case "dsn":
+				cfg.Postgres.DSN = unquote(v)
+			case "max_conns":
+				cfg.Postgres.MaxConns = parseIntAt("postgres", k, v)
+			}
+			continue
+		}
 		if section == "torznab" && indent == 2 && strings.Contains(trimmed, ":") {
 			k, v := splitKV(trimmed)
 			switch k {
@@ -172,6 +184,42 @@ func parseYAMLIntoConfig(text string, cfg *Config) {
 			case "task1":
 				cfg.TracksInterval.Task1 = parseIntAt("tracksinterval", k, v)
 			}
+			continue
+		}
+		if section == "flaresolverr" && indent == 2 && strings.Contains(trimmed, ":") {
+			k, v := splitKV(trimmed)
+			switch k {
+			case "enable":
+				cfg.FlareSolverr.Enable = parseBoolAt("flaresolverr", k, v)
+			case "url":
+				cfg.FlareSolverr.URL = unquote(v)
+			case "max_timeout":
+				cfg.FlareSolverr.MaxTimeout = parseIntAt("flaresolverr", k, v)
+			case "max_concurrent_solves":
+				cfg.FlareSolverr.MaxConcurrentSolves = parseIntAt("flaresolverr", k, v)
+			}
+			continue
+		}
+		if section == "livesearch" && indent == 2 && strings.Contains(trimmed, ":") {
+			k, v := splitKV(trimmed)
+			switch k {
+			case "enable":
+				cfg.LiveSearch.Enable = parseBoolAt("livesearch", k, v)
+			case "timeout_ms":
+				cfg.LiveSearch.TimeoutMs = parseIntAt("livesearch", k, v)
+			case "cache_seconds":
+				cfg.LiveSearch.CacheSeconds = parseIntAt("livesearch", k, v)
+			case "trackers":
+				cfg.LiveSearch.Trackers = parseInlineList(v)
+				if strings.TrimSpace(v) == "" || strings.TrimSpace(v) == "[]" {
+					currentListTarget = "livesearch.trackers"
+				}
+			}
+			continue
+		}
+		if section == "livesearch" && indent == 4 && strings.HasPrefix(trimmed, "- ") {
+			cfg.LiveSearch.Trackers = append(cfg.LiveSearch.Trackers,
+				unquote(stripInlineComment(strings.TrimPrefix(trimmed, "- "))))
 			continue
 		}
 		if section == "flaresolverr_go" && indent == 2 && strings.Contains(trimmed, ":") {
@@ -232,6 +280,27 @@ func parseYAMLIntoConfig(text string, cfg *Config) {
 		_ = inFlareSolverrGo
 		_ = inTracksInterval
 	}
+}
+
+// parseInlineList reads the flow form of a list: `["a", "b"]`, `[a, b]` or
+// `[]`. The YAML subset this parser accepts has no other way to write a list
+// on one line, and a nested section (livesearch.trackers) cannot use the
+// top-level `- item` path.
+func parseInlineList(v string) []string {
+	v = strings.TrimSpace(stripInlineComment(v))
+	if v == "" || v == "[]" {
+		return nil
+	}
+	v = strings.TrimPrefix(v, "[")
+	v = strings.TrimSuffix(v, "]")
+	out := []string{}
+	for _, part := range strings.Split(v, ",") {
+		item := strings.TrimSpace(unquote(part))
+		if item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 func isListKey(k string) bool {
@@ -459,6 +528,8 @@ func setConfigKV(cfg *Config, k, v string) {
 		cfg.Log = flag()
 	case "logParsers":
 		cfg.LogParsers = flag()
+	case "logrequests":
+		cfg.LogRequests = flag()
 	case "logFdb":
 		cfg.LogFdb = flag()
 	case "logFdbRetentionDays":
@@ -496,7 +567,13 @@ func setConfigKV(cfg *Config, k, v string) {
 	case "timeSyncSpidr":
 		cfg.TimeSyncSpidr = num()
 	case "flaresolverr":
-		cfg.FlareSolverr = unquote(v)
+		// Legacy spelling: `flaresolverr: "http://host:8191/v1"`. A scalar URL
+		// is still understood — it sets the endpoint and turns the service on,
+		// because that is what the line asked for before the section existed.
+		if u := strings.TrimSpace(unquote(v)); u != "" {
+			cfg.FlareSolverr.URL = u
+			cfg.FlareSolverr.Enable = true
+		}
 	case "synctrackers":
 		cfg.SyncTrackers = []string{}
 	case "disable_trackers":
@@ -528,7 +605,7 @@ func SafeConfigJSON(cfg Config) string {
 		case map[string]any:
 			for k, vv := range x {
 				lk := strings.ToLower(k)
-				if lk == "apikey" || lk == "devkey" || lk == "cookie" || lk == "u" || lk == "p" || lk == "username" || lk == "password" {
+				if lk == "apikey" || lk == "devkey" || lk == "cookie" || lk == "u" || lk == "p" || lk == "username" || lk == "password" || lk == "dsn" {
 					if s, ok := vv.(string); ok && s != "" {
 						x[k] = "***"
 					}

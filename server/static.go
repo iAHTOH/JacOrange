@@ -107,8 +107,8 @@ func (s *Server) serveMaybeStatic(w http.ResponseWriter, r *http.Request) {
 // Returns true if the file existed and was served.
 func (s *Server) serveDataFile(w http.ResponseWriter, r *http.Request, name string) bool {
 	dataDir := "Data"
-	if s.DB != nil && s.DB.DataDir != "" {
-		dataDir = s.DB.DataDir
+	if s.DB != nil && s.DB.DataDirPath() != "" {
+		dataDir = s.DB.DataDirPath()
 	}
 	path := filepath.Join(dataDir, name)
 	st, err := os.Stat(path)

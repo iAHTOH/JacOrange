@@ -11,9 +11,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -23,34 +20,28 @@ import (
 	"jacred/app"
 
 	fhttp "github.com/bogdanfinn/fhttp"
-	flaresolverr "github.com/trinity-aml/flaresolverr-go/server"
 )
 
-// Shared flaresolverr-go service singleton (one Chrome for all parsers).
+// Shared client for the external Byparr / FlareSolverr service.
+//
+// Everything that used to live here as an embedded browser — the flaredriver
+// service, the pinned Chrome/Camoufox binaries, Xvfb, the idle-session reaper —
+// is now the sidecar's job. What is left is one HTTP client, a config snapshot
+// and the coordination state (per-domain locks, semaphore, cooldown, circuit
+// breaker) that keeps a parser sweep from hammering the service.
 var (
-	// A mutex rather than a sync.Once: the service has to be *replaceable*.
-	// See recycleFlareService for the measurement that forced this.
-	flareSvcMu       sync.Mutex
-	flareSvc         *flaresolverr.Service
-	flareLastRecycle time.Time
-	flareSvcCfg      app.FlareSolverrGoConfig
-	xvfbCmd          *exec.Cmd
+	flareSvcMu  sync.Mutex
+	flareSvc    *byparrClient
+	flareSvcCfg app.FlareSolverrSettings
 
-	// Pinned Chrome for Testing paths, populated by InitFlareService when
-	// cfg.ChromeVersion is set. Empty means "use whatever the library finds".
-	pinnedBrowserPath string
-	pinnedDriverPath  string
-
-	// Concurrency coordination for Chrome solves (flaresolverr-go spawns an
-	// ephemeral Chrome per ControllerV1 call without Session).
-	// flareSolveSem caps total concurrent Chrome instances across all domains.
+	// flareSolveSem caps total concurrent solves against the external service.
 	flareSolveSem = make(chan struct{}, 2)
 
 	// flareDomainLocks serializes solves per domain: concurrent callers for the
 	// same domain wait for the first solve and then reuse the cached cookies
-	// instead of each spawning Chrome. lastUsed tracks recency; entries idle
-	// longer than flareDomainLockTTL are swept opportunistically.
-	// Sized to fit all configured trackers without rehash at startup.
+	// instead of each asking the service for a fresh solve. lastUsed tracks
+	// recency; entries idle longer than flareDomainLockTTL are swept
+	// opportunistically. Sized to fit all configured trackers without rehash.
 	flareDomainMu       sync.Mutex
 	flareDomainLocks    = make(map[string]*domainLockEntry, 32)
 	flareDomainSweepCnt int
@@ -61,8 +52,8 @@ var (
 	flareShutdown atomic.Bool
 
 	// Circuit breaker: timestamps of last failed solve per domain. Callers that
-	// retry immediately after a 90s timeout get a fast 503 instead of spawning
-	// another Chrome that almost certainly times out again.
+	// retry immediately after a 90s timeout get a fast 503 instead of asking the
+	// service for another solve that almost certainly times out again.
 	flareFailMu   sync.RWMutex
 	flareLastFail = make(map[string]time.Time, 32)
 
@@ -77,22 +68,10 @@ var (
 	// signals CF has been lifted server-side.
 	flareChallengeMu   sync.RWMutex
 	flareLastChallenge = make(map[string]time.Time, 32)
-
-	// Idle-session reaper: destroy flaresolverr-go browser sessions that
-	// haven't been used for flareSessionIdleTTL so Camoufox doesn't sit in
-	// RAM between cron runs. One session ≈ 800–1000 MB resident; without
-	// reaping, every domain we solve once pins a browser until jacred exits.
-	flareLastUsedMu sync.Mutex
-	flareLastUsed   = make(map[string]time.Time, 8)
-
-	flareReaperStop chan struct{}
-	flareReaperDone chan struct{}
 )
 
 const (
-	flareFailCooldown   = 3 * time.Minute
-	flareSessionIdleTTL = 5 * time.Minute
-	flareReaperInterval = 1 * time.Minute
+	flareFailCooldown = 3 * time.Minute
 	// Post-load idle in the browser: long on a cold solve, short on a render
 	// that only needs the page. See flareWaitSeconds.
 	flareSolveWait  = 8
@@ -128,154 +107,42 @@ const (
 	// few hours of the next cron run.
 	flareProbeTTL = 6 * time.Hour
 
-	// Single flaresolverr-go session shared by all CF-gated parsers. One
-	// Camoufox process hosts navigations for every domain (Firefox isolates
-	// cookies per origin in the shared jar, so no cross-contamination).
-	// Trades parallelism — parsers serialize through the session's mutex —
-	// for ~80% less RAM during parsing peaks. The cookie-cache fast path in
-	// fetchViaFlare keeps the session out of the critical path for
-	// HTTP-friendly sites (1 solve per domain, then plain HTTP in parallel).
+	// Session id sent to the external service so consecutive solves reuse one
+	// warm browser there instead of launching a fresh one per request. A
+	// service that does not implement sessions answers an error mentioning it
+	// and the client retries stateless (see byparrClient.V1).
 	flareSharedSessionID = "jacred-shared"
 )
 
-// InitFlareService initializes the shared Xvfb display and flaresolverr-go config. Call once at startup.
-func InitFlareService(cfg app.FlareSolverrGoConfig) {
+// InitFlareService stores the external service configuration. Call once at
+// startup, before any parser is constructed.
+//
+// There is nothing to boot: no browser, no Xvfb, no driver download. The one
+// thing worth checking is reachability, and even that is only logged — a
+// service that is not up yet (compose starts containers in parallel) must not
+// stop jacred from serving the torrents it already has.
+func InitFlareService(cfg app.FlareSolverrSettings) {
 	serialFlareSolves.Store(cfg.MaxConcurrentSolves == 1)
+	if cfg.URL == "" {
+		cfg.URL = app.DefaultFlareSolverrURL
+	}
+	if cfg.MaxTimeout <= 0 {
+		cfg.MaxTimeout = app.DefaultFlareSolverrMaxTimeout
+	}
 	flareSvcCfg = cfg
-	// Sweep leftover browser profiles from prior crashes (SIGKILL, panic).
-	cleanupStaleProfiles()
-	// Pin Chrome for Testing to a specific version if requested. Avoids
-	// driver/browser major-version mismatches.
-	if v := strings.TrimSpace(cfg.ChromeVersion); v != "" {
-		log.Printf("chrome-pin: ensuring Chrome for Testing %s", v)
-		bp, dp, err := EnsureChromeVersion(v)
-		if err != nil {
-			log.Printf("chrome-pin: %v (falling back to system Chrome)", err)
-		} else {
-			pinnedBrowserPath = bp
-			pinnedDriverPath = dp
-			log.Printf("chrome-pin: chrome=%s driver=%s", bp, dp)
-		}
+	if !cfg.Enable {
+		log.Printf("flaresolverr: disabled in config — CF-gated trackers will not be solved")
+		return
 	}
-	// "cloakbrowser" is a jacred-side alias, not a library backend: the library
-	// only knows auto|chromedriver|geckodriver. Resolve the patched Chromium
-	// (and the chromedriver shipped in the same archive) here, then hand the
-	// library a plain chromedriver setup pointed at them. Both paths are
-	// overridden unconditionally — picking this backend means the binaries are
-	// managed for you, so a stale browser_path left over from another backend
-	// can't quietly win.
-	if strings.EqualFold(strings.TrimSpace(cfg.BrowserBackend), "cloakbrowser") {
-		if b, d, err := EnsureCloakBrowser(); err != nil {
-			log.Printf("cloakbrowser: %v (falling back to stock Chrome)", err)
-			flareSvcCfg.BrowserBackend = "chromedriver"
-			flareSvcCfg.BrowserPath = ""
-		} else {
-			flareSvcCfg.BrowserPath = b
-			flareSvcCfg.DriverPath = d
-			flareSvcCfg.BrowserBackend = "chromedriver"
-			// Measured on rutracker: headed clears the managed challenge in
-			// ~7 s with no click, headless gets the interactive Turnstile
-			// widget and loops on it indefinitely. Xvfb is started below when
-			// there is no DISPLAY, so headed costs nothing on a server.
-			if flareSvcCfg.Headless == nil || *flareSvcCfg.Headless {
-				log.Printf("cloakbrowser: headless is on — CF managed challenges that need " +
-					"an interactive Turnstile will loop; set flaresolverr_go.headless: false")
-			}
-		}
-	}
-	// Auto-download Camoufox when geckodriver backend is selected without an
-	// explicit browser_path. Avoids a manual ~680 MB install step and keeps
-	// CF-gated parsers working out of the box on first run.
-	if strings.TrimSpace(flareSvcCfg.BrowserPath) == "" &&
-		strings.EqualFold(strings.TrimSpace(flareSvcCfg.BrowserBackend), "geckodriver") {
-		if p, err := EnsureCamoufox(); err != nil {
-			log.Printf("camoufox: %v (flaresolverr-go will try its own discovery)", err)
-		} else {
-			flareSvcCfg.BrowserPath = p
-			log.Printf("camoufox: using %s", p)
-		}
-	}
-	// Start persistent Xvfb if no DISPLAY and not on a desktop
-	if os.Getenv("DISPLAY") == "" {
-		startXvfb()
-	}
-
-	// Start idle-session reaper.
-	flareReaperStop = make(chan struct{})
-	flareReaperDone = make(chan struct{})
-	go reapIdleSessions()
+	log.Printf("flaresolverr: using external service %s (max_timeout=%dms)", normalizeV1Endpoint(cfg.URL), cfg.MaxTimeout)
 }
 
-// markSessionUsed records when a session was last accessed for the idle reaper.
-// Keyed by flaresolverr-go session ID (not by domain) because multiple domains
-// may share one browser session under flareSharedSessionID.
-func markSessionUsed(sessionID string) {
-	flareLastUsedMu.Lock()
-	flareLastUsed[sessionID] = time.Now()
-	flareLastUsedMu.Unlock()
-}
-
-// reapIdleSessions destroys flaresolverr-go sessions that have been idle for
-// longer than flareSessionIdleTTL. The browser is recreated on the next solve.
-// Cookies in flareCache / on-disk persist stay untouched: they remain valid
-// for their own TTL and let HTTP+cookies fast-path keep working.
-func reapIdleSessions() {
-	defer close(flareReaperDone)
-	ticker := time.NewTicker(flareReaperInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-flareReaperStop:
-			return
-		case <-ticker.C:
-			if flareShutdown.Load() {
-				return
-			}
-			svc := flareSvc
-			if svc == nil {
-				continue
-			}
-			cutoff := time.Now().Add(-flareSessionIdleTTL)
-			var idle []string
-			flareLastUsedMu.Lock()
-			for sessionID, last := range flareLastUsed {
-				if last.Before(cutoff) {
-					idle = append(idle, sessionID)
-					delete(flareLastUsed, sessionID)
-				}
-			}
-			flareLastUsedMu.Unlock()
-			for _, sessionID := range idle {
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				resp, _ := svc.ControllerV1(ctx, &flaresolverr.V1Request{
-					Cmd:     "sessions.destroy",
-					Session: sessionID,
-				})
-				cancel()
-				if resp.Status == "ok" {
-					log.Printf("flaresolverr: reaped idle session %s", sessionID)
-				}
-			}
-		}
-	}
-}
-
-// CloseFlareService shuts down the shared flaresolverr-go service and Xvfb. Call on shutdown.
+// CloseFlareService stops accepting new solves and waits for the in-flight
+// ones to finish. There is no local browser to tear down — the only thing a
+// shutdown can strand is a request already on the wire.
 func CloseFlareService() {
 	flareShutdown.Store(true)
 
-	// Stop idle reaper first so it doesn't race with Close().
-	if flareReaperStop != nil {
-		close(flareReaperStop)
-		select {
-		case <-flareReaperDone:
-		case <-time.After(2 * time.Second):
-		}
-		flareReaperStop = nil
-	}
-
-	// Wait for in-flight solves to finish their defer client.Close() so Chrome
-	// processes are terminated before we proceed with service shutdown.
 	done := make(chan struct{})
 	go func() {
 		flareSolveWG.Wait()
@@ -286,12 +153,6 @@ func CloseFlareService() {
 	case <-time.After(10 * time.Second):
 		log.Printf("flaresolverr: shutdown timeout, %d solves still in flight", flareInflight.Load())
 	}
-
-	if flareSvc != nil {
-		flareSvc.Close()
-	}
-	stopXvfb()
-	cleanupStaleProfiles()
 }
 
 // domainLockEntry pairs the per-domain mutex with a lastUsed timestamp so
@@ -357,6 +218,24 @@ func flareWaitSeconds(haveClearance bool) int {
 		return flareRenderWait
 	}
 	return flareSolveWait
+}
+
+// flareMaxTimeout is the maxTimeout sent to the external service. Zero means
+// "not configured", which falls back to the documented default.
+func flareMaxTimeout() int {
+	flareSvcMu.Lock()
+	defer flareSvcMu.Unlock()
+	if flareSvcCfg.MaxTimeout > 0 {
+		return flareSvcCfg.MaxTimeout
+	}
+	return app.DefaultFlareSolverrMaxTimeout
+}
+
+// flareSolveTimeout is how long our own context waits: the service's own
+// budget plus a margin for the request to travel there and back. Cutting it
+// shorter than maxTimeout would abandon solves the service still answers.
+func flareSolveTimeout() time.Duration {
+	return time.Duration(flareMaxTimeout())*time.Millisecond + 20*time.Second
 }
 
 // flareCooldownRemaining reports whether a recent solve for this domain failed
@@ -533,212 +412,21 @@ func clearChallengeSeen(domain string) {
 	}
 }
 
-// cleanupStaleProfiles removes /tmp/flaresolverr-go-profile-* directories left
-// behind by crashed Chrome processes. Safe to call at startup and shutdown.
-func cleanupStaleProfiles() {
-	pattern := filepath.Join(os.TempDir(), "flaresolverr-go-profile-*")
-	matches, err := filepath.Glob(pattern)
-	if err != nil || len(matches) == 0 {
-		return
-	}
-	removed := 0
-	for _, p := range matches {
-		if err := os.RemoveAll(p); err == nil {
-			removed++
-		}
-	}
-	if removed > 0 {
-		log.Printf("flaresolverr: removed %d stale profile dirs", removed)
-	}
-}
-
-// startXvfb starts a persistent Xvfb on the first free display :99-:119.
-// Sets DISPLAY env so flaresolverr-go uses it instead of spawning its own.
-func startXvfb() {
-	xvfbPath, err := exec.LookPath("Xvfb")
-	if err != nil {
-		log.Printf("xvfb: not found, flaresolverr-go will use headless Chrome")
-		return
-	}
-
-	for displayNum := 99; displayNum < 120; displayNum++ {
-		socketPath := fmt.Sprintf("/tmp/.X11-unix/X%d", displayNum)
-
-		// Clean up stale socket if no process owns it
-		if _, err := os.Stat(socketPath); err == nil {
-			os.Remove(socketPath)
-		}
-
-		display := fmt.Sprintf(":%d", displayNum)
-		cmd := exec.Command(xvfbPath, display, "-screen", "0", "1920x1080x24", "-nolisten", "tcp")
-		cmd.Stdout = nil
-		cmd.Stderr = nil
-		if err := cmd.Start(); err != nil {
-			continue
-		}
-
-		// Wait for socket to appear
-		ok := false
-		for i := 0; i < 50; i++ {
-			if _, err := os.Stat(socketPath); err == nil {
-				ok = true
-				break
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		if !ok {
-			_ = cmd.Process.Kill()
-			_, _ = cmd.Process.Wait()
-			continue
-		}
-
-		xvfbCmd = cmd
-		os.Setenv("DISPLAY", display)
-		log.Printf("xvfb: started on %s (pid %d)", display, cmd.Process.Pid)
-		return
-	}
-
-	log.Printf("xvfb: failed to start on any display :99-:119")
-}
-
-func stopXvfb() {
-	if xvfbCmd != nil && xvfbCmd.Process != nil {
-		_ = xvfbCmd.Process.Kill()
-		_, _ = xvfbCmd.Process.Wait()
-		log.Printf("xvfb: stopped")
-		xvfbCmd = nil
-	}
-}
-
-func getFlareService() *flaresolverr.Service {
+// getFlareService returns the shared client for the external service, building
+// it on first use from the configuration InitFlareService stored.
+func getFlareService() *byparrClient {
 	flareSvcMu.Lock()
 	defer flareSvcMu.Unlock()
 	if flareSvc == nil {
-		flareCfg := flaresolverr.Config{
-			Headless: true,
-			// Let the library fetch a matching chromedriver on first use and
-			// cache it. Without this the library's withDefaults() leaves it
-			// false and logs `chromedriver not found; falling back to chromedp`
-			// on every solve.
-			DriverAutoDownload: true,
-		}
-		// Browser and driver are resolved independently: an explicit path is
-		// the operator's deliberate choice and outranks a pin. Previously a
-		// pinned Chrome for Testing overrode both at once, which made "pin the
-		// driver version" and "use a custom browser binary" mutually exclusive.
-		switch {
-		case flareSvcCfg.BrowserPath != "":
-			flareCfg.BrowserPath = flareSvcCfg.BrowserPath
-		case pinnedBrowserPath != "":
-			flareCfg.BrowserPath = pinnedBrowserPath
-		}
-		switch {
-		case flareSvcCfg.DriverPath != "":
-			flareCfg.DriverPath = flareSvcCfg.DriverPath
-			// A specific driver means we don't want the library fetching
-			// another, possibly mismatched, one.
-			flareCfg.DriverAutoDownload = false
-		case pinnedDriverPath != "":
-			flareCfg.DriverPath = pinnedDriverPath
-			flareCfg.DriverAutoDownload = false
-		}
-		if flareSvcCfg.BrowserBackend != "" {
-			flareCfg.BrowserBackend = flareSvcCfg.BrowserBackend
-		}
-		if flareSvcCfg.Headless != nil {
-			flareCfg.Headless = *flareSvcCfg.Headless
-		}
-		flareSvc = flaresolverr.NewService(flareCfg)
-		log.Printf("fetcher: flaresolverr-go service initialized")
+		flareSvc = newByparrClient(flareSvcCfg)
 	}
 	return flareSvc
 }
 
-// noteColdSolveFailure replaces the browser service after a *cold* solve fails.
-//
-// Only a cold solve, because that is the thing measured to be spent: a Service
-// clears one and no more (see recycleFlareService). A failed *render* is a
-// different animal — the clearance is already held, the page simply did not
-// come back — and recycling on those would churn the service for a condition a
-// new browser cannot fix.
-//
-// This is what the operator has been doing by hand. Production 2026-11-15/16:
-// rutracker logged in successfully twice in 22 hours, both times within seconds
-// of a service start, and bitru produced nothing for a night while every cold
-// solve failed. A restart was the only cure because `loginBlockedUntil` lives in
-// memory *and* the spent Service went with it; this takes the second half of
-// that away from the restart.
-func noteColdSolveFailure(domain string, haveClearance bool) {
-	if haveClearance {
-		return
-	}
-	recycleFlareService("cold solve failed for " + domain)
-}
-
-// flareRecycleInterval bounds how often the browser service may be replaced.
-// Closing it tears down every browser, including one another domain is
-// mid-render on, and a failed solve is an everyday event — without a floor a
-// bad hour would thrash the service instead of parsing.
-const flareRecycleInterval = 5 * time.Minute
-
-// recycleFlareService replaces the shared flaresolverr-go service.
-//
-// Measured on the dev box 2026-11-16, and this is the whole reason the
-// singleton is no longer a sync.Once: **one Service clears exactly one cold
-// Cloudflare challenge.** In one OS process —
-//
-//	service A: first  13 s  solved [cf_clearance last_browse]
-//	service A: second 19 s  challenge still present
-//	A.Close(); NewService(cfg)
-//	service B: first  13 s  solved [last_browse cf_clearance]
-//
-// — repeated before and after the `--user-agent` change in the library, so the
-// effect does not depend on it. Destroying the *session* instead (a new browser
-// with a new profile) does **not** restore it; that was measured twice too.
-//
-// Why the mechanism is not named here: Service.Close() only calls
-// sessions.destroyAll(), and the store holds nothing but the config, the
-// factory and that map. What an emptied store lacks that a new one has is still
-// unknown. The remedy is measured; the cause is not.
-//
-// This is deliberately narrower than CloseFlareService: Xvfb and the idle
-// reaper stay up, because neither appeared in the measurement and stopping them
-// mid-run would cost far more than it buys.
-func recycleFlareService(reason string) bool {
-	if flareShutdown.Load() {
-		return false
-	}
-
-	flareSvcMu.Lock()
-	if !flareLastRecycle.IsZero() && time.Since(flareLastRecycle) < flareRecycleInterval {
-		flareSvcMu.Unlock()
-		return false
-	}
-	old := flareSvc
-	flareSvc = nil
-	flareLastRecycle = time.Now()
-	flareSvcMu.Unlock()
-
-	if old == nil {
-		return false
-	}
-
-	// Outside the lock: Close() terminates browsers and can take seconds, and
-	// getFlareService must not be blocked behind it.
-	_ = old.Close()
-
-	// The session ids that bookkeeping refers to died with the service, so the
-	// reaper would otherwise chase them on the replacement.
-	flareLastUsedMu.Lock()
-	flareLastUsed = map[string]time.Time{}
-	flareLastUsedMu.Unlock()
-
-	// The cookie cache is deliberately kept: a clearance already minted is
-	// still replayable, and dropping it would turn a recycle into a cold start
-	// for every domain.
-	log.Printf("flaresolverr: replaced the browser service — %s", reason)
-	return true
-}
+// flareServiceEnabled reports whether an external solving service is
+// configured. A disabled service answers every solve with an error rather than
+// silently pretending the page came back.
+func flareServiceEnabled() bool { return flareSvcCfg.Enable }
 
 // Fetcher provides unified HTTP fetching with configurable mode per tracker.
 type Fetcher struct {
@@ -1441,7 +1129,7 @@ func (f *Fetcher) getFlareSession(domain string) *flareSession {
 // profile already holds, so they are injected once rather than on every page.
 var browserCookieState sync.Map // domain -> fingerprint of the injected set
 
-// cookiesForBrowser returns the cookies to hand flaresolverr for this
+// cookiesForBrowser returns the cookies to hand the solving service for this
 // navigation, or nil when the browser already holds them.
 //
 // Injection is not free: the library navigates, calls SetPageCookies, then
@@ -1453,7 +1141,7 @@ var browserCookieState sync.Map // domain -> fingerprint of the injected set
 // CF-managed cookies are stripped: the browser mints its own cf_clearance and
 // an older one from the caller would shadow it. That is the same precedence
 // bug stripCFManagedCookies exists to prevent on the HTTP path.
-func cookiesForBrowser(domain, cookie string) []flaresolverr.Cookie {
+func cookiesForBrowser(domain, cookie string) []V1Cookie {
 	parsed := parseBrowserCookies(stripCFManagedCookies(cookie))
 	if len(parsed) == 0 {
 		return nil
@@ -1471,8 +1159,8 @@ func cookiesForBrowser(domain, cookie string) []flaresolverr.Cookie {
 // holds anything we handed the old one.
 func forgetBrowserCookies(domain string) { browserCookieState.Delete(domain) }
 
-func parseBrowserCookies(cookie string) []flaresolverr.Cookie {
-	var out []flaresolverr.Cookie
+func parseBrowserCookies(cookie string) []V1Cookie {
+	var out []V1Cookie
 	for _, part := range strings.Split(cookie, ";") {
 		part = strings.TrimSpace(part)
 		eq := strings.IndexByte(part, '=')
@@ -1485,7 +1173,7 @@ func parseBrowserCookies(cookie string) []flaresolverr.Cookie {
 		}
 		// Domain is left empty on purpose: the library fills it from the URL
 		// being navigated, which is the domain we are solving for.
-		out = append(out, flaresolverr.Cookie{
+		out = append(out, V1Cookie{
 			Name:  name,
 			Value: strings.TrimSpace(part[eq+1:]),
 			Path:  "/",
@@ -1494,7 +1182,7 @@ func parseBrowserCookies(cookie string) []flaresolverr.Cookie {
 	return out
 }
 
-func cookieFingerprint(cookies []flaresolverr.Cookie) string {
+func cookieFingerprint(cookies []V1Cookie) string {
 	parts := make([]string, 0, len(cookies))
 	for _, c := range cookies {
 		parts = append(parts, c.Name+"="+c.Value)
@@ -1506,7 +1194,7 @@ func cookieFingerprint(cookies []flaresolverr.Cookie) string {
 
 // cookieNameList is CookieNames for the browser's cookie form — names only,
 // never values, the same rule as everywhere else.
-func cookieNameList(cookies []flaresolverr.Cookie) string {
+func cookieNameList(cookies []V1Cookie) string {
 	names := make([]string, 0, len(cookies))
 	for _, c := range cookies {
 		names = append(names, c.Name)
@@ -1553,10 +1241,10 @@ func (f *Fetcher) solveFlare(rawURL, domain, cookie string, forceRender, haveCle
 		return nil, nil, fmt.Errorf("flaresolverr: service is shutting down")
 	}
 
-	svc := getFlareService()
-	if svc == nil {
-		return nil, nil, fmt.Errorf("flaresolverr service not initialized")
+	if !flareServiceEnabled() {
+		return nil, nil, fmt.Errorf("flaresolverr: disabled in init.yaml (flaresolverr.enable)")
 	}
+	svc := getFlareService()
 
 	// Circuit breaker: skip if a recent solve for this domain failed. Retries
 	// from parsers within the cooldown window get a fast error instead of
@@ -1613,10 +1301,9 @@ func (f *Fetcher) solveFlare(rawURL, domain, cookie string, forceRender, haveCle
 		log.Printf("flaresolverr: solving challenge for %s", domain)
 	}
 
-	// MaxTimeout caps Chrome's solve time inside the library.
-	// Bitru + Turnstile sometimes takes >60s on cold webdriver start; 90s is a
-	// safer margin. Outer ctx must exceed it.
-	ctx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
+	// MaxTimeout caps the service's solve time; the outer ctx must exceed it,
+	// or the client would abandon a solve the service is still working on.
+	ctx, cancel := context.WithTimeout(context.Background(), flareSolveTimeout())
 	defer cancel()
 
 	// If the URL that triggered us is a binary attachment (.torrent, /download.php
@@ -1641,25 +1328,21 @@ func (f *Fetcher) solveFlare(rawURL, domain, cookie string, forceRender, haveCle
 		log.Printf("flaresolverr: handing %s session to the browser [%s]", domain, cookieNameList(send))
 	}
 
-	resp, _ := svc.ControllerV1(ctx, &flaresolverr.V1Request{
-		Cmd:               "request.get",
-		URL:               solveURL,
-		MaxTimeout:        90000,
-		WaitInSeconds:     flareWaitSeconds(haveClearance),
-		Session:           browserID,
-		SessionTTLMinutes: int(flareSessionTTL / time.Minute),
-		Cookies:           send,
+	resp, _ := svc.V1(ctx, &V1Request{
+		Cmd:           "request.get",
+		URL:           solveURL,
+		MaxTimeout:    flareMaxTimeout(),
+		WaitInSeconds: flareWaitSeconds(haveClearance),
+		Session:       browserID,
+		Cookies:       send,
 	})
-	markSessionUsed(browserID)
 
 	if resp.Status != "ok" {
 		markFlareFailure(domain)
-		noteColdSolveFailure(domain, haveClearance)
 		return nil, nil, fmt.Errorf("flaresolverr status=%s message=%s", resp.Status, resp.Message)
 	}
 	if resp.Solution == nil {
 		markFlareFailure(domain)
-		noteColdSolveFailure(domain, haveClearance)
 		return nil, nil, fmt.Errorf("flaresolverr: no solution returned")
 	}
 	clearFlareFailure(domain)
@@ -1781,10 +1464,10 @@ func (f *Fetcher) PostViaBrowser(ctx context.Context, rawURL, postData, cookie s
 	if flareShutdown.Load() {
 		return "", "", fmt.Errorf("flaresolverr: service is shutting down")
 	}
-	svc := getFlareService()
-	if svc == nil {
-		return "", "", fmt.Errorf("flaresolverr service not initialized")
+	if !flareServiceEnabled() {
+		return "", "", fmt.Errorf("flaresolverr: disabled in init.yaml (flaresolverr.enable)")
 	}
+	svc := getFlareService()
 	domain := extractDomain(rawURL)
 	// Deliberately NOT gated on flareCooldownRemaining, unlike every page
 	// fetch. Both callers of this are login paths, and for a login the
@@ -1825,17 +1508,15 @@ func (f *Fetcher) PostViaBrowser(ctx context.Context, rawURL, postData, cookie s
 	solveCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 
-	resp, _ := svc.ControllerV1(solveCtx, &flaresolverr.V1Request{
-		Cmd:               "request.post",
-		URL:               rawURL,
-		PostData:          postData,
-		MaxTimeout:        90000,
-		WaitInSeconds:     flareSolveWait,
-		Session:           flareSharedSessionID,
-		SessionTTLMinutes: int(flareSessionTTL / time.Minute),
-		Cookies:           cookiesForBrowser(domain, cookie),
+	resp, _ := svc.V1(solveCtx, &V1Request{
+		Cmd:           "request.post",
+		URL:           rawURL,
+		PostData:      postData,
+		MaxTimeout:    flareMaxTimeout(),
+		WaitInSeconds: flareSolveWait,
+		Session:       flareSharedSessionID,
+		Cookies:       cookiesForBrowser(domain, cookie),
 	})
-	markSessionUsed(flareSharedSessionID)
 
 	if resp.Status != "ok" {
 		markFlareFailure(domain)
@@ -1872,10 +1553,10 @@ func (f *Fetcher) SolveForLogin(ctx context.Context, rawURL string) (cookies, us
 	if flareShutdown.Load() {
 		return "", "", "", "", fmt.Errorf("flaresolverr: service is shutting down")
 	}
-	svc := getFlareService()
-	if svc == nil {
-		return "", "", "", "", fmt.Errorf("flaresolverr service not initialized")
+	if !flareServiceEnabled() {
+		return "", "", "", "", fmt.Errorf("flaresolverr: disabled in init.yaml (flaresolverr.enable)")
 	}
+	svc := getFlareService()
 	domain := extractDomain(rawURL)
 	// Not gated on the cooldown, for the reason spelled out in full on
 	// PostViaBrowser: this is a login path, and a cooldown opened by an
@@ -1899,20 +1580,13 @@ func (f *Fetcher) SolveForLogin(ctx context.Context, rawURL string) (cookies, us
 	solveCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 
-	// TabsTillVerify hints the library to do extra interactive verification
-	// passes when a challenge widget is on the page. Geckodriver backend
-	// ignores the field today; webdriver/chromedp backends use it.
-	tabs := 1
-	resp, _ := svc.ControllerV1(solveCtx, &flaresolverr.V1Request{
-		Cmd:               "request.get",
-		URL:               rawURL,
-		MaxTimeout:        90000,
-		WaitInSeconds:     12,
-		Session:           browserID,
-		SessionTTLMinutes: int(flareSessionTTL / time.Minute),
-		TabsTillVerify:    &tabs,
+	resp, _ := svc.V1(solveCtx, &V1Request{
+		Cmd:           "request.get",
+		URL:           rawURL,
+		MaxTimeout:    flareMaxTimeout(),
+		WaitInSeconds: 12,
+		Session:       browserID,
 	})
-	markSessionUsed(browserID)
 
 	if resp.Status != "ok" {
 		markFlareFailure(domain)
@@ -1970,10 +1644,10 @@ func (f *Fetcher) LoginViaFlare(ctx context.Context, rawURL, postData string) (c
 	if flareShutdown.Load() {
 		return "", "", "", fmt.Errorf("flaresolverr: service is shutting down")
 	}
-	svc := getFlareService()
-	if svc == nil {
-		return "", "", "", fmt.Errorf("flaresolverr service not initialized")
+	if !flareServiceEnabled() {
+		return "", "", "", fmt.Errorf("flaresolverr: disabled in init.yaml (flaresolverr.enable)")
 	}
+	svc := getFlareService()
 	domain := extractDomain(rawURL)
 	// Not gated on the cooldown, for the reason spelled out in full on
 	// PostViaBrowser: this is a login path, and a cooldown opened by an
@@ -2001,16 +1675,14 @@ func (f *Fetcher) LoginViaFlare(ctx context.Context, rawURL, postData string) (c
 	postCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 
-	resp, _ := svc.ControllerV1(postCtx, &flaresolverr.V1Request{
-		Cmd:               "request.post",
-		URL:               rawURL,
-		PostData:          postData,
-		MaxTimeout:        90000,
-		WaitInSeconds:     3,
-		Session:           browserID,
-		SessionTTLMinutes: int(flareSessionTTL / time.Minute),
+	resp, _ := svc.V1(postCtx, &V1Request{
+		Cmd:           "request.post",
+		URL:           rawURL,
+		PostData:      postData,
+		MaxTimeout:    flareMaxTimeout(),
+		WaitInSeconds: 3,
+		Session:       browserID,
 	})
-	markSessionUsed(browserID)
 
 	if resp.Status != "ok" {
 		markFlareFailure(domain)
@@ -2047,16 +1719,14 @@ func (f *Fetcher) LoginViaFlare(ctx context.Context, rawURL, postData string) (c
 		}
 		log.Printf("flaresolverr: post returned 0 cookies, probing %s for auth jar", origin)
 		probeCtx, cancel2 := context.WithTimeout(ctx, 90*time.Second)
-		resp2, _ := svc.ControllerV1(probeCtx, &flaresolverr.V1Request{
-			Cmd:               "request.get",
-			URL:               origin,
-			MaxTimeout:        60000,
-			WaitInSeconds:     2,
-			Session:           browserID,
-			SessionTTLMinutes: int(flareSessionTTL / time.Minute),
+		resp2, _ := svc.V1(probeCtx, &V1Request{
+			Cmd:           "request.get",
+			URL:           origin,
+			MaxTimeout:    flareMaxTimeout() / 2,
+			WaitInSeconds: 2,
+			Session:       browserID,
 		})
 		cancel2()
-		markSessionUsed(browserID)
 		if resp2.Status == "ok" && resp2.Solution != nil {
 			parts2 := make([]string, 0, len(resp2.Solution.Cookies))
 			for _, c := range resp2.Solution.Cookies {

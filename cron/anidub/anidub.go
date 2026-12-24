@@ -52,14 +52,14 @@ type ParseResult struct {
 
 type Parser struct {
 	Config  app.Config
-	DB      *filedb.DB
+	DB      filedb.Storage
 	Fetcher *core.Fetcher
 
 	mu      sync.Mutex
 	working bool
 }
 
-func New(cfg app.Config, db *filedb.DB) *Parser {
+func New(cfg app.Config, db filedb.Storage) *Parser {
 	return &Parser{Config: cfg, DB: db, Fetcher: core.NewFetcher(cfg)}
 }
 
@@ -203,7 +203,7 @@ func parsePageHTML(host, htmlBody string, page int, now time.Time) []pendingTorr
 
 func (p *Parser) saveTorrents(ctx context.Context, items []pendingTorrent) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDir, "log"), p.Config.LogParsers && p.Config.Anidub.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Anidub.Log)
 	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(items))
 	changed := make(map[string]time.Time, len(items))
 	for _, item := range items {

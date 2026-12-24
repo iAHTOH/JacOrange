@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"html"
 	"log"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -91,7 +93,7 @@ func (t *Task) MarkToday() {
 
 type Parser struct {
 	Config  app.Config
-	DB      *filedb.DB
+	DB      filedb.Storage
 	DataDir string
 	Fetcher *core.Fetcher
 	mu      sync.Mutex
@@ -102,7 +104,18 @@ type Parser struct {
 	busy     bool
 	latestMu sync.Mutex
 	tasks    map[string][]Task
+
+	// Search gate: a 429/503 from the search page is the tracker asking for
+	// quiet, and an on-demand search is driven by clients that would otherwise
+	// knock again for every title in a browse. Same window shape kinozal's
+	// daily cap uses — it expires on its own, nothing resets it.
+	searchGate core.RateGate
 }
+
+// searchHoldOff is how long to stop asking after the search page refused with
+// 429/503. rutor's throttle is a burst control, so minutes not seconds: a
+// client browsing titles would otherwise walk straight back into it.
+const searchHoldOff = 5 * time.Minute
 
 type ParseResult struct {
 	Fetched, Added, Updated, Skipped, Failed int
@@ -110,7 +123,7 @@ type ParseResult struct {
 	PerCategory                              map[string]int
 }
 
-func New(cfg app.Config, db *filedb.DB, dataDir string) *Parser {
+func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
 	p := &Parser{Config: cfg, DB: db, DataDir: dataDir, Fetcher: core.NewFetcher(cfg), tasks: map[string][]Task{}}
 	_ = p.loadTasks()
 	return p
@@ -176,6 +189,13 @@ func (p *Parser) fetchPage(ctx context.Context, cat string, page int) ([]filedb.
 }
 
 func parsePageHTML(host, cat, htmlBody string) []filedb.TorrentDetails {
+	return parseRowsHTML(host, func(string) string { return cat }, htmlBody)
+}
+
+// parseRowsHTML is parsePageHTML with the category chosen per row. A browse
+// page knows its category from the URL; a search page does not carry one, so
+// QuickSearch passes a guesser instead.
+func parseRowsHTML(host string, catFor func(title string) string, htmlBody string) []filedb.TorrentDetails {
 	cleaned := whitespaceRe.ReplaceAllString(htmlBody, "")
 	chunks := rowSplitRe.Split(cleaned, -1)
 	out := make([]filedb.TorrentDetails, 0, len(chunks))
@@ -207,6 +227,7 @@ func parsePageHTML(host, cat, htmlBody string) []filedb.TorrentDetails {
 		if urlPath == "" || title == "" || strings.Contains(strings.ToLower(title), "трейлер") || sidRaw == "" || pirRaw == "" || sizeName == "" || magnet == "" {
 			continue
 		}
+		cat := catFor(title)
 		if cat == "17" && !strings.Contains(title, " UKR") {
 			continue
 		}
@@ -251,7 +272,7 @@ func parsePageHTML(host, cat, htmlBody string) []filedb.TorrentDetails {
 
 func (p *Parser) saveTorrents(torrents []filedb.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDir, "log"), p.Config.LogParsers && p.Config.Rutor.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Rutor.Log)
 	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
@@ -774,4 +795,61 @@ func asInt(v any) int {
 		n, _ := strconv.Atoi(strings.TrimSpace(fmt.Sprint(v)))
 		return n
 	}
+}
+
+// quickSearchURL is rutor's search page for a title. The path form
+// /search/<query> is the one the site's own search box submits.
+func (p *Parser) quickSearchURL(query string) string {
+	host := strings.TrimRight(p.Config.Rutor.Host, "/")
+	return host + "/search/" + url.PathEscape(strings.TrimSpace(query))
+}
+
+// serialHintRe spots the season marker rutor puts in a serial's title
+// ("[S01]", "(S02)", "Сезон 3"). Search results have no category column, and
+// both the title regexes and the type list Lampa filters on are keyed by
+// category, so this is what tells a serial row from a movie row.
+var serialHintRe = regexp.MustCompile(`(?i)(\[S\d{1,2}|\bS\d{1,2}E\d{1,2}\b|\(S\d{1,2}\)|Сезон\s*\d)`)
+
+// guessCategory maps a search row onto the rutor category it most likely came
+// from: serials when the title carries a season marker, movies otherwise.
+func guessCategory(title string) string {
+	if serialHintRe.MatchString(title) {
+		return "4"
+	}
+	return "1"
+}
+
+// QuickSearch answers a query right now: one search page, parsed with the same
+// row parser as a browse page and stored through the same merge path, so a
+// record found this way is indistinguishable from one a sweep wrote.
+func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
+	// Refused recently: say so instead of knocking — the answer would be the
+	// same refusal and the window would only be extended.
+	if err := p.searchGate.Err(trackerName); err != nil {
+		return 0, err
+	}
+	if strings.TrimSpace(p.Config.Rutor.Host) == "" {
+		return 0, fmt.Errorf("rutor: host is not configured")
+	}
+	body, status, err := p.Fetcher.GetString(p.quickSearchURL(query), p.Config.Rutor)
+	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
+		if p.searchGate.Block(searchHoldOff, "search refused (HTTP "+strconv.Itoa(status)+")") {
+			log.Printf("rutor: search answered HTTP %d — no on-demand searches for %s; "+
+				"the sweep's own requests are unaffected unless they get the same answer",
+				status, searchHoldOff)
+		}
+		return 0, p.searchGate.Err(trackerName)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if status < 200 || status >= 300 {
+		return 0, fmt.Errorf("rutor: search answered HTTP %d", status)
+	}
+	items := parseRowsHTML(strings.TrimRight(p.Config.Rutor.Host, "/"), guessCategory, body)
+	if len(items) == 0 {
+		return 0, nil
+	}
+	added, updated, _, _, err := p.saveTorrents(items)
+	return added + updated, err
 }

@@ -19,6 +19,7 @@ import (
 	"jacred/background"
 	"jacred/core"
 	"jacred/filedb"
+	"jacred/pgdb"
 	"jacred/server"
 	"jacred/tracks"
 )
@@ -69,7 +70,6 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	_ = os.MkdirAll(filepath.Join("Data", "fdb"), 0o755)
 	_ = os.MkdirAll(filepath.Join("Data", "temp"), 0o755)
 	_ = os.MkdirAll(filepath.Join("Data", "log"), 0o755)
 	_ = os.MkdirAll(filepath.Join("Data", "tracks"), 0o755)
@@ -98,8 +98,15 @@ func main() {
 		cleanOldLogs(filepath.Join("Data", "log"), 14)
 	}
 
-	// Initialize shared flaresolverr-go service (one Chrome for all parsers)
-	core.InitFlareService(cfg.FlareSolverrGo)
+	// External Cloudflare solver (Byparr / FlareSolverr sidecar). There is no
+	// embedded browser any more: jacred only points at the service's /v1 URL.
+	// max_concurrent_solves still lives in the retired flaresolverr_go block
+	// for existing init.yaml files, so it is honoured as a fallback.
+	flareCfg := cfg.FlareSolverr
+	if flareCfg.MaxConcurrentSolves == 0 {
+		flareCfg.MaxConcurrentSolves = cfg.FlareSolverrGo.MaxConcurrentSolves
+	}
+	core.InitFlareService(flareCfg)
 
 	// Unified per-domain session store: holds both auth cookies (set by
 	// tracker login flows) and flaresolverr/CF challenge sessions in a single
@@ -112,13 +119,30 @@ func main() {
 	// standard request on each known CF-protected site before re-flagging it.
 	core.SetCFAutoPersistFile(filepath.Join("Data", "temp", "cf_auto.json"))
 
-	db := filedb.New(cfg, "Data")
-	if err := db.RebuildIndexes(); err != nil {
-		log.Fatal(err)
-	}
-	// Persist migrated index immediately so old C# epoch values don't survive restarts.
-	if err := db.SaveChangesToFileNow(); err != nil {
-		log.Printf("warning: failed to persist migrated index: %v", err)
+	// Storage backend: PostgreSQL when postgres.enable is set, otherwise the
+	// bucket-file store under Data/fdb. Both satisfy filedb.Storage, so every
+	// handler, parser and background job is backend-agnostic.
+	var db filedb.Storage
+	if cfg.Postgres.Enable {
+		pdb, err := pgdb.New(cfg, "Data")
+		if err != nil {
+			log.Fatalf("postgres: %v", err)
+		}
+		defer pdb.Close()
+		db = pdb
+		log.Printf("storage: postgresql")
+	} else {
+		_ = os.MkdirAll(filepath.Join("Data", "fdb"), 0o755)
+		fdb := filedb.New(cfg, "Data")
+		if err := fdb.RebuildIndexes(); err != nil {
+			log.Fatal(err)
+		}
+		// Persist migrated index immediately so old C# epoch values don't survive restarts.
+		if err := fdb.SaveChangesToFileNow(); err != nil {
+			log.Printf("warning: failed to persist migrated index: %v", err)
+		}
+		db = fdb
+		log.Printf("storage: bucket files (Data/fdb)")
 	}
 	// Контекст с отменой для всех фоновых горутин
 	ctx, cancel := context.WithCancel(context.Background())
@@ -246,7 +270,7 @@ func main() {
 	// to finish so we don't kill an in-flight stats.json write.
 	srv.Wait()
 
-	// Shutdown flaresolverr-go (close Chrome)
+	// Stop waiting on the external solver (no local browser to close).
 	core.CloseFlareService()
 
 	// Persist pending session/CF-auto state (writes are debounced during runtime).
@@ -262,7 +286,8 @@ func main() {
 		nativeAnalyzer.Close()
 	}
 
-	// Flush dirty buckets and save masterDb
+	// Flush dirty buckets and save masterDb. Both are no-ops in PostgreSQL
+	// mode, where every write is already durable.
 	log.Println("saving database...")
 	if n := db.FlushDirtyBuckets(); n > 0 {
 		log.Printf("flushed %d dirty buckets", n)

@@ -104,7 +104,7 @@ type ParseResult struct {
 
 type Parser struct {
 	Config  app.Config
-	DB      *filedb.DB
+	DB      filedb.Storage
 	DataDir string
 	Fetcher *core.Fetcher
 	loc     *time.Location
@@ -248,7 +248,7 @@ func isDisabled(list []string, tracker string) bool {
 	return false
 }
 
-func New(cfg app.Config, db *filedb.DB, dataDir string) *Parser {
+func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
 	loc, err := time.LoadLocation("Asia/Jerusalem")
 	if err != nil || loc == nil {
 		loc = time.FixedZone("+0200", 2*3600)
@@ -798,7 +798,7 @@ func parsePageHTML(host, cat, htmlBody string) []parseItem {
 
 func (p *Parser) saveTorrents(ctx context.Context, items []parseItem) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDir, "log"), p.Config.LogParsers && p.Config.Toloka.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Toloka.Log)
 	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(items))
 	changed := make(map[string]time.Time, len(items))
 	cookie, err := p.ensureCookie(ctx)

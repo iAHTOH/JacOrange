@@ -44,7 +44,7 @@ var (
 
 type Parser struct {
 	Config  app.Config
-	DB      *filedb.DB
+	DB      filedb.Storage
 	Fetcher *core.Fetcher
 
 	mu      sync.Mutex
@@ -202,7 +202,7 @@ type pageCounters struct {
 	WithoutMag int
 }
 
-func New(cfg app.Config, db *filedb.DB) *Parser {
+func New(cfg app.Config, db filedb.Storage) *Parser {
 	return &Parser{Config: cfg, DB: db, Fetcher: core.NewFetcher(cfg)}
 }
 
@@ -701,7 +701,7 @@ func (p *Parser) collectFromMovies(ctx context.Context, htmlBody, host, cookie s
 
 func (p *Parser) saveTorrents(ctx context.Context, host, cookie string, torrents []filedb.TorrentDetails) (int, int, int, int, int, int, error) {
 	added, updated, skipped, failed, fromCache, noMagnet := 0, 0, 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDir, "log"), p.Config.LogParsers && p.Config.Lostfilm.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Lostfilm.Log)
 	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {

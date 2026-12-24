@@ -249,7 +249,9 @@ func TestViewLimitIsRecognisedAndStopsAsking(t *testing.T) {
 	}
 	// The window has to expire on its own: the cap is daily, and nothing resets
 	// this per run.
-	p.quotaUntil = time.Now().Add(-time.Second)
+	// A fresh gate: the window expires on its own in production, and Block
+	// deliberately never shortens one that is already open.
+	p.quota = core.RateGate{}
 	if p.viewLimitInForce() {
 		t.Error("the window did not expire")
 	}

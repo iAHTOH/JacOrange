@@ -7,15 +7,16 @@ a Jackett-compatible endpoint for clients that expect one.
 
 Three things it does that a plain indexer proxy does not:
 
-- **Cloudflare bypass is part of the program.** An embedded flaresolverr-go
-  drives a fingerprint-patched Chromium that clears managed challenges, and
-  per-domain detection is automatic — a tracker that goes behind Cloudflare
-  starts being routed through the browser without a config change.
+- **Cloudflare bypass is part of the program.** Challenges are solved by an
+  external service speaking the FlareSolverr `/v1` protocol (Byparr, or
+  FlareSolverr itself), and per-domain detection is automatic — a tracker that
+  goes behind Cloudflare starts being routed through it without a config change.
+  The browser, Xvfb and drivers live in that container, not in jacred.
 - **One binary, and it works offline.** The web UI, every parser and the
   database engine are compiled in; there is no Node, no Python and no companion
   service at runtime. The admin UI loads nothing from a CDN, so it renders on a
-  box with no outbound internet. The only thing fetched on demand is the patched
-  Chromium, and only for trackers that need it.
+  box with no outbound internet. The only thing needed from outside is the
+  solver container, and only for trackers that need it.
 - **Parser health is visible.** `/trackers` shows every parser's last run, the
   route it actually took and whether its session still authorizes — so a tracker
   that quietly stopped returning records shows up without anyone reading a log.
@@ -152,36 +153,63 @@ turns one request into a stall. It applies only while reads are actually hitting
 disk — with `evercache.enable: true` **and** `evercache.validHour: 0` (cache
 never expires) the whole working set is in memory and the cap is ignored.
 
-### CloudFlare Bypass (flaresolverr-go)
+### CloudFlare Bypass (external Byparr / FlareSolverr)
 
-For CloudFlare-gated trackers the system uses an embedded **flaresolverr-go** solver — no external Docker service required. Which trackers those are is decided at runtime by auto-detection (see below), not by this list; the domains currently hinted in `init.yaml` are megapeer, nnmclub, bitru, mazepa, selezen, anistar and anifilm, while rutracker and kinozal are CF-gated too but left to auto-detect. Toloka's hint was removed on 2026-09-26: with its auth cookie a plain fetch returns the full listing in ~0.8 s against several seconds for a browser render, and auto-detect brings the browser back by itself if the tracker ever gates again.
+CloudFlare challenges are solved by an **external** service speaking the
+FlareSolverr v1 protocol — [Byparr](https://github.com/ThePhaseless/Byparr),
+`flaresolverr/FlareSolverr`, or anything compatible. jacred no longer embeds a
+browser: there is no CloakBrowser/Camoufox download, no Xvfb, no WebDriver and
+no `chromedp` in the binary. It POSTs a JSON command to the service and replays
+what comes back.
+
+Which trackers need it is decided at runtime by auto-detection (see below), not
+by a list: the domains currently hinted in `init.yaml` are megapeer, nnmclub,
+bitru, mazepa, selezen, anistar and anifilm, while rutracker and kinozal are
+CF-gated too but left to auto-detect.
+
+```yaml
+flaresolverr:
+  enable: true                        # false = CF-gated trackers are not fetched at all (503)
+  url: "http://flaresolverr:8191/v1"  # a bare host works too; /v1 is appended
+  max_timeout: 90000                  # maxTimeout per request, ms (outer HTTP timeout = +20 s)
+  max_concurrent_solves: 0            # 1 serializes solves, 0 = default (2). Applied at startup.
+```
 
 How it works:
 
-1. The first request to a CF-gated domain spawns a real browser (CloakBrowser via chromedriver by default; Camoufox via geckodriver and stock Chrome via chromedriver are alternatives) on a virtual Xvfb display, lets it pass the CF managed challenge, and extracts the resulting `cf_clearance` cookies and User-Agent.
-2. Solved cookies are cached in memory for 60 minutes per domain and persisted to `Data/cookie/<domain>.json`, so quick restarts reuse them. That file holds both halves of a domain's session — the flare cookie/UA and the tracker login cookie.
-3. Subsequent requests for the same domain replay those cookies over the normal HTTP path (fast path). Only on a fresh CF challenge (403 or interstitial markers in the body) is the browser invoked again.
-4. Idle browser sessions are reaped after 5 minutes of inactivity to free RAM (~800 MB per browser process).
+1. The first request to a CF-gated domain is sent to the service as
+   `{"cmd":"request.get","url":"...","maxTimeout":90000}` (logins as
+   `request.post` with `postData`). The service passes the CF managed challenge
+   and returns `solution.response`, `solution.cookies`, `solution.userAgent` and
+   `solution.status`.
+2. The cookies (`cf_clearance` included) and the User-Agent are cached in memory
+   for 60 minutes per domain and persisted to `Data/cookie/<domain>.json`, so a
+   quick restart reuses them. That file holds both halves of a domain's session:
+   the solver cookie/UA and the tracker login cookie.
+3. Every subsequent request for that domain replays those cookies over the normal
+   HTTP path (fast path, honouring `globalproxy`). Only on a fresh CF challenge
+   (403 or interstitial markers in the body) is the service asked again.
+4. There is nothing to reap on our side: browser lifecycle belongs to the
+   container that runs the solver.
 
 The fast path is **not** `net/http`: it uses [bogdanfinn/tls-client](https://github.com/bogdanfinn/tls-client) with a Chrome TLS fingerprint. CloudFlare fingerprints the TLS ClientHello (JA3/JA4) and the HTTP/2 header order, so a Go handshake replaying a cookie that a real Chrome earned is a visible mismatch — the cookie is valid and the request still gets challenged. This applies to every CF tracker, not just the hard ones.
 
+A minimal compose sidecar:
+
 ```yaml
-flaresolverr_go:
-  headless: false               # false = visible (recommended); needs Xvfb on servers
-  browser_backend: cloakbrowser # cloakbrowser (patched stealth Chromium, recommended) | geckodriver (Camoufox) | chromedriver (Chrome for Testing)
-  browser_path: ""              # Browser binary. Ignored with cloakbrowser (it manages its own). Empty + geckodriver = auto-download Camoufox (~680 MB, one-time) into ~/.cache. Empty + chromedriver = system Chrome.
-  driver_path: ""               # Custom geckodriver/chromedriver path. Empty = library auto-downloads a matching driver.
-  chrome_version: ""            # Pin Chrome for Testing to a major (e.g. "146") — only used with browser_backend: chromedriver.
+services:
+  flaresolverr:
+    image: ghcr.io/thephaseless/byparr:latest   # or flaresolverr/flaresolverr
+    environment:
+      - TZ=Europe/Moscow
+    restart: unless-stopped
 ```
 
-`cloakbrowser` auto-downloads [CloakBrowser](https://github.com/CloakHQ/CloakBrowser) (~217 MB, one-time) into `~/.cache/jacred/cloakbrowser`, chromedriver bundled in the same archive so the majors always match. Only the v146 line is a free public release — v148+ are Pro-only — so the version is pinned to v146 and the free build ages as CF detection evolves.
-
-Two settings here are not cosmetic, both measured on rutracker:
-
-- **Keep `headless: false`.** Headed clears the managed challenge in about 7 seconds with no click. Headless gets served the *interactive* Turnstile widget instead and loops on it indefinitely.
-- **`cloakbrowser` is the only backend that clears rutracker.** Camoufox and stock Chrome both get the interactive widget and never pass. They remain fine for easier CF sites.
-
-Requires `Xvfb` on headless servers (`apt install xvfb`). jacred starts its own Xvfb instance on `:99-:119` if `DISPLAY` is unset.
+The retired `flaresolverr_go:` block (`browser_backend`, `browser_path`,
+`driver_path`, `chrome_version`, `headless`) is still parsed so an existing
+`init.yaml` loads, but it is ignored — there is no local browser left to
+configure. A legacy one-line `flaresolverr: "http://host:8191/v1"` is still
+understood and means `enable: true` plus that URL.
 
 #### Auto-detection
 
@@ -189,7 +217,7 @@ CloudFlare detection is automatic — `fetchmode` in `init.yaml` is now an optio
 
 1. Logs `cf-auto: detected CloudFlare on <domain> — future requests will use flaresolverr`.
 2. Flags the domain in an in-memory + on-disk registry (`Data/temp/cf_auto.json`).
-3. Transparently retries the same request through flaresolverr-go in the same call — the caller gets the real response.
+3. Transparently retries the same request through the external solver in the same call — the caller gets the real response.
 4. Routes every subsequent request for that domain through flaresolverr automatically (skipping the wasted standard roundtrip).
 
 Setting `fetchmode: "flaresolverr"` explicitly still works; it just saves the very first wasted request. POST requests are auto-promoted too: when CF rejects a POST, the original body never reached the upstream API, so the retry through flaresolverr (which obtains `cf_clearance` and re-issues the POST over the normal HTTP path with the browser's UA) is safe.
@@ -218,6 +246,70 @@ evercache:
   maxOpenWriteTask: 500      # Max buckets held in memory (hard cap)
   dropCacheTake: 100         # How many to evict when the cap is hit
 ```
+
+### On-Demand Search (livesearch)
+
+The index only holds what a parse sweep has already walked past. A client asking
+for a title nobody parsed yet — Lampa browsing a fresh release — used to get an
+empty answer, because the request never left the process. With `livesearch`
+enabled the index is still asked first, and only when it comes back empty are
+the trackers searched right then; whatever they return is stored through the
+ordinary save path, so the next request is served from the index in
+milliseconds.
+
+```yaml
+livesearch:
+  enable: true                 # false (default) = the index is the only answer, as before
+  timeout_ms: 8000             # how long a client waits for the first answers, ms
+  cache_seconds: 600           # one lookup per query per window; 0 disables the memo
+  trackers: ["rutracker", "rutor", "kinozal", "nnmclub"]   # empty = all that support it
+```
+
+How it behaves:
+
+1. Local search first — `torrents`, the Jackett endpoint, Torznab and Prowlarr
+   all go through the same path. A query the index can answer is never slowed
+   down: a hit costs nothing, and the trackers are not touched.
+2. Only an empty result triggers a lookup. An empty answer is therefore not
+   cached while `livesearch` is on, or the next client to ask would be served
+   the cached `[]` for five minutes.
+3. The lookup runs on its own context, not the request's: a client that hangs
+   up does not cancel a fetch whose rows would have answered the next caller.
+4. One query is asked once per `cache_seconds` window and never twice at the
+   same time — Lampa fans a single title out over several endpoints within
+   milliseconds of each other, and each of them would otherwise walk into the
+   trackers again.
+5. The caller waits at most `timeout_ms`. Rows that landed by then are returned;
+   fetches still in flight finish and store, so the next request for that title
+   is an index hit.
+6. Trackers that need a magnet read off the topic/details page fetch those in
+   parallel. kinozal's details pages are limited to ~200 views a day by account
+   rank — including it means client traffic spends that quota before the sweep
+   can, so consider leaving it out.
+7. **A tracker's limit is a wait, not an empty answer.** Each parser keeps a
+   window opened by the tracker's own refusal and every path consults it before
+   sending anything — a sweep and a client query alike:
+
+   | tracker | what opens the window | how long |
+   |---|---|---|
+   | kinozal | the daily view cap answering (`раздач в сутки`) | 30 min, then one probe |
+   | nnmclub | HTTP 503/429 on a `.torrent` download | 5 min |
+   | nnmclub | the sweep's rate-limit page (session throttle) | while the sweep holds it |
+   | rutor, rutracker | HTTP 429/503 on the search/topic page | 5 min |
+
+   While a window is open the tracker is not contacted at all and the lookup
+   reports `waits: <tracker>: waiting for … to lift — next attempt after 12:40
+   (4m12s left)`; that line is a wait, not a failure, so a capped tracker does
+   not read as a broken one. nnmclub downloads are paced one every 1.2 s for the
+   same reason — batching them was what earned the first 503.
+
+Per-tracker budget: the search page is one request, and up to
+`liveSearchRows` (4–12) results are stored per lookup — the rest the sweep will
+pick up.
+
+`GET /cron/quicksearch?tracker=rutor&query=Микки 17` runs one tracker's lookup
+directly and reports how many rows it added, which is the way to check a parser
+without a client.
 
 ### Track Enrichment (ffprobe)
 
@@ -695,7 +787,7 @@ GET /cron/rutracker/parsealltask
 GET /cron/rutracker/parselatest
   pages=N   (default 5)
 ```
-Login required (`Rutracker.login.u/p`). CF-gated since Jul 2026: a managed challenge covers every forum path except `/forum/index.php`, login included. No `fetchmode` hint is set — auto-detect promotes the domain on the first challenge — but clearing it in practice needs `browser_backend: cloakbrowser` with `headless: false`. A challenged run reports `status: "cf-challenge"` with HTTP 500 rather than a silent empty result.
+Login required (`Rutracker.login.u/p`). CF-gated since Jul 2026: a managed challenge covers every forum path except `/forum/index.php`, login included. No `fetchmode` hint is set — auto-detect promotes the domain on the first challenge — and the external solver (the `flaresolverr` section) is what clears it in practice. A challenged run reports `status: "cf-challenge"` with HTTP 500 rather than a silent empty result.
 
 #### Korsars
 ```

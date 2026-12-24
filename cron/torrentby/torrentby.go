@@ -85,7 +85,7 @@ func (t *Task) MarkToday(loc *time.Location) {
 
 type Parser struct {
 	Config  app.Config
-	DB      *filedb.DB
+	DB      filedb.Storage
 	DataDir string
 	Client  *http.Client
 	Fetcher *core.Fetcher
@@ -111,7 +111,7 @@ type ParseResult struct {
 	PerCategory                              map[string]int
 }
 
-func New(cfg app.Config, db *filedb.DB, dataDir string) *Parser {
+func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
 	loc, err := time.LoadLocation("Asia/Jerusalem")
 	if err != nil {
 		loc = time.FixedZone("+0200", 2*3600)

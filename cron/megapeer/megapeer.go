@@ -72,7 +72,7 @@ var categories = []string{"80", "79", "6", "5", "55", "57", "76"}
 
 type Parser struct {
 	Config  app.Config
-	DB      *filedb.DB
+	DB      filedb.Storage
 	Fetcher *core.Fetcher
 	mu      sync.Mutex
 	working bool
@@ -85,7 +85,7 @@ type ParseResult struct {
 	PerCategory                              map[string]int
 }
 
-func New(cfg app.Config, db *filedb.DB) *Parser {
+func New(cfg app.Config, db filedb.Storage) *Parser {
 	return &Parser{Config: cfg, DB: db, Fetcher: core.NewFetcher(cfg)}
 }
 
@@ -323,7 +323,7 @@ func parsePageHTML(host, cat, body string) []filedb.TorrentDetails {
 
 func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDir, "log"), p.Config.LogParsers && p.Config.Megapeer.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Megapeer.Log)
 	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {

@@ -79,6 +79,10 @@ func runMaintain(args []string) int {
 	} else {
 		fmt.Fprintln(os.Stderr, "maintain: no init.yaml here — using default path layout")
 	}
+	if cfg.Postgres.Enable {
+		fmt.Fprintln(os.Stderr, "maintain: postgres.enable is true — this command inspects the file backend (Data/fdb) only")
+		return 2
+	}
 	if _, statErr := os.Stat(filepath.Join("Data", "fdb")); statErr != nil {
 		fmt.Fprintf(os.Stderr, "maintain: no Data/fdb here (%v)\n", statErr)
 		fmt.Fprintln(os.Stderr, "Run this from the directory that holds init.yaml and Data/.")

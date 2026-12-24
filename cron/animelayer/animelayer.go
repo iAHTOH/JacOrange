@@ -68,7 +68,7 @@ type ParseResult struct {
 
 type Parser struct {
 	Config  app.Config
-	DB      *filedb.DB
+	DB      filedb.Storage
 	Fetcher *core.Fetcher
 
 	mu               sync.Mutex
@@ -79,7 +79,7 @@ type Parser struct {
 	domain           string
 }
 
-func New(cfg app.Config, db *filedb.DB) *Parser {
+func New(cfg app.Config, db filedb.Storage) *Parser {
 	p := &Parser{Config: cfg, DB: db, Fetcher: core.NewFetcher(cfg), domain: core.DomainFromHost(cfg.Animelayer.Host)}
 	if saved, _ := core.DefaultSessionStore().LoadAuth(p.domain); saved != "" {
 		p.cookie = saved
@@ -231,7 +231,7 @@ func parseListing(body, baseHost string, page int) []filedb.TorrentDetails {
 func (p *Parser) saveTorrents(ctx context.Context, cookie string, torrents []filedb.TorrentDetails) (int, int, int, int, int, error) {
 	parsedCount := len(torrents)
 	addedCount, updatedCount, skippedCount, failedCount := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDir, "log"), p.Config.LogParsers && p.Config.Animelayer.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Animelayer.Log)
 	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	var abortErr error

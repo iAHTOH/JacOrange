@@ -124,10 +124,16 @@ torznab:
   enable: true
   enrichTitles: true
 
-# ── CloudFlare bypass (flaresolverr-go) ──────────────────────────────────────
-# Built-in CF challenge solver — no external Docker service needed.
-# An embedded browser solves CF challenges; cookies are cached per domain in
-# Data/cookie/<domain>.json and reused via standard HTTP where possible.
+# ── CloudFlare bypass (external Byparr / FlareSolverr) ───────────────────────
+# Cloudflare challenges are solved by an EXTERNAL service speaking the
+# FlareSolverr v1 protocol (Byparr, flaresolverr/FlareSolverr, or anything
+# compatible). jacred itself launches no browser, no Xvfb and no driver — it
+# POSTs {"cmd":"request.get","url":...,"maxTimeout":...} to `url` and replays
+# the returned cookies + User-Agent over plain HTTP.
+#
+# Cookies are cached per domain (Data/cookie/<domain>.json, 60 min TTL), so a
+# domain is solved once and then costs a single HTTP request until the
+# cf_clearance expires. Subsequent requests honour `globalproxy`.
 #
 # Auto-detect: any tracker that returns a CF challenge during a standard
 # request is automatically promoted to flaresolverr routing for future calls.
@@ -136,43 +142,50 @@ torznab:
 #
 # So `fetchmode: "flaresolverr"` below is only a hint that skips the very first
 # detection roundtrip — it is NOT the authority on how a tracker is routed.
-# To see what is actually going through the browser: GET /admin/cf-domains.
+# To see what is actually going through the solver: GET /admin/cf-domains.
 # Currently hinted: megapeer, nnmclub, bitru, toloka, mazepa, selezen,
 # anistar, anifilm.
 #
-# Requires Xvfb on headless servers: apt install xvfb
+#   enable  — false disables the solver: CF-gated trackers are then not fetched
+#             (their requests answer 503) instead of hanging on a dead URL.
+#   url     — full /v1 endpoint. A bare host is accepted too (the /v1 suffix is
+#             appended). Default: http://flaresolverr:8191/v1
+#   max_timeout — maxTimeout sent with every request, milliseconds. The outer
+#             HTTP timeout is derived from it (max_timeout + 20s).
+#   max_concurrent_solves — 1 serializes solves, 0 keeps the default of 2.
+#             Applied at startup; restart after changing it.
 #
-#   headless        — true = headless, false = visible (needs Xvfb on servers).
-#                     Keep false with cloakbrowser: measured on rutracker,
-#                     headed clears the managed challenge in ~7 s with no
-#                     click, while headless gets the interactive Turnstile
-#                     widget and loops on it indefinitely.
-#   browser_backend — cloakbrowser (patched stealth Chromium, recommended for
-#                     CF — the only one that clears rutracker), geckodriver
-#                     (Camoufox) or chromedriver (Chrome for Testing).
-#   browser_path    — browser binary. Ignored with cloakbrowser, which manages
-#                     its own binary. Empty + geckodriver = auto-download
-#                     Camoufox (~680 MB, one-time) to ~/.cache.
-#                     Empty + chromedriver = use system Chrome.
-#   driver_path     — custom geckodriver/chromedriver path.
-#                     Empty = auto-download a matching driver.
-#   chrome_version  — pin Chrome for Testing to a major (e.g. "146").
-#                     Only used with browser_backend: chromedriver.
-#
-# cloakbrowser auto-downloads github.com/CloakHQ/CloakBrowser (~217 MB,
-# one-time) to ~/.cache/jacred/cloakbrowser, chromedriver included. Only the
-# v146 line is a free public release; v148+ are Pro-only, so the version is
-# pinned to v146 and the free build ages as CF detection evolves.
+# NOTE: the old `flaresolverr_go:` block (browser_backend, browser_path,
+# driver_path, chrome_version, headless) is retired and ignored — there is no
+# embedded browser left. A legacy one-line `flaresolverr: "http://host:8191/v1"`
+# is still understood and means enable + that URL.
 
-flaresolverr_go:
-  # 1 serializes browser work on a small NAS; 0 keeps the existing limit of 2.
-  # Applied at startup; restart after changing it.
-  max_concurrent_solves: 0
-  headless: false
-  browser_backend: cloakbrowser
-  browser_path: ""
-  driver_path: ""
-  chrome_version: ""
+flaresolverr:
+  enable: true
+  url: "http://flaresolverr:8191/v1"
+  max_timeout: 90000
+
+# ── PostgreSQL storage ───────────────────────────────────────────────────────
+# With enable: true torrents live in PostgreSQL instead of the bucket files
+# under Data/fdb. On startup jacred creates the schema and indexes itself
+# (including CREATE EXTENSION IF NOT EXISTS pg_trgm) and seeds the table from an
+# existing Data/fdb on the first run, so an upgrade keeps its data.
+#
+#   dsn       — standard libpq connection string
+#   max_conns — pgxpool size (0 = 4 × CPU)
+#
+# While enabled, masterDb.bz is no longer rebuilt and the .gz buckets are no
+# longer flushed in the background: every write goes straight to PostgreSQL.
+#
+#   postgres:
+#     enable: true
+#     dsn: "postgres://user:pass@localhost:5432/jacred?sslmode=disable"
+#     max_conns: 15
+
+postgres:
+  enable: false
+  dsn: ""
+  max_conns: 15
 
 # ── Multi-instance sync ───────────────────────────────────────────────────────
 # Pull torrent data from another jacred instance running elsewhere.
@@ -378,11 +391,10 @@ Mazepa:
 # Auth: LOGIN REQUIRED — without login the site returns nothing useful.
 # CF-protected since Jul 2026: a managed challenge covers every forum path
 # except /forum/index.php, login included. No fetchmode hint is set here on
-# purpose — auto-detect promotes the domain on the first challenge — but the
-# challenge only clears with browser_backend: cloakbrowser and headless: false.
-# Camoufox and stock Chrome both get the interactive Turnstile and loop forever.
-# If you would rather not run a browser, paste a cf_clearance cookie from your
-# own browser into `cookie` and set `useragent` to that browser's exact UA.
+# purpose — auto-detect promotes the domain on the first challenge, and the
+# external solver (see the `flaresolverr` block above) is what clears it.
+# If the solver cannot pass it for your host, paste a cf_clearance cookie from
+# your own browser into `cookie` and set `useragent` to that browser's exact UA.
 # Parses 64+ categories x year range. A full parse is very long — use
 # parselatest daily. Strict rate limits: do not lower parseDelay.
 # Supports: parse?page=N, updatetasksparse, parsealltask, parselatest?pages=N
@@ -618,6 +630,37 @@ SubsPlease:
   host: "https://subsplease.org"
   parseDelay: 1000
   log: true
+
+# ── On-Demand Search ──────────────────────────────────────────────────────────
+# Ask the trackers right now when the index cannot answer a query.
+#
+# The index only holds what a parse sweep has already walked past, so a client
+# browsing a fresh release got an empty answer. With this on, the index is
+# still asked first and the trackers are only consulted when it comes back
+# empty; whatever they return is stored, and the next request for that title is
+# an index hit.
+#
+# timeout_ms is how long the client waits for the first answers. The lookup
+# itself keeps running after that (on its own context) and stores what it
+# finds. cache_seconds memoises one lookup per query; 0 disables the memo.
+# trackers: empty = every tracker that supports on-demand search
+# (rutracker, rutor, kinozal, nnmclub).
+#
+# Note: kinozal counts details pages against a ~200/day account quota, and each
+# live result costs one. Including kinozal means client traffic spends that
+# quota before the sweep can — leave it out unless you have the headroom.
+#
+# A tracker's own limit is a wait, not an empty answer: every parser keeps a
+# window opened by the tracker's refusal (kinozal's daily cap 30 min, nnmclub
+# download 503/429 5 min, rutor/rutracker search 429/503 5 min) and the
+# on-demand search consults it before sending anything, so a client query never
+# knocks on a tracker that has already said no.
+
+livesearch:
+  enable: true
+  timeout_ms: 8000
+  cache_seconds: 600
+  trackers: ["rutracker", "rutor", "nnmclub"]
 
 # ── Proxy ─────────────────────────────────────────────────────────────────────
 # Route specific tracker requests through a proxy.

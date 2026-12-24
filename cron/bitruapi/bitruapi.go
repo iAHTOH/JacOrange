@@ -44,7 +44,7 @@ var detailsIDRe = regexp.MustCompile(`\?id=(\d+)`)
 
 type Parser struct {
 	Config  app.Config
-	DB      *filedb.DB
+	DB      filedb.Storage
 	Fetcher *core.Fetcher
 	DataDir string
 	mu      sync.Mutex
@@ -138,7 +138,7 @@ type videoBlock struct {
 	Quality string `json:"quality"`
 }
 
-func New(cfg app.Config, db *filedb.DB, dataDir string) *Parser {
+func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
 	if strings.TrimSpace(dataDir) == "" {
 		dataDir = "Data"
 	}
@@ -356,7 +356,7 @@ func (p *Parser) mapToTorrentDetails(item *apiItem) filedb.TorrentDetails {
 func (p *Parser) saveTorrentsAndMagnets(ctx context.Context, torrents []filedb.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
 	rateLimited := false
-	plog := core.NewParserLog("bitruapi", filepath.Join(p.DB.DataDir, "log"), p.Config.LogParsers && p.Config.Bitru.Log)
+	plog := core.NewParserLog("bitruapi", filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Bitru.Log)
 	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {

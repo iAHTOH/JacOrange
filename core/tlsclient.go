@@ -103,13 +103,20 @@ func clientFor(p FetchProfile) (tlsclient.HttpClient, error) {
 	return c, nil
 }
 
+// defaultChromeMajor is the Chrome major defaultUserAgent advertises. It is
+// named once so the UA and the test that checks it cannot drift apart when the
+// browser that mints cf_clearance changes version (the solver runs in the
+// external container; the number here only has to be plausible and stable, so
+// a replayed clearance is not paired with a self-contradicting UA).
+const defaultChromeMajor = "146"
+
 // defaultUserAgent is what we send when no cookie/session supplies one. It
-// must advertise the same Chrome major as the CloakBrowser build
-// (cloakBrowserFreeTag): a bare "Mozilla/5.0" paired with a Chrome ClientHello
-// is a contradiction any bot check can read, and CF auto-detect means any
-// tracker can become CF-gated without warning. Note this is the *browser's*
-// version, which is not impersonateProfile's name — see above.
-const defaultUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
+// must advertise the same Chrome major as the browser that solves the
+// challenge: a bare "Mozilla/5.0" paired with a Chrome ClientHello is a
+// contradiction any bot check can read, and CF auto-detect means any tracker
+// can become CF-gated without warning. Note this is the *browser's* version,
+// which is not impersonateProfile's name — see above.
+const defaultUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + defaultChromeMajor + ".0.0.0 Safari/537.36"
 
 // samePage reports whether the browser ended up on the page we asked for,
 // comparing scheme+host+path+query but ignoring fragments and a trailing

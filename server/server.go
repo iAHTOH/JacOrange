@@ -89,7 +89,7 @@ func buildVersion() VersionInfo {
 type Server struct {
 	Config              app.Config
 	cfgMu               sync.RWMutex
-	DB                  *filedb.DB
+	DB                  filedb.Storage
 	WWWRoot             string
 	Version             VersionInfo
 	KnabenParser        *knaben.Parser
@@ -125,7 +125,10 @@ type Server struct {
 	// answer "is this tracker still working" without anyone reading the log.
 	Runs     *runStore
 	TracksDB *tracks.DB
-	cache    *searchCache // search result cache (5 min TTL)
+	cache    *searchCache    // search result cache (5 min TTL)
+	live     liveSearchState // on-demand tracker lookups (livesearch.go)
+	// liveOverride substitutes a fake tracker for a real parser in tests.
+	liveOverride map[string]quickSearcher
 
 	// jobLimits overrides the watchdog policy for a cron op. Nil means
 	// core.JobLimitsForOp, which is what production uses; a test sets it so
@@ -163,12 +166,12 @@ func (s *Server) Wait() {
 	s.bgWG.Wait()
 }
 
-func New(cfg app.Config, db *filedb.DB, tracksDB *tracks.DB, wwwroot string) *Server {
+func New(cfg app.Config, db filedb.Storage, tracksDB *tracks.DB, wwwroot string) *Server {
 	if tracksDB == nil {
 		tracksDB = tracks.New("Data")
 		_ = tracksDB.Load()
 	}
-	return &Server{Config: cfg, DB: db, WWWRoot: wwwroot, Version: buildVersion(), KnabenParser: knaben.New(cfg, db), AnidubParser: anidub.New(cfg, db), AnilibertyParser: aniliberty.New(cfg, db), AnimelayerParser: animelayer.New(cfg, db), AnistarParser: anistar.New(cfg, db, "Data"), AnifilmParser: anifilm.New(cfg, db, "Data"), BitruParser: bitru.New(cfg, db, "Data"), BitruAPIParser: bitruapi.New(cfg, db, "Data"), RutorParser: rutor.New(cfg, db, "Data"), MegapeerParser: megapeer.New(cfg, db), TorrentByParser: torrentby.New(cfg, db, "Data"), NNMClubParser: nnmclub.New(cfg, db, "Data"), LostfilmParser: lostfilm.New(cfg, db), RutrackerParser: rutracker.New(cfg, db, "Data"), KinozalParser: kinozal.New(cfg, db, "Data"), TolokaParser: toloka.New(cfg, db, "Data"), SelezenParser: selezen.New(cfg, db, "Data"), LeproductionParser: leproduction.New(cfg, db, "Data"), MazepaParser: mazepa.New(cfg, db, "Data"), KorsarsParser: korsars.New(cfg, db, "Data"), UltradoxParser: ultradox.New(cfg, db, "Data"), ViruseprojectParser: viruseproject.New(cfg, db, "Data"), AnibelkaParser: anibelka.New(cfg, db, "Data"), SubsPleaseParser: subsplease.New(cfg, db, "Data"), RudubParser: rudub.New(cfg, db, "Data"), TracksDB: tracksDB, Runs: newRunStore(db.DataDir), cache: newSearchCache(5*time.Minute, 10000)}
+	return &Server{Config: cfg, DB: db, WWWRoot: wwwroot, Version: buildVersion(), KnabenParser: knaben.New(cfg, db), AnidubParser: anidub.New(cfg, db), AnilibertyParser: aniliberty.New(cfg, db), AnimelayerParser: animelayer.New(cfg, db), AnistarParser: anistar.New(cfg, db, "Data"), AnifilmParser: anifilm.New(cfg, db, "Data"), BitruParser: bitru.New(cfg, db, "Data"), BitruAPIParser: bitruapi.New(cfg, db, "Data"), RutorParser: rutor.New(cfg, db, "Data"), MegapeerParser: megapeer.New(cfg, db), TorrentByParser: torrentby.New(cfg, db, "Data"), NNMClubParser: nnmclub.New(cfg, db, "Data"), LostfilmParser: lostfilm.New(cfg, db), RutrackerParser: rutracker.New(cfg, db, "Data"), KinozalParser: kinozal.New(cfg, db, "Data"), TolokaParser: toloka.New(cfg, db, "Data"), SelezenParser: selezen.New(cfg, db, "Data"), LeproductionParser: leproduction.New(cfg, db, "Data"), MazepaParser: mazepa.New(cfg, db, "Data"), KorsarsParser: korsars.New(cfg, db, "Data"), UltradoxParser: ultradox.New(cfg, db, "Data"), ViruseprojectParser: viruseproject.New(cfg, db, "Data"), AnibelkaParser: anibelka.New(cfg, db, "Data"), SubsPleaseParser: subsplease.New(cfg, db, "Data"), RudubParser: rudub.New(cfg, db, "Data"), TracksDB: tracksDB, Runs: newRunStore(db.DataDirPath()), cache: newSearchCache(5*time.Minute, 10000)}
 }
 
 // GetConfig returns a thread-safe copy of the current config.
@@ -314,6 +317,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/cron/knaben/parse", s.handleCronKnabenParse)
 	mux.HandleFunc("/stats/parsers", s.handleStatsParsers)
 	mux.HandleFunc("/stats/refresh", s.handleStatsRefresh)
+	mux.HandleFunc("/cron/quicksearch", s.handleCronQuickSearch)
 	mux.HandleFunc("/cron/anidub/parse", s.handleCronAnidubParse)
 	mux.HandleFunc("/cron/aniliberty/parse", s.handleCronAnilibertyParse)
 	mux.HandleFunc("/cron/animelayer/parse", s.handleCronAnimelayerParse)
@@ -561,37 +565,19 @@ func (s *Server) handleJackett(w http.ResponseWriter, r *http.Request) {
 		CategoryRaw:   categoryRaw,
 		UserAgent:     r.UserAgent(),
 	}
-	res, err := s.DB.JackettSearch(params)
+	// Local index, then the query fallbacks, then — only if both were empty —
+	// an on-demand tracker lookup; see jackettSearchWithLive in livesearch.go.
+	res, err := s.jackettSearchWithLive(r.Context(), params)
 	if err != nil {
 		writeCanonicalJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "jacred": true, "Results": []any{}})
 		return
-	}
-	// Clients append the episode and the year to the title in a plain q= —
-	// "The Boys S02E03", "The Matrix 1999" — while a stored name is the bare
-	// title, so SearchName reduces the query to "theboyss02e03" and matches
-	// nothing. searchFallbacks (searchfallback.go) lists what to try instead,
-	// and only after the original found nothing. This endpoint can filter by
-	// year, so a recovered one is put to work rather than dropped; an explicit
-	// year= always wins, being what the caller actually asked for.
-	if len(res.Results) == 0 {
-		for _, fb := range searchFallbacks(query) {
-			retryParams := params
-			retryParams.Query = fb.Query
-			if retryParams.Year == 0 {
-				retryParams.Year = fb.Year
-			}
-			if retry, retryErr := s.DB.JackettSearch(retryParams); retryErr == nil && len(retry.Results) > 0 {
-				res = retry
-				break
-			}
-		}
 	}
 	items := res.Results
 	if !aggregateIndexerNames[strings.ToLower(indexer)] {
 		items = filterByTracker(items, indexer)
 	}
 	data := writeCanonicalJSONCached(w, http.StatusOK, map[string]any{"Results": s.buildResults(items, res.RqNum), "jacred": true})
-	if data != nil {
+	if data != nil && (len(items) > 0 || !s.liveSearchEnabled()) {
 		s.cache.Set(cacheKey, data)
 	}
 }
@@ -655,6 +641,30 @@ func (s *Server) handleTorrents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// Nothing in the index and nothing from the fallbacks: ask the trackers
+	// right now (livesearch.go) and read the index again. This is the Jackett
+	// behaviour — a client's request is held for a few seconds and whatever
+	// the trackers answered is stored and returned.
+	if err == nil && len(items) == 0 && s.liveSearch(r.Context(), firstNonEmptyStr(search, altname)) {
+		if live, liveErr := s.DB.TorrentsSearch(params); liveErr == nil && len(live) > 0 {
+			items = live
+		} else if liveErr == nil {
+			for _, fb := range searchFallbacks(search) {
+				retryParams := params
+				retryParams.Search = fb.Query
+				if retryParams.Season == 0 {
+					retryParams.Season = fb.Season
+				}
+				if retryParams.Relased == 0 {
+					retryParams.Relased = fb.Year
+				}
+				if retry, retryErr := s.DB.TorrentsSearch(retryParams); retryErr == nil && len(retry) > 0 {
+					items = retry
+					break
+				}
+			}
+		}
+	}
 	if err != nil {
 		writeCanonicalJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -683,7 +693,10 @@ func (s *Server) handleTorrents(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	data := writeCanonicalJSONCached(w, http.StatusOK, out)
-	if data != nil {
+	// An empty answer is not cached while on-demand search is on: the next
+	// request has to be allowed to go and look again, and a cached [] would
+	// answer it instantly for the next five minutes.
+	if data != nil && (len(items) > 0 || !s.liveSearchEnabled()) {
 		s.cache.Set(cacheKey, data)
 	}
 }
@@ -1825,8 +1838,57 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		if cfg.LogRequests {
+			rec := &accessLogWriter{ResponseWriter: w}
+			start := time.Now()
+			next.ServeHTTP(rec, r)
+			log.Printf("access: %s \"%s %s?%s\" %d %s", remote, r.Method, r.URL.Path,
+				truncateQuery(r.URL.RawQuery), rec.status(), time.Since(start).Round(time.Millisecond))
+			return
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// accessLogWriter records the status code for the opt-in request log
+// (`logrequests: true`). It exists because a client that gets the wrong answer
+// — a 404 from a path the plugin built differently, a 401 from a key the
+// server never asked for — is otherwise invisible: the process log only shows
+// what the parsers did, not what the callers asked for.
+type accessLogWriter struct {
+	http.ResponseWriter
+	code int
+}
+
+func (w *accessLogWriter) WriteHeader(code int) {
+	if w.code == 0 {
+		w.code = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *accessLogWriter) Write(b []byte) (int, error) {
+	if w.code == 0 {
+		w.code = http.StatusOK
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+// status reports the code actually sent; a handler that wrote no header at all
+// still answered 200 by the time net/http closed the response.
+func (w *accessLogWriter) status() int {
+	if w.code == 0 {
+		return http.StatusOK
+	}
+	return w.code
+}
+
+func truncateQuery(q string) string {
+	const max = 300
+	if len(q) > max {
+		return q[:max] + "…"
+	}
+	return q
 }
 
 // handleMemStats reports key runtime memory stats as JSON. Handy for charting

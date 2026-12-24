@@ -37,6 +37,8 @@ var (
 	forumPagesRe  = regexp.MustCompile(`Страница <b>1</b> из <b>([0-9]+)</b>`)
 	serialWordsRe = regexp.MustCompile(`(?i)(Сезон|Серии)`)
 	firstNamePart = regexp.MustCompile(`(\[|/|\(|\|)`)
+	// viewforumRe finds the category a search-results row belongs to.
+	viewforumRe = regexp.MustCompile(`viewforum\.php\?f=([0-9]+)`)
 )
 
 type Task struct {
@@ -66,7 +68,7 @@ func (t *Task) MarkToday(loc *time.Location) {
 
 type Parser struct {
 	Config  app.Config
-	DB      *filedb.DB
+	DB      filedb.Storage
 	DataDir string
 	Fetcher *core.Fetcher
 	loc     *time.Location
@@ -81,6 +83,10 @@ type Parser struct {
 	cookieMu sync.Mutex
 	cookie   string
 	cookieT  time.Time
+	// searchGate: rutracker answers a throttled search with 429/503. A sweep
+	// retries the ladder below and gives up; an on-demand search is driven by
+	// clients, so it stops for the window instead of knocking per title.
+	searchGate core.RateGate
 	// cfLoginFailures indexes cfLoginBackoff; reset on a successful login.
 	cfLoginFailures int
 	// loginBlockedUntil throttles re-login attempts. The crontab drives four
@@ -100,7 +106,7 @@ type ParseResult struct {
 	PerCategory                                          map[string]int
 }
 
-func New(cfg app.Config, db *filedb.DB, dataDir string) *Parser {
+func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
 	loc, _ := time.LoadLocation("Asia/Jerusalem")
 	if loc == nil {
 		loc = time.Local
@@ -144,6 +150,19 @@ func (p *Parser) invalidateCookie() {
 // /forum/login.php with input name="login_username"; that input never
 // appears on a regular topic listing (which contains class="torTopic"
 // instead). Both checks together avoid false positives on edge pages.
+// topicMagnet pulls the magnet link out of a topic page. The href is
+// HTML-escaped — `&amp;` between the magnet parameters — and that has to be
+// undone: left as entities, a client reads the second parameter as "amp;tr"
+// and the announce URL is lost, so the magnet only works over DHT. Every
+// other parser unescapes; this one did not.
+func topicMagnet(topic string) string {
+	magnet := match1(topicMagnetRe, topic)
+	if magnet == "" {
+		return ""
+	}
+	return html.UnescapeString(magnet)
+}
+
 func looksLikeRutrackerLoginForm(htmlBody string) bool {
 	return strings.Contains(htmlBody, `name="login_username"`) &&
 		!strings.Contains(htmlBody, `class="torTopic"`)
@@ -958,6 +977,13 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]filedb.
 		}
 		log.Printf("rutracker: re-login recovered cat=%s page=%d", cat, page)
 	}
+	return parseTopicRows(htmlBody, strings.TrimRight(p.Config.Rutracker.Host, "/"), func(string, string) string { return cat }), nil
+}
+
+// parseTopicRows turns a rutracker listing into records. Shared by the forum
+// listing (`class="torTopic"` rows, category known from the URL) and the
+// search results in QuickSearch, where the category is guessed per row.
+func parseTopicRows(htmlBody, host string, catFor func(row, title string) string) []filedb.TorrentDetails {
 	rows := strings.Split(replaceBadNames(htmlBody), `class="torTopic"`)
 	out := make([]filedb.TorrentDetails, 0, len(rows))
 	for _, row := range rows[1:] {
@@ -973,6 +999,7 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]filedb.
 		if id == "" || title == "" || sizeName == "" {
 			continue
 		}
+		cat := catFor(row, title)
 		name, original, year := parseTitle(cat, title)
 		if strings.TrimSpace(name) == "" {
 			name = firstTokenTitle(title)
@@ -981,15 +1008,15 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]filedb.
 		if len(types) == 0 || strings.TrimSpace(name) == "" {
 			continue
 		}
-		out = append(out, filedb.TorrentRecord{TrackerName: trackerName, Types: types, URL: strings.TrimRight(p.Config.Rutracker.Host, "/") + "/forum/viewtopic.php?t=" + id, Title: title, Sid: sid, Pir: pir, SizeName: sizeName, CreateTime: createTime.UTC().Format(time.RFC3339Nano), Name: name, OriginalName: original, Relased: year}.ToMap())
+		out = append(out, filedb.TorrentRecord{TrackerName: trackerName, Types: types, URL: host + "/forum/viewtopic.php?t=" + id, Title: title, Sid: sid, Pir: pir, SizeName: sizeName, CreateTime: createTime.UTC().Format(time.RFC3339Nano), Name: name, OriginalName: original, Relased: year}.ToMap())
 	}
-	return out, nil
+	return out
 }
 
 func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDetails, seenURLs map[string]struct{}) (int, int, int, int, int, error) {
 	added, updated, skipped, duplicates, failed := 0, 0, 0, 0, 0
 	skipCached, skipSame, skipEmpty := 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDir, "log"), p.Config.LogParsers && p.Config.Rutracker.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Rutracker.Log)
 	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	if seenURLs == nil {
@@ -1036,7 +1063,7 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDeta
 				if tm := parseTopicCreateTime(match1(topicTimeRe, topic)); !tm.IsZero() {
 					incoming["createTime"] = tm
 				}
-				if magnet := match1(topicMagnetRe, topic); magnet != "" {
+				if magnet := topicMagnet(topic); magnet != "" {
 					incoming["magnet"] = magnet
 				}
 			}
@@ -1675,4 +1702,234 @@ func isDisabled(list []string, name string) bool {
 		}
 	}
 	return false
+}
+
+// liveSearchRows caps what one on-demand search stores. Every rutracker row
+// costs a topic fetch for its magnet, so this is a wall-clock decision: a
+// dozen rows fit the client's budget, fifty do not, and the sweep will pick
+// the rest up anyway.
+const liveSearchRows = 12
+
+// liveSearchSerialCat is the rutracker category used as the fallback for a
+// search row with no forum link: it carries the serial types, so a title with
+// a season marker is typed correctly even without the row's category.
+const liveSearchSerialCat = "842"
+
+// liveSearchMovieCat is the movie counterpart of liveSearchSerialCat.
+const liveSearchMovieCat = "22"
+
+// quickSearchCat picks the rutracker category for a search row. The results
+// table names the forum each topic lives in, which is the same category id the
+// forum listing is fetched by — so parseTitle and the type list work unchanged.
+// Rows without it fall back to a season-marker guess.
+func quickSearchCat(forum, title string) string {
+	if forum != "" && len(categoryTypes(forum)) > 0 {
+		return forum
+	}
+	if liveSerialHintRe.MatchString(title) {
+		return liveSearchSerialCat
+	}
+	return liveSearchMovieCat
+}
+
+// liveSerialHintRe spots a season marker: rutracker spells a season in words
+// in the forum listing ("Сезон 3", "Серии") and in the [S03] form on the search
+// page.
+var liveSerialHintRe = regexp.MustCompile(`(?i)(Сезон|Серии|\[S[0-9]{1,2}|\bS[0-9]{1,2}E[0-9]{1,2}\b)`)
+
+// searchHoldOff is how long to stop asking after rutracker answered 429/503 on
+// the on-demand path. The throttle is a burst control, so the window is
+// minutes: a client cycling through titles would otherwise re-earn the refusal
+// on every one of them, and each retry only extends it.
+const searchHoldOff = 5 * time.Minute
+
+// fetchQuickPage retrieves one page for the on-demand path (a search page or a
+// topic page) without the retry ladder fetch() uses for listings. That ladder
+// spans 30s (0/5/10/15s), which a client waiting on an answer cannot afford and
+// a throttled tracker does not want: a 429 or 503 here stops the path for the
+// whole window instead of being retried four times.
+func (p *Parser) fetchQuickPage(ctx context.Context, rawURL string) (string, error) {
+	if err := p.searchGate.Err(trackerName); err != nil {
+		return "", err
+	}
+	cookie := p.getCookie()
+	if cookie == "" {
+		cookie = p.Config.Rutracker.Cookie
+	}
+	data, status, err := p.Fetcher.DownloadExt(rawURL, p.Config.Rutracker, cookie, p.Config.Rutracker.UserAgent)
+	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
+		if p.searchGate.Block(searchHoldOff, "throttled (HTTP "+strconv.Itoa(status)+")") {
+			log.Printf("rutracker: %s answered HTTP %d — no on-demand fetches for %s; "+
+				"the sweep keeps its own pacing", rawURL, status, searchHoldOff)
+		}
+		return "", p.searchGate.Err(trackerName)
+	}
+	if err != nil {
+		return "", err
+	}
+	text := decodeRutrackerBody(data)
+	if looksLikeCFChallenge(text) {
+		return "", errCFChallenge
+	}
+	if status < 200 || status >= 300 {
+		return "", fmt.Errorf("rutracker: %s answered HTTP %d", rawURL, status)
+	}
+	if strings.TrimSpace(text) == "" {
+		return "", fmt.Errorf("rutracker: %s returned an empty body", rawURL)
+	}
+	// Guests are served the login form with HTTP 200 — the same shape as the
+	// listing path, and the same answer: the session is gone.
+	if looksLikeRutrackerLoginForm(text) {
+		return "", core.ErrNotAuthorized
+	}
+	return text, nil
+}
+
+// QuickSearch looks the query up on rutracker right now: one search-results
+// page, magnets resolved from the topic pages, everything stored through the
+// ordinary save path.
+func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
+	host := requestHost(p.Config.Rutracker)
+	if host == "" {
+		return 0, fmt.Errorf("rutracker: host is not configured")
+	}
+	urlv := fmt.Sprintf("%s/forum/tracker.php?nm=%s", strings.TrimRight(host, "/"), url.QueryEscape(strings.TrimSpace(query)))
+	htmlBody, err := p.fetchQuickPage(ctx, urlv)
+	if err != nil {
+		return 0, err
+	}
+	items := parseSearchRows(htmlBody, strings.TrimRight(p.Config.Rutracker.Host, "/"))
+	if len(items) == 0 {
+		log.Printf("rutracker: quicksearch query=%q parsed 0 rows from %d bytes", query, len(htmlBody))
+		return 0, nil
+	}
+	if len(items) > liveSearchRows {
+		items = items[:liveSearchRows]
+	}
+	items = p.resolveLiveMagnets(ctx, items)
+	added, updated, _, _, _, err := p.saveTorrents(ctx, items, nil)
+	return added + updated, err
+}
+
+// resolveLiveMagnets fills in magnet (and the real creation time) from the
+// topic pages before saving, a few at a time: saveTorrents fetches them one by
+// one, which is fine for a sweep and far too slow for a search a client is
+// waiting on. A row whose topic did not answer inside the budget is left
+// without a magnet and skipped by saveTorrents — nothing to answer with.
+func (p *Parser) resolveLiveMagnets(ctx context.Context, items []filedb.TorrentDetails) []filedb.TorrentDetails {
+	const workers = 4
+	sem := make(chan struct{}, workers)
+	var wg sync.WaitGroup
+	for i := range items {
+		if strings.TrimSpace(asString(items[i]["magnet"])) != "" {
+			continue
+		}
+		urlv := strings.TrimSpace(asString(items[i]["url"]))
+		if urlv == "" {
+			continue
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int, urlv string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			// One shot, no retry ladder: a client is waiting, and a throttle
+			// answer opens the gate for the rest of this page.
+			topic, err := p.fetchQuickPage(ctx, urlv)
+			if err != nil || topic == "" {
+				return
+			}
+			if tm := parseTopicCreateTime(match1(topicTimeRe, topic)); !tm.IsZero() {
+				items[i]["createTime"] = tm
+			}
+			if m := topicMagnet(topic); m != "" {
+				items[i]["magnet"] = m
+			}
+		}(i, urlv)
+	}
+	wg.Wait()
+	return items
+}
+
+// The search results page (tracker.php?nm=) is not the forum listing: rows are
+// <tr id="trs-tr-ID" class="tCenter hl-tr">, the title link has no torTopic
+// class, the forum is named in the row itself (tracker.php?f=ID) and the added
+// date is a unix timestamp in data-ts_text. None of the viewforum row regexes
+// match, which is why the search page gets its own extractors.
+var (
+	searchRowRe     = regexp.MustCompile(`<tr id="trs-tr-[0-9]+"`)
+	searchTopicIDRe = regexp.MustCompile(`<tr id="trs-tr-([0-9]+)"`)
+	searchTitleRe   = regexp.MustCompile(`href="viewtopic\.php\?t=[0-9]+"[^>]*>([^<]+)</a>`)
+	searchForumDet  = regexp.MustCompile(`href="tracker\.php\?f=([0-9]+)"`)
+	searchSizeDet   = regexp.MustCompile(`href="dl\.php\?t=[0-9]+"[^>]*>([^<]+)</a>`)
+	searchSeedDet   = regexp.MustCompile(`class="seedmed">([0-9]+)<`)
+	searchLeechDet  = regexp.MustCompile(`class="row4 leechmed[^"]*"[^>]*>([0-9]+)<`)
+	searchStampRe   = regexp.MustCompile(`data-ts_text="([0-9]{10})"`)
+)
+
+// parseSearchRows turns a rutracker search-results page into records without
+// magnets — those are read off the topic pages by resolveLiveMagnets.
+func parseSearchRows(htmlBody, host string) []filedb.TorrentDetails {
+	positions := searchRowRe.FindAllStringIndex(htmlBody, -1)
+	if len(positions) == 0 {
+		return nil
+	}
+	rows := make([]string, 0, len(positions))
+	for i, pos := range positions {
+		end := len(htmlBody)
+		if i+1 < len(positions) {
+			end = positions[i+1][0]
+		}
+		rows = append(rows, htmlBody[pos[0]:end])
+	}
+	out := make([]filedb.TorrentDetails, 0, len(rows))
+	for _, row := range rows {
+		id := match1(searchTopicIDRe, row)
+		title := core.StripTagsAndCollapseSpaces(html.UnescapeString(match1(searchTitleRe, row)))
+		sizeName := strings.TrimSpace(strings.ReplaceAll(html.UnescapeString(match1(searchSizeDet, row)), "&nbsp;", " "))
+		sizeName = strings.TrimRight(strings.TrimSpace(sizeName), "↓→ ")
+		if id == "" || title == "" || sizeName == "" {
+			continue
+		}
+		forum := match1(searchForumDet, row)
+		cat := quickSearchCat(forum, title)
+		types := categoryTypes(cat)
+		if len(types) == 0 {
+			continue
+		}
+		name, original, year := parseTitle(cat, title)
+		if strings.TrimSpace(name) == "" {
+			name = firstTokenTitle(title)
+		}
+		if strings.TrimSpace(name) == "" {
+			continue
+		}
+		// The added column is the last data-ts_text in the row (the size cell
+		// carries one too, in bytes).
+		createTime := time.Time{}
+		if stamps := searchStampRe.FindAllStringSubmatch(row, -1); len(stamps) > 0 {
+			if sec, err := strconv.ParseInt(stamps[len(stamps)-1][1], 10, 64); err == nil {
+				createTime = time.Unix(sec, 0).UTC()
+			}
+		}
+		if createTime.IsZero() {
+			createTime = time.Now().UTC()
+		}
+		sid, _ := strconv.Atoi(match1(searchSeedDet, row))
+		pir, _ := strconv.Atoi(match1(searchLeechDet, row))
+		out = append(out, filedb.TorrentRecord{
+			TrackerName:  trackerName,
+			Types:        types,
+			URL:          host + "/forum/viewtopic.php?t=" + id,
+			Title:        title,
+			Sid:          sid,
+			Pir:          pir,
+			SizeName:     sizeName,
+			CreateTime:   createTime.Format(time.RFC3339Nano),
+			Name:         name,
+			OriginalName: original,
+			Relased:      year,
+		}.ToMap())
+	}
+	return out
 }

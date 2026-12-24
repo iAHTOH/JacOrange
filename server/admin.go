@@ -85,7 +85,7 @@ func (s *Server) handleStatsTorrentsEx(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	trackerName := strings.TrimSpace(q.Get("trackerName"))
 	if trackerName == "" {
-		statsPath := filepath.Join(s.DB.DataDir, "temp", "stats.json")
+		statsPath := filepath.Join(s.DB.DataDirPath(), "temp", "stats.json")
 		b, err := os.ReadFile(statsPath)
 		if err != nil {
 			writeJSONArrayString(w, http.StatusOK, "[]")
@@ -1959,7 +1959,7 @@ func (s *Server) generateStatsFile() {
 		return
 	}
 
-	statsPath := filepath.Join(s.DB.DataDir, "temp", "stats.json")
+	statsPath := filepath.Join(s.DB.DataDirPath(), "temp", "stats.json")
 	if err := os.WriteFile(statsPath, data, 0o644); err != nil {
 		log.Printf("stats: write error: %v", err)
 		return

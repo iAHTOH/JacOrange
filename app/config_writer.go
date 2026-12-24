@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -29,6 +30,7 @@ func MarshalYAML(cfg Config) string {
 	writeScalar(&b, "schedulerfile", cfg.SchedulerFile)
 	writeScalar(&b, "log", cfg.Log)
 	writeScalar(&b, "logParsers", cfg.LogParsers)
+	writeScalar(&b, "logRequests", cfg.LogRequests)
 	writeScalar(&b, "logFdb", cfg.LogFdb)
 	writeScalar(&b, "logFdbRetentionDays", cfg.LogFdbRetentionDays)
 	writeScalar(&b, "logFdbMaxSizeMb", cfg.LogFdbMaxSizeMb)
@@ -83,24 +85,43 @@ func MarshalYAML(cfg Config) string {
 	writeIndented(&b, 2, "dropCacheTake", cfg.Evercache.DropCacheTake)
 	b.WriteString("\n")
 
+	// PostgreSQL storage backend
+	b.WriteString("postgres:\n")
+	writeIndented(&b, 2, "enable", cfg.Postgres.Enable)
+	writeIndented(&b, 2, "dsn", cfg.Postgres.DSN)
+	writeIndented(&b, 2, "max_conns", cfg.Postgres.MaxConns)
+	b.WriteString("\n")
+
 	// Torznab XML endpoints
 	b.WriteString("torznab:\n")
 	writeIndented(&b, 2, "enable", cfg.Torznab.Enable)
 	writeIndented(&b, 2, "enrichTitles", cfg.Torznab.EnrichTitles)
 	b.WriteString("\n")
 
-	// FlareSolverr-go
-	b.WriteString("flaresolverr_go:\n")
-	writeIndented(&b, 2, "max_concurrent_solves", cfg.FlareSolverrGo.MaxConcurrentSolves)
-	if cfg.FlareSolverrGo.Headless != nil {
-		writeIndented(&b, 2, "headless", *cfg.FlareSolverrGo.Headless)
-	} else {
-		writeIndented(&b, 2, "headless", true)
+	// On-demand tracker search for queries the index does not hold.
+	b.WriteString("livesearch:\n")
+	writeIndented(&b, 2, "enable", cfg.LiveSearch.Enable)
+	writeIndented(&b, 2, "timeout_ms", cfg.LiveSearch.TimeoutMs)
+	writeIndented(&b, 2, "cache_seconds", cfg.LiveSearch.CacheSeconds)
+	if len(cfg.LiveSearch.Trackers) > 0 {
+		quoted := make([]string, 0, len(cfg.LiveSearch.Trackers))
+		for _, t := range cfg.LiveSearch.Trackers {
+			quoted = append(quoted, strconv.Quote(t))
+		}
+		// Written raw: yamlScalar would quote the brackets and the list would
+		// read back as one long tracker name.
+		b.WriteString("  trackers: [" + strings.Join(quoted, ", ") + "]\n")
 	}
-	writeIndented(&b, 2, "browser_backend", cfg.FlareSolverrGo.BrowserBackend)
-	writeIndented(&b, 2, "browser_path", cfg.FlareSolverrGo.BrowserPath)
-	writeIndented(&b, 2, "driver_path", cfg.FlareSolverrGo.DriverPath)
-	writeIndented(&b, 2, "chrome_version", cfg.FlareSolverrGo.ChromeVersion)
+	b.WriteString("\n")
+
+	// External Byparr / FlareSolverr service
+	b.WriteString("flaresolverr:\n")
+	writeIndented(&b, 2, "enable", cfg.FlareSolverr.Enable)
+	writeIndented(&b, 2, "url", cfg.FlareSolverr.URL)
+	writeIndented(&b, 2, "max_timeout", cfg.FlareSolverr.MaxTimeout)
+	if cfg.FlareSolverr.MaxConcurrentSolves > 0 {
+		writeIndented(&b, 2, "max_concurrent_solves", cfg.FlareSolverr.MaxConcurrentSolves)
+	}
 	b.WriteString("\n")
 
 	// Trackers (same order as types.go)

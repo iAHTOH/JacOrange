@@ -58,6 +58,84 @@ type TrackerSettings struct {
 	Login      LoginSettings `json:"login"`
 }
 
+// PostgresSettings selects the PostgreSQL storage backend. With Enable false
+// (the default) jacred keeps using the bucket-file store under Data/fdb, so an
+// existing installation upgrades without touching init.yaml.
+type PostgresSettings struct {
+	Enable bool `json:"enable"`
+	// DSN is a standard libpq connection string, e.g.
+	// postgres://user:pass@localhost:5432/jacred?sslmode=disable
+	DSN string `json:"dsn"`
+	// MaxConns caps the pgxpool size (0 = pgx default, 4 × CPU).
+	MaxConns int `json:"max_conns"`
+}
+
+// DefaultLiveSearchTimeoutMs is what a client waits for an on-demand search.
+// A tracker page is ~0.5-1s and they are asked in parallel, so 8s is several
+// times the usual answer; the cap is there for the case where a tracker
+// hangs, not for the case where it works.
+const DefaultLiveSearchTimeoutMs = 8000
+
+// DefaultLiveSearchCacheSeconds keeps the same query from walking into the
+// trackers again while a client is still fanning it out over the four search
+// endpoints.
+const DefaultLiveSearchCacheSeconds = 600
+
+const (
+	// DefaultFlareSolverrURL is the /v1 endpoint of the sidecar container the
+	// compose file ships (image: flaresolverr/FlareSolverr, or Byparr).
+	DefaultFlareSolverrURL = "http://flaresolverr:8191/v1"
+	// DefaultFlareSolverrMaxTimeout is the per-request solve budget in ms.
+	DefaultFlareSolverrMaxTimeout = 90000
+)
+
+// FlareSolverrSettings points jacred at an external Byparr / FlareSolverr
+// service — the Cloudflare challenge is solved in that container, jacred only
+// speaks its HTTP API (/v1). No browser, Xvfb or driver is ever launched here.
+//
+// The legacy `flaresolverr_go` block is still parsed (see FlareSolverrGoConfig)
+// so an existing init.yaml keeps loading, but its browser_* fields are inert:
+// there is no embedded browser left to configure. Only max_concurrent_solves
+// still means something.
+type FlareSolverrSettings struct {
+	// Enable routes CF-gated trackers through the external service.
+	Enable bool `json:"enable"`
+	// URL of the /v1 endpoint, e.g. http://flaresolverr:8191/v1
+	URL string `json:"url"`
+	// MaxTimeout is the maxTimeout value sent in each request (ms).
+	MaxTimeout int `json:"max_timeout"`
+	// MaxConcurrentSolves caps simultaneous in-flight solves. 1 serializes
+	// them; 0 keeps the default of 2.
+	MaxConcurrentSolves int `json:"max_concurrent_solves,omitempty"`
+}
+
+// LiveSearchSettings makes a search that finds nothing in the local index go
+// out to the trackers right now — the way Jackett answers a client: ask the
+// sites, put what comes back into the index, answer with it.
+//
+// Without this the only way a query exists in the index is if a parse sweep
+// has already walked past it, which for a fresh index means a search for a
+// title nobody parsed yet is simply empty.
+type LiveSearchSettings struct {
+	// Enable turns the on-demand lookup on.
+	Enable bool `json:"enable"`
+	// TimeoutMs is the whole budget a caller waits: the HTTP request is held
+	// open for at most this long while the trackers are asked in parallel.
+	TimeoutMs int `json:"timeout_ms"`
+	// CacheSeconds is how long the *same* query is not asked again. A client
+	// (Lampa, Prowlarr) sends the same title to several endpoints in a row —
+	// v1.0/torrents, qualitys, Jackett, torznab — and without this every one
+	// of them would walk into the trackers again.
+	CacheSeconds int `json:"cache_seconds"`
+	// Trackers lists which trackers answer on-demand searches. Empty means
+	// every tracker that implements QuickSearch.
+	Trackers []string `json:"trackers,omitempty"`
+}
+
+// FlareSolverrGoConfig is the retired embedded-browser block. It is parsed so
+// old init.yaml files still load; every field except MaxConcurrentSolves (which
+// is honoured as a fallback for FlareSolverrSettings.MaxConcurrentSolves) is
+// ignored.
 type FlareSolverrGoConfig struct {
 	MaxConcurrentSolves int    `json:"max_concurrent_solves,omitempty"` // 1 serializes browser work; 0 keeps the existing limit of 2
 	BrowserBackend      string `json:"browser_backend,omitempty"`       // "auto" (default) | "chromedriver" | "geckodriver"
@@ -81,6 +159,7 @@ type Config struct {
 	MergeNumDuplicates  bool                 `json:"mergenumduplicates"`
 	Log                 bool                 `json:"log"`
 	LogParsers          bool                 `json:"logParsers"`
+	LogRequests         bool                 `json:"logRequests"`
 	LogFdb              bool                 `json:"logFdb"`
 	LogFdbRetentionDays int                  `json:"logFdbRetentionDays"`
 	LogFdbMaxSizeMb     int                  `json:"logFdbMaxSizeMb"`
@@ -110,9 +189,11 @@ type Config struct {
 	TracksAttempt       int                  `json:"tracksatempt"`
 	TracksCategory      string               `json:"trackscategory"` // Deprecated: TorrServer category, unused by native analyzer (kept for init.yaml back-compat)
 	TracksInterval      TracksIntervalConfig `json:"tracksinterval"`
-	TSURI               []string             `json:"tsuri"`                  // Deprecated: TorrServer URLs, unused since native analyzer (kept for init.yaml back-compat)
-	FlareSolverr        string               `json:"flaresolverr,omitempty"` // Legacy: FlareSolverr URL (ignored, kept for config compat)
-	FlareSolverrGo      FlareSolverrGoConfig `json:"flaresolverr_go"`        // Embedded flaresolverr-go settings
+	TSURI               []string             `json:"tsuri"`           // Deprecated: TorrServer URLs, unused since native analyzer (kept for init.yaml back-compat)
+	Postgres            PostgresSettings     `json:"postgres"`        // PostgreSQL storage backend (Enable false → bucket files)
+	LiveSearch          LiveSearchSettings   `json:"livesearch"`      // On-demand tracker search for queries the index does not hold
+	FlareSolverr        FlareSolverrSettings `json:"flaresolverr"`    // External Byparr / FlareSolverr service
+	FlareSolverrGo      FlareSolverrGoConfig `json:"flaresolverr_go"` // Deprecated: embedded browser settings, ignored
 	Rutor               TrackerSettings      `json:"Rutor"`
 	Megapeer            TrackerSettings      `json:"Megapeer"`
 	TorrentBy           TrackerSettings      `json:"TorrentBy"`
@@ -170,6 +251,9 @@ func DefaultConfig() Config {
 		TracksInterval:      TracksIntervalConfig{Task0: 180, Task1: 60},
 		TSURI:               []string{"http://127.0.0.1:8090"},
 		LogFdbRetentionDays: 7,
+		Postgres:            PostgresSettings{Enable: false, MaxConns: 15},
+		LiveSearch:          LiveSearchSettings{Enable: false, TimeoutMs: DefaultLiveSearchTimeoutMs, CacheSeconds: DefaultLiveSearchCacheSeconds},
+		FlareSolverr:        FlareSolverrSettings{Enable: true, URL: DefaultFlareSolverrURL, MaxTimeout: DefaultFlareSolverrMaxTimeout},
 		Rutor:               TrackerSettings{Host: "https://rutor.is", ReqMinute: 8, ParseDelay: 7000},
 		Megapeer:            TrackerSettings{Host: "https://megapeer.vip", ReqMinute: 8, ParseDelay: 7000},
 		TorrentBy:           TrackerSettings{Host: "https://torrent.by", ReqMinute: 8, ParseDelay: 7000, InsecureSkipVerify: true},

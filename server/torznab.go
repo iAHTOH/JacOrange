@@ -149,27 +149,15 @@ func (s *Server) handleTorznab(w http.ResponseWriter, r *http.Request) {
 		CategoryRaw:   firstCategoryValue(q),
 		UserAgent:     r.UserAgent(),
 	}
-	res, err := s.DB.JackettSearch(params)
+	// Same path as the other two searches: index, then the query fallbacks
+	// from searchfallback.go, then an on-demand tracker lookup if both came
+	// back empty (jackettSearchWithLive).
+	res, err := s.jackettSearchWithLive(r.Context(), params)
 	if err != nil {
 		// A broken search must not look like "nothing found": a client would
 		// cache the empty feed and stop asking.
 		writeXMLStatus(w, http.StatusInternalServerError, torznabRSS("", origin, apiURL, 0, 0))
 		return
-	}
-	// Same fallbacks as the other two search paths — one list, in
-	// searchfallback.go, so the three cannot drift.
-	if len(res.Results) == 0 {
-		for _, fb := range searchFallbacks(query) {
-			retryParams := params
-			retryParams.Query = fb.Query
-			if retryParams.Year == 0 {
-				retryParams.Year = fb.Year
-			}
-			if retry, retryErr := s.DB.JackettSearch(retryParams); retryErr == nil && len(retry.Results) > 0 {
-				res = retry
-				break
-			}
-		}
 	}
 
 	items := res.Results
@@ -187,7 +175,9 @@ func (s *Server) handleTorznab(w http.ResponseWriter, r *http.Request) {
 
 	cat := assignedCategory(t, q)
 	body := torznabRSS(s.torznabItems(items, res.RqNum, cat, cfg.Torznab.EnrichTitles), origin, apiURL, offset, total)
-	s.cache.Set(cacheKey, []byte(body))
+	if total > 0 || !s.liveSearchEnabled() {
+		s.cache.Set(cacheKey, []byte(body))
+	}
 	writeXML(w, body)
 }
 

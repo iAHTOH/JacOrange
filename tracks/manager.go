@@ -31,7 +31,7 @@ type Candidate struct {
 
 type Manager struct {
 	Config   app.Config
-	FileDB   *filedb.DB
+	FileDB   filedb.Storage
 	TracksDB *DB
 	DataDir  string
 	Analyzer *NativeAnalyzer
@@ -39,7 +39,7 @@ type Manager struct {
 	rnd      *rand.Rand
 }
 
-func NewManager(cfg app.Config, fdb *filedb.DB, tracksDB *DB, dataDir string, analyzer *NativeAnalyzer) *Manager {
+func NewManager(cfg app.Config, fdb filedb.Storage, tracksDB *DB, dataDir string, analyzer *NativeAnalyzer) *Manager {
 	return &Manager{
 		Config:   cfg,
 		FileDB:   fdb,

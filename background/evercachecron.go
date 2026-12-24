@@ -18,7 +18,7 @@ import (
 // because Go's scavenger releases pages slowly by default.
 //
 // Runs every 10 minutes. Does nothing when evercache is disabled.
-func RunEvercacheCron(ctx context.Context, db *filedb.DB) {
+func RunEvercacheCron(ctx context.Context, db filedb.Storage) {
 	ecCfg := db.GetConfig().Evercache
 	if !ecCfg.Enable || ecCfg.ValidHour <= 0 {
 		return

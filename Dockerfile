@@ -10,22 +10,32 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
     -ldflags="-s -w -X jacred/server.Version=1.4.3-home -X jacred/server.GitSha=$SOURCE_REVISION -X jacred/server.GitBranch=home-runtime" \
     -o /out/jacred ./cmd
 
+# Runtime image.
+#
+# jacred no longer embeds a browser: Cloudflare challenges are solved by an
+# external Byparr / FlareSolverr container reached over HTTP (see the
+# `flaresolverr:` block in init.yaml). Everything that used to be installed
+# here for that -- xvfb, xauth, fonts, GTK/X11 libraries, ffmpeg -- is gone, and
+# so is the xvfb-run wrapper in CMD. What is left is a static binary plus CA
+# roots, the timezone database and tini as PID 1.
+#
+# ffprobe is deliberately not installed: the `tracks` subsystem shells out to
+# it, and `tracks` is off by default. If you enable tracks, add ffmpeg back
+# here (or mount a static ffprobe into /usr/local/bin).
 FROM debian:bookworm-slim
 ARG SOURCE_REVISION=unknown
 LABEL org.opencontainers.image.revision=$SOURCE_REVISION
-ENV TZ=Europe/Moscow HOME=/data XDG_CACHE_HOME=/data/.cache
+ENV TZ=Europe/Moscow HOME=/data
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    ca-certificates curl tini tzdata xvfb xauth fonts-liberation ffmpeg \
-    libasound2 libatk-bridge2.0-0 libatk1.0-0 libcups2 libdbus-1-3 libdrm2 \
-    libgbm1 libglib2.0-0 libgtk-3-0 libnspr4 libnss3 libpango-1.0-0 \
-    libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 \
-    libxkbcommon0 libxrandr2 \
+    ca-certificates tini tzdata \
     && rm -rf /var/lib/apt/lists/* \
-    && groupadd -g 1000 jacred && useradd -u 1000 -g jacred -d /data jacred \
-    && mkdir /data && chown jacred:jacred /data
+    && groupadd -g 1000 jacred \
+    && useradd -u 1000 -g jacred -d /data -s /usr/sbin/nologin jacred \
+    && mkdir -p /data && chown jacred:jacred /data
 COPY --from=build /out/jacred /usr/local/bin/jacred
 USER jacred
 WORKDIR /data
 VOLUME ["/data"]
+EXPOSE 9117
 ENTRYPOINT ["/usr/bin/tini", "-g", "--"]
-CMD ["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24", "/usr/local/bin/jacred"]
+CMD ["/usr/local/bin/jacred"]

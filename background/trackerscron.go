@@ -19,7 +19,7 @@ import (
 var trRe = regexp.MustCompile(`tr=([^&]+)`)
 var nestedAnnounceRe = regexp.MustCompile(`[^/]+/[^/]+/announce`)
 
-func RunTrackersCron(ctx context.Context, db *filedb.DB, dataDir string, enabled bool) {
+func RunTrackersCron(ctx context.Context, db filedb.Storage, dataDir string, enabled bool) {
 	if !enabled {
 		return
 	}
@@ -45,7 +45,7 @@ func RunTrackersCron(ctx context.Context, db *filedb.DB, dataDir string, enabled
 	}
 }
 
-func RunTrackersCronOnce(ctx context.Context, db *filedb.DB, dataDir string) error {
+func RunTrackersCronOnce(ctx context.Context, db filedb.Storage, dataDir string) error {
 	trackers := map[string]struct{}{}
 	httpClient := &http.Client{Timeout: 7 * time.Second}
 

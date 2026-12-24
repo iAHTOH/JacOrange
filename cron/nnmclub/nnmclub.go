@@ -76,7 +76,7 @@ func (t *Task) MarkToday(loc *time.Location) {
 
 type Parser struct {
 	Config  app.Config
-	DB      *filedb.DB
+	DB      filedb.Storage
 	DataDir string
 	Client  *http.Client
 	Fetcher *core.Fetcher
@@ -97,7 +97,25 @@ type Parser struct {
 
 	throttleMu     sync.Mutex
 	throttleRemain int // requests still owed the extra delay
+
+	// Download gate: nnmclub refuses .torrent downloads (503) when they come
+	// faster than it likes. An on-demand search is the only path that pulls
+	// them, and it is driven by clients, so the window is shared and reported
+	// as a wait — a search that keeps knocking would only collect refusals and
+	// leave the sweep's own downloads refused too.
+	dlGate core.RateGate
 }
+
+// liveDownloadGap is the pause between two .torrent downloads of one on-demand
+// search. They are small but the tracker counts them, and a burst of eight in
+// parallel is exactly what earned the 503 that was logged on the first live
+// run (2026-12-24).
+const liveDownloadGap = 1200 * time.Millisecond
+
+// downloadHoldOff is how long to stop after a download was refused. nnmclub
+// answers the same way for every request until it cools down, so knocking
+// again only extends it.
+const downloadHoldOff = 5 * time.Minute
 
 // rateLimitBackoff is added to parseDelay for the next throttleRemain requests
 // after a rate-limit FAQ response is observed.
@@ -110,7 +128,7 @@ type ParseResult struct {
 	PerCategory                              map[string]int
 }
 
-func New(cfg app.Config, db *filedb.DB, dataDir string) *Parser {
+func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
 	loc, err := time.LoadLocation("Asia/Jerusalem")
 	if err != nil {
 		loc = time.Local
@@ -342,6 +360,19 @@ func (p *Parser) markRateLimited() {
 
 // throttleExtra returns the extra delay to apply before the next request and
 // decrements the remaining count. Zero when the throttle isn't armed.
+// throttleWait reports the backoff the sweep is currently holding after a
+// rate-limit page. The on-demand path yields to it: the session is already
+// being told to slow down, and a client browsing titles is not more important
+// than the sweep.
+func (p *Parser) throttleWait() time.Duration {
+	p.throttleMu.Lock()
+	defer p.throttleMu.Unlock()
+	if p.throttleRemain <= 0 {
+		return 0
+	}
+	return rateLimitBackoff
+}
+
 func (p *Parser) throttleExtra() time.Duration {
 	p.throttleMu.Lock()
 	defer p.throttleMu.Unlock()
@@ -860,7 +891,7 @@ func parsePageHTML(host, cat, htmlBody string, now time.Time) []filedb.TorrentDe
 
 func (p *Parser) saveTorrents(torrents []filedb.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDir, "log"), p.Config.LogParsers && p.Config.NNMClub.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.NNMClub.Log)
 	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
@@ -1212,5 +1243,255 @@ func asInt(v any) int {
 	default:
 		n, _ := strconv.Atoi(strings.TrimSpace(fmt.Sprint(v)))
 		return n
+	}
+}
+
+// On-demand search (tracker.php?nm=), as opposed to the portal listing the
+// sweep walks. The two pages share neither the row markup nor the row fields:
+// a search row carries the forum it lives in, the topic title, a .torrent
+// download link and no magnet — so the magnet is built from the download.
+var (
+	searchRowSplitRe = regexp.MustCompile(`<tr class="prow[12]">`)
+	searchForumRe    = regexp.MustCompile(`<a class="gen" href="tracker\.php\?f=([0-9]+)">([^<]+)</a>`)
+	searchTopicRe    = regexp.MustCompile(`<a class="genmed topictitle" href="viewtopic\.php\?t=([0-9]+)"><b>(.+?)</b></a>`)
+	searchDownloadRe = regexp.MustCompile(`href="download\.php\?id=([0-9]+)"`)
+	// Units come back in Latin on the search page ("23.7 GB") while the portal
+	// spells them in Cyrillic — both have to match, or every row is dropped by
+	// the "size is present" guard.
+	searchSizeRe = regexp.MustCompile(`class="gensmall"><u>[0-9]+</u> ([0-9.,]+ ?(?:КБ|МБ|ГБ|ТБ|KB|MB|GB|TB))</td>`)
+	searchDateRe = regexp.MustCompile(`<u>[0-9]+</u> ([0-9]{2}-[0-9]{2}-[0-9]{4})(?:<br>([0-9]{2}:[0-9]{2}))?`)
+	searchSeedRe = regexp.MustCompile(`class="seedmed"><b>([0-9]+)</b>`)
+	searchPeerRe = regexp.MustCompile(`class="leechmed"><b>([0-9]+)</b>`)
+)
+
+// liveSearchRows caps one on-demand search: every row costs a .torrent
+// download to build its magnet, and the client is waiting.
+// Six, not the eight a page of rows would suggest: with the paced downloads
+// below (one every 1.2s) six is what fits the client's budget.
+const liveSearchRows = 6
+
+// nnmclubSearchCat picks the nnmclub category a search row belongs to. The row
+// names the forum it was posted in but not one of the category ids the parser
+// keys its title rules on, so the forum name decides: "Отечественные
+// Мультфильмы" is a cartoon section, "Онгоинги" is anime, and so on. The title
+// is the fallback for a forum name that says nothing.
+func nnmclubSearchCat(forumName, title string) string {
+	name := strings.ToLower(forumName)
+	switch {
+	case strings.Contains(name, "аниме"), strings.Contains(name, "онгоинг"):
+		return "1"
+	case strings.Contains(name, "мульт"):
+		return "7"
+	case strings.Contains(name, "документ"):
+		return "22"
+	case strings.Contains(name, "сериал"), strings.Contains(name, "сериалы"):
+		return "4"
+	case strings.Contains(name, "спорт"):
+		// No sport category in nnmclub's list; movies at least type the row
+		// and keep it out of the serial bucket.
+		return "6"
+	case strings.Contains(name, "телепередач"), strings.Contains(name, "тв-"):
+		return "11"
+	case strings.Contains(name, "кино"), strings.Contains(name, "фильм"):
+		return "6"
+	}
+	lowTitle := strings.ToLower(title)
+	switch {
+	case strings.Contains(lowTitle, "эп."), strings.Contains(lowTitle, "сезон"), serialHintNNMRe.MatchString(title):
+		return "4"
+	case strings.Contains(lowTitle, "аниме"):
+		return "1"
+	}
+	return "6"
+}
+
+var serialHintNNMRe = regexp.MustCompile(`(?i)(\[S\d{1,2}|\bS\d{1,2}E\d{1,2}\b|\[[0-9]{1,2} сезон\])`)
+
+// parseSearchHTML turns the tracker.php results page into records, without
+// magnets — those are built from the .torrent download by resolveLiveMagnets.
+func parseSearchHTML(host, htmlBody string, now time.Time) []filedb.TorrentDetails {
+	rows := searchRowSplitRe.Split(replaceBadNames(htmlBody), -1)
+	out := make([]filedb.TorrentDetails, 0, len(rows))
+	for _, row := range rows[1:] {
+		topic := searchTopicRe.FindStringSubmatch(row)
+		dl := searchDownloadRe.FindStringSubmatch(row)
+		if len(topic) < 3 || len(dl) < 2 {
+			continue
+		}
+		title := strings.TrimSpace(html.UnescapeString(topic[2]))
+		sizeName := ""
+		if m := searchSizeRe.FindStringSubmatch(row); len(m) > 1 {
+			sizeName = strings.TrimSpace(m[1])
+		}
+		if title == "" || sizeName == "" {
+			continue
+		}
+		createTime := time.Time{}
+		if m := searchDateRe.FindStringSubmatch(row); len(m) > 1 {
+			stamp := m[1]
+			if len(m) > 2 && m[2] != "" {
+				stamp += " " + m[2]
+			}
+			createTime = parseCreateTime(stamp, "02-01-2006 15:04")
+		}
+		if createTime.IsZero() {
+			createTime = now
+		}
+		forumName := ""
+		if m := searchForumRe.FindStringSubmatch(row); len(m) > 2 {
+			forumName = strings.TrimSpace(html.UnescapeString(m[2]))
+		}
+		cat := nnmclubSearchCat(forumName, title)
+		types := typesForCategory(cat)
+		if len(types) == 0 {
+			continue
+		}
+		name, original, relased := parseTitle(cat, title, row)
+		if strings.TrimSpace(name) == "" {
+			name = fallbackName(title)
+		}
+		if strings.TrimSpace(name) == "" {
+			continue
+		}
+		sid, _ := strconv.Atoi(matchNNM(searchSeedRe, row))
+		pir, _ := strconv.Atoi(matchNNM(searchPeerRe, row))
+		rec := filedb.TorrentRecord{
+			TrackerName:  trackerName,
+			Types:        types,
+			URL:          strings.TrimRight(host, "/") + "/forum/viewtopic.php?t=" + topic[1],
+			Title:        title,
+			Sid:          sid,
+			Pir:          pir,
+			SizeName:     sizeName,
+			CreateTime:   createTime.UTC().Format(time.RFC3339Nano),
+			UpdateTime:   now.UTC().Format(time.RFC3339Nano),
+			Name:         name,
+			OriginalName: original,
+			Relased:      relased,
+			SearchName:   core.SearchName(name),
+			SearchOrig:   core.SearchName(firstNonEmpty(original, name)),
+		}.ToMap()
+		// The .torrent id is kept out of the record and used by
+		// resolveLiveMagnets, which turns it into a magnet.
+		rec["_dl"] = dl[1]
+		out = append(out, rec)
+	}
+	return out
+}
+
+func matchNNM(re *regexp.Regexp, s string) string {
+	m := re.FindStringSubmatch(s)
+	if len(m) > 1 {
+		return strings.TrimSpace(m[1])
+	}
+	return ""
+}
+
+// QuickSearch looks the query up on nnmclub right now: one search-results page,
+// magnets built from the .torrent downloads in parallel, everything stored
+// through the ordinary save path.
+func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
+	// A refused download is a wait, not an empty answer: without this check
+	// every client query would send a fresh page of downloads into a tracker
+	// that is already refusing them.
+	if err := p.dlGate.Err(trackerName); err != nil {
+		return 0, err
+	}
+	if wait := p.throttleWait(); wait > 0 {
+		return 0, &core.RateLimitedError{
+			Tracker: trackerName,
+			Reason:  "the sweep is already holding this session back after a rate-limit page",
+			Until:   time.Now().Add(wait),
+		}
+	}
+	host := strings.TrimRight(requestHost(p.Config.NNMClub), "/")
+	if host == "" {
+		return 0, fmt.Errorf("nnmclub: host is not configured")
+	}
+	rawURL := host + "/forum/tracker.php?nm=" + url.QueryEscape(strings.TrimSpace(query))
+	ts := p.Config.NNMClub
+	if c := p.cookie(); c != "" {
+		ts.Cookie = c
+	}
+	data, status, err := p.Fetcher.Download(rawURL, ts)
+	if err != nil {
+		return 0, err
+	}
+	if status < 200 || status >= 300 {
+		return 0, fmt.Errorf("nnmclub: search answered HTTP %d", status)
+	}
+	htmlBody := core.DecodeCP1251(data)
+	items := parseSearchHTML(strings.TrimRight(p.Config.NNMClub.Host, "/"), htmlBody, time.Now().UTC())
+	if len(items) == 0 {
+		return 0, nil
+	}
+	if len(items) > liveSearchRows {
+		items = items[:liveSearchRows]
+	}
+	p.resolveLiveMagnets(ctx, items)
+	added, updated, skipped, failed, err := p.saveTorrents(items)
+	_ = skipped
+	_ = failed
+	return added + updated, err
+}
+
+// resolveLiveMagnets builds a magnet for each row from its .torrent download,
+// one at a time and paced, inside the caller's budget.
+//
+// Sequential on purpose. Parallel downloads were the first shape here (six at
+// once) and nnmclub answered 503 to one of eight rows immediately: the tracker
+// counts downloads, not connections, so batching them buys nothing and costs
+// the whole batch. The pacing is what keeps a client's search indistinguishable
+// from a slow walk, and a refusal opens the gate for the rest of the page —
+// the remaining rows are left for a later run instead of being knocked for.
+func (p *Parser) resolveLiveMagnets(ctx context.Context, items []filedb.TorrentDetails) {
+	// The download id is a scratch key: pull every one out first, so a page cut
+	// short by a refusal still leaves the records in the shape saveTorrents
+	// expects.
+	type pending struct {
+		idx int
+		id  string
+	}
+	todo := make([]pending, 0, len(items))
+	for i := range items {
+		id := asString(items[i]["_dl"])
+		delete(items[i], "_dl")
+		if id != "" {
+			todo = append(todo, pending{idx: i, id: id})
+		}
+	}
+	for n, row := range todo {
+		if err := p.dlGate.Err(trackerName); err != nil {
+			// Refused on an earlier row of this page: the rest wait with it.
+			log.Printf("nnmclub: quicksearch stops at row %d of %d — %v", n+1, len(todo), err)
+			return
+		}
+		if n > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(liveDownloadGap):
+			}
+		}
+		ts := p.Config.NNMClub
+		if c := p.cookie(); c != "" {
+			ts.Cookie = c
+		}
+		rawURL := strings.TrimRight(requestHost(p.Config.NNMClub), "/") + "/forum/download.php?id=" + row.id
+		data, status, err := p.Fetcher.DownloadExt(rawURL, ts, ts.Cookie, ts.UserAgent)
+		if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
+			if p.dlGate.Block(downloadHoldOff, "download refused (HTTP "+strconv.Itoa(status)+")") {
+				log.Printf("nnmclub: download.php answered HTTP %d — no more .torrent downloads for %s; "+
+					"the rows already built keep their magnets and the rest resolve on a later run",
+					status, downloadHoldOff)
+			}
+			return
+		}
+		if err != nil || status < 200 || status >= 300 {
+			continue
+		}
+		if magnet := core.TorrentBytesToMagnet(data); magnet != "" {
+			items[row.idx]["magnet"] = magnet
+		}
 	}
 }

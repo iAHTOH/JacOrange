@@ -164,30 +164,17 @@ func (s *Server) handleProwlarrSearch(w http.ResponseWriter, r *http.Request) {
 		CategoryRaw:   firstCategoryValue(q),
 		UserAgent:     r.UserAgent(),
 	}
-	res, err := s.DB.JackettSearch(params)
+	res, err := s.jackettSearchWithLive(r.Context(), params)
 	if err != nil {
 		writeCanonicalJSON(w, http.StatusInternalServerError, []any{})
 		return
-	}
-	if len(res.Results) == 0 {
-		for _, fb := range searchFallbacks(query) {
-			retryParams := params
-			retryParams.Query = fb.Query
-			if retryParams.Year == 0 {
-				retryParams.Year = fb.Year
-			}
-			if retry, retryErr := s.DB.JackettSearch(retryParams); retryErr == nil && len(retry.Results) > 0 {
-				res = retry
-				break
-			}
-		}
 	}
 
 	out := make([]map[string]any, 0, len(res.Results))
 	for _, src := range res.Results {
 		out = append(out, s.prowlarrRelease(src, res.RqNum, cfg.Torznab.EnrichTitles))
 	}
-	if data := writeCanonicalJSONCached(w, http.StatusOK, out); data != nil {
+	if data := writeCanonicalJSONCached(w, http.StatusOK, out); data != nil && (len(out) > 0 || !s.liveSearchEnabled()) {
 		s.cache.Set(cacheKey, data)
 	}
 }

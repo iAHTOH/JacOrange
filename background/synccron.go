@@ -72,7 +72,7 @@ func formatFileTime(ft int64) string {
 }
 
 // RunSyncCron periodically syncs torrents from a remote jacred instance.
-func RunSyncCron(ctx context.Context, cfg app.Config, db *filedb.DB) {
+func RunSyncCron(ctx context.Context, cfg app.Config, db filedb.Storage) {
 	_ = cfg // initial config used only for startup check
 	syncAPI := strings.TrimSpace(db.GetConfig().SyncAPI)
 	if syncAPI == "" {
@@ -276,7 +276,7 @@ func RunSyncCron(ctx context.Context, cfg app.Config, db *filedb.DB) {
 }
 
 // RunSyncSpidr periodically syncs spidr data from remote.
-func RunSyncSpidr(ctx context.Context, cfg app.Config, db *filedb.DB) {
+func RunSyncSpidr(ctx context.Context, cfg app.Config, db filedb.Storage) {
 	_ = cfg // initial config used only for startup check
 	initCfg := db.GetConfig()
 	syncAPI := strings.TrimSpace(initCfg.SyncAPI)
@@ -360,7 +360,7 @@ func RunSyncSpidr(ctx context.Context, cfg app.Config, db *filedb.DB) {
 // This is critical for sync pagination: if we used latestTime (old torrent data),
 // all collections would share the same FileTime and become unreachable after the
 // first page is returned.
-func importCollection(db *filedb.DB, key string, toImport map[string]filedb.TorrentDetails) {
+func importCollection(db filedb.Storage, key string, toImport map[string]filedb.TorrentDetails) {
 	bucket, err := db.OpenReadOrEmpty(key)
 	if err != nil {
 		return
@@ -372,7 +372,7 @@ func importCollection(db *filedb.DB, key string, toImport map[string]filedb.Torr
 }
 
 // importTorrent adds or updates a single torrent in the DB.
-func importTorrent(db *filedb.DB, t filedb.TorrentDetails, url string) {
+func importTorrent(db filedb.Storage, t filedb.TorrentDetails, url string) {
 	name := asString(t["name"])
 	original := asString(t["originalname"])
 	if name == "" {

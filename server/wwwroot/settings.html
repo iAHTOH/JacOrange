@@ -163,6 +163,36 @@
           </div>
         </details>
 
+        <!-- PostgreSQL -->
+        <details class="section">
+          <summary>
+            <span>PostgreSQL (вместо файловой базы)</span>
+            <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
+          </summary>
+          <div class="body space-y-4">
+            <p class="text-sm text-gray-500 dark:text-gray-400">
+              При <code>enable: true</code> раздачи хранятся в PostgreSQL, а не в бакетах
+              <code>Data/fdb</code>: схема и индексы создаются при старте, пересборка
+              <code>masterDb.bz</code> и фоновый сброс <code>.gz</code> больше не нужны.
+              Параметры применяются при перезапуске.
+            </p>
+            <div class="grid-fields">
+              <div class="checkbox-row">
+                <input type="checkbox" id="cb_pg_enable" data-path="postgres.enable"/>
+                <label for="cb_pg_enable" title="Выключено — используется файловая база Data/fdb, как раньше.">enable — хранить в PostgreSQL</label>
+              </div>
+              <div>
+                <label class="field-label" title="Строка подключения libpq, напр. postgres://user:pass@localhost:5432/jacred?sslmode=disable">dsn</label>
+                <input class="field-input" data-path="postgres.dsn" placeholder="postgres://user:pass@localhost:5432/jacred?sslmode=disable"/>
+              </div>
+              <div>
+                <label class="field-label" title="Максимальный размер пула соединений (0 = по умолчанию pgx: 4 × CPU).">max_conns</label>
+                <input type="number" class="field-input" data-path="postgres.max_conns" min="1" placeholder="15"/>
+              </div>
+            </div>
+          </div>
+        </details>
+
         <!-- Logging -->
         <details class="section">
           <summary>
@@ -312,91 +342,45 @@
           </div>
         </details>
 
-        <!-- FlareSolverr-go -->
+        <!-- FlareSolverr / Byparr -->
         <details class="section">
           <summary>
-            <span>flaresolverr-go (встроенный обход Cloudflare)</span>
+            <span>flaresolverr — внешний обход Cloudflare (Byparr)</span>
             <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
           </summary>
           <div class="body space-y-4">
             <p class="text-sm text-gray-500 dark:text-gray-400">
-              Один общий браузер для всех CF-защищённых парсеров. Список таких трекеров
-              определяется <strong>на лету</strong>: любой домен, ответивший CF-челленджем,
-              автоматически переводится на flaresolverr и запоминается в
-              <code>Data/temp/cf_auto.json</code> (TTL 30 дней). Поэтому
-              <code>fetchmode: flaresolverr</code> — только подсказка, которая экономит
-              первый круг детекта, а не источник истины: фактическую маршрутизацию смотрите
-              на <a href="/admin/cf-domains" class="text-blue-600 dark:text-blue-400 hover:underline">/admin/cf-domains</a>.
-              Подсказка сейчас выставлена у megapeer, nnmclub, bitru, toloka, mazepa,
-              selezen, anistar, anifilm; rutracker определяется автоматически.
+              Челленджи Cloudflare решает <strong>внешний сервис</strong> (Byparr или
+              FlareSolverr) — jacred обращается к нему по HTTP (<code>POST /v1</code>) и
+              больше не запускает браузер, Xvfb и драйверы сам. Cookies и User-Agent из
+              ответа кэшируются по домену, поэтому следующие запросы идут напрямую по HTTP
+              (с учётом <code>globalproxy</code>), пока сессия валидна.
             </p>
             <p class="text-sm text-gray-500 dark:text-gray-400">
-              Рекомендуется <strong>cloakbrowser + headless: false</strong> — единственная
-              связка, проходящая managed challenge на rutracker (~7 с без клика).
-              Camoufox и стоковый Chrome получают интерактивный Turnstile и зацикливаются.
+              Список CF-доменов определяется <strong>на лету</strong>: любой домен, ответивший
+              челленджем, запоминается в <code>Data/temp/cf_auto.json</code> (TTL 30 дней),
+              так что <code>fetchmode: flaresolverr</code> — только подсказка. Фактическую
+              маршрутизацию смотрите на
+              <a href="/admin/cf-domains" class="text-blue-600 dark:text-blue-400 hover:underline">/admin/cf-domains</a>.
             </p>
-
-            <!-- Backend choice -->
-            <fieldset class="border border-gray-300 dark:border-gray-700 rounded-lg p-3">
-              <legend class="px-2 text-sm font-semibold">Backend</legend>
-              <div class="grid-fields">
-                <div>
-                  <label class="field-label" title="cloakbrowser — патченый Chromium CloakBrowser (качается автоматически, ~217 МБ); auto — по browser_path; geckodriver — Firefox/Camoufox; chromedriver — Chrome/Chromium">
-                    browser_backend
-                  </label>
-                  <select class="field-select" data-path="flaresolverr_go.browser_backend">
-                    <option value="cloakbrowser">cloakbrowser + патченый Chromium (рекомендуется)</option>
-                    <option value="">auto (определить по browser_path)</option>
-                    <option value="geckodriver">geckodriver + Firefox/Camoufox</option>
-                    <option value="chromedriver">chromedriver + Chrome/Chromium</option>
-                  </select>
-                </div>
-                <div class="checkbox-row">
-                  <input type="checkbox" id="cb_fs_headless" data-path="flaresolverr_go.headless" data-default="true"/>
-                  <label for="cb_fs_headless" title="Запускать браузер без видимого окна. Для cloakbrowser должно быть ВЫКЛЮЧЕНО: в headless CF отдаёт интерактивный Turnstile и челлендж не проходится. Xvfb стартует сам, если DISPLAY пуст.">
-                    headless — фоновый режим <span class="text-amber-600 dark:text-amber-400">(для cloakbrowser выключить)</span>
-                  </label>
-                </div>
+            <div class="grid-fields">
+              <div class="checkbox-row">
+                <input type="checkbox" id="cb_fs_enable" data-path="flaresolverr.enable" data-default="true"/>
+                <label for="cb_fs_enable" title="Выключено — CF-защищённые трекеры не опрашиваются вовсе (запросы к ним получат 503).">enable — использовать внешний сервис</label>
               </div>
-            </fieldset>
-
-            <!-- Paths -->
-            <fieldset class="border border-gray-300 dark:border-gray-700 rounded-lg p-3">
-              <legend class="px-2 text-sm font-semibold">Пути (пусто = авто-скачивание)</legend>
-              <div class="space-y-3">
-                <p class="text-xs text-amber-600 dark:text-amber-400">
-                  При <code>browser_backend: cloakbrowser</code> оба пути игнорируются —
-                  браузер и chromedriver берутся из скачанного архива CloakBrowser.
-                </p>
-                <div>
-                  <label class="field-label" title="Путь к Chrome/Chromium или Firefox/Camoufox. Если пусто — для chromedriver скачивается Chrome for Testing, для geckodriver — Camoufox. Игнорируется при backend=cloakbrowser.">
-                    browser_path — путь к браузеру
-                  </label>
-                  <input class="field-input" data-path="flaresolverr_go.browser_path"
-                         placeholder="/usr/bin/google-chrome  или  /opt/camoufox/camoufox"/>
-                </div>
-                <div>
-                  <label class="field-label" title="Путь к chromedriver или geckodriver. Если пусто — драйвер скачивается автоматически в Data/drivers/. Игнорируется при backend=cloakbrowser.">
-                    driver_path — путь к WebDriver
-                  </label>
-                  <input class="field-input" data-path="flaresolverr_go.driver_path"
-                         placeholder="/usr/local/bin/chromedriver  или  /usr/local/bin/geckodriver"/>
-                </div>
+              <div>
+                <label class="field-label" title="Полный адрес эндпоинта /v1. Хост без пути тоже принимается — /v1 допишется.">url</label>
+                <input class="field-input" data-path="flaresolverr.url" placeholder="http://flaresolverr:8191/v1"/>
               </div>
-            </fieldset>
-
-            <!-- chromedriver-specific -->
-            <fieldset class="border border-gray-300 dark:border-gray-700 rounded-lg p-3">
-              <legend class="px-2 text-sm font-semibold">Только для chromedriver</legend>
-              <div class="grid-fields">
-                <div>
-                  <label class="field-label" title="Закрепить версию Chrome for Testing для авто-скачивания. Игнорируется при backend=geckodriver и cloakbrowser.">
-                    chrome_version — фикс версии (напр. 146)
-                  </label>
-                  <input class="field-input" data-path="flaresolverr_go.chrome_version" placeholder="latest"/>
-                </div>
+              <div>
+                <label class="field-label" title="maxTimeout в каждом запросе к сервису, миллисекунды.">max_timeout (мс)</label>
+                <input type="number" class="field-input" data-path="flaresolverr.max_timeout" min="1000" step="1000" placeholder="90000"/>
               </div>
-            </fieldset>
+              <div>
+                <label class="field-label" title="Сколько решений может идти одновременно: 1 — строго по одному, 0 — по умолчанию 2. Применяется при старте.">max_concurrent_solves (0 = 2)</label>
+                <input type="number" class="field-input" data-path="flaresolverr.max_concurrent_solves" min="0" max="1" placeholder="0"/>
+              </div>
+            </div>
           </div>
         </details>
 
@@ -596,7 +580,7 @@
           const path = el.dataset.path;
           const val = getByPath(cfg, path);
           // A *bool that is nil is omitted from the JSON, but "absent" does not
-          // mean false — flaresolverr_go.headless defaults to true. Without
+          // mean false — flaresolverr.enable defaults to true. Without
           // data-default such a field renders unchecked and the very next save
           // writes an explicit false, silently flipping the default.
           if (el.type === 'checkbox') el.checked = val == null ? el.dataset.default === 'true' : !!val;

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"jacred/app"
 	"jacred/core"
 )
 
@@ -70,6 +71,10 @@ func (db *DB) MasterEntries() map[string]TorrentInfo {
 }
 
 func (db *DB) JackettSearch(p SearchParams) (JackettResult, error) {
+	return JackettSearchWith(db, p)
+}
+
+func JackettSearchWith(src BucketSource, p SearchParams) (JackettResult, error) {
 	torrents := make(map[string]TorrentDetails, 64)
 	rqnum := p.IsSerial == -1 && p.UserAgent == "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/106.0.0.0 Safari/537.36"
 
@@ -88,7 +93,7 @@ func (db *DB) JackettSearch(p SearchParams) (JackettResult, error) {
 	// search. Storing it directly avoids cloning every result — saves ~50
 	// allocations per torrent × thousands of search hits.
 	add := func(t TorrentDetails) {
-		if !db.trackerAllowed(asString(t["trackerName"])) {
+		if !trackerAllowed(src.GetConfig(), asString(t["trackerName"])) {
 			return
 		}
 		urlv := asString(t["url"])
@@ -107,9 +112,9 @@ func (db *DB) JackettSearch(p SearchParams) (JackettResult, error) {
 	if strings.TrimSpace(title) != "" || strings.TrimSpace(titleOriginal) != "" {
 		n := core.SearchName(title)
 		o := core.SearchName(titleOriginal)
-		keys := db.matchingShardKeys([]string{n, o}, false, 0)
-		for _, key := range db.limitKeysMap(keys) {
-			bucket, err := db.OpenRead(key)
+		keys := src.MatchingKeys([]string{n, o}, false, 0)
+		for _, key := range limitKeysMap(src.GetConfig(), keys) {
+			bucket, err := src.OpenRead(key)
 			if err != nil {
 				continue
 			}
@@ -137,12 +142,12 @@ func (db *DB) JackettSearch(p SearchParams) (JackettResult, error) {
 		if s != "" {
 			torrentsSearch := func(exact, exactdb bool) {
 				limit := 0
-				if !exactdb && db.limitReads() {
-					limit = db.GetConfig().MaxReadFile
+				if !exactdb && limitReads(src.GetConfig()) {
+					limit = src.GetConfig().MaxReadFile
 				}
-				keys := db.matchingShardKeys([]string{s}, !exactdb, limit)
-				for _, key := range db.limitKeysMap(keys) {
-					bucket, err := db.OpenRead(key)
+				keys := src.MatchingKeys([]string{s}, !exactdb, limit)
+				for _, key := range limitKeysMap(src.GetConfig(), keys) {
+					bucket, err := src.OpenRead(key)
 					if err != nil {
 						continue
 					}
@@ -177,7 +182,7 @@ func (db *DB) JackettSearch(p SearchParams) (JackettResult, error) {
 	}
 
 	items := orderTorrentValues(torrents)
-	if (!rqnum && db.GetConfig().MergeDuplicates) || (rqnum && db.GetConfig().MergeNumDuplicates) {
+	if (!rqnum && src.GetConfig().MergeDuplicates) || (rqnum && src.GetConfig().MergeNumDuplicates) {
 		items = mergeDuplicateMagnets(items)
 	}
 	if p.APIKey == "rus" {
@@ -207,15 +212,19 @@ func (db *DB) JackettSearch(p SearchParams) (JackettResult, error) {
 }
 
 func (db *DB) TorrentsSearch(p TorrentsParams) ([]TorrentDetails, error) {
+	return TorrentsSearchWith(db, p)
+}
+
+func TorrentsSearchWith(src BucketSource, p TorrentsParams) ([]TorrentDetails, error) {
 	search := strings.TrimSpace(p.Search)
 	if search == "" || len(search) == 1 {
 		return []TorrentDetails{}, nil
 	}
-	mdb := db.MasterEntries()
+	mdb := src.MasterEntries()
 	torrents := make(map[string]TorrentDetails, 64)
 	// See add() in JackettSearch for why cloneTorrent is unnecessary here.
 	add := func(t TorrentDetails) {
-		if !db.trackerAllowed(asString(t["trackerName"])) {
+		if !trackerAllowed(src.GetConfig(), asString(t["trackerName"])) {
 			return
 		}
 		urlv := asString(t["url"])
@@ -245,12 +254,12 @@ func (db *DB) TorrentsSearch(p TorrentsParams) ([]TorrentDetails, error) {
 				keys = append(keys, key)
 			}
 		}
-		if db.limitReads() && len(keys) > db.GetConfig().MaxReadFile {
-			keys = keys[:db.GetConfig().MaxReadFile]
+		if limitReads(src.GetConfig()) && len(keys) > src.GetConfig().MaxReadFile {
+			keys = keys[:src.GetConfig().MaxReadFile]
 		}
 	}
 	for _, key := range keys {
-		bucket, err := db.OpenRead(key)
+		bucket, err := src.OpenRead(key)
 		if err != nil {
 			continue
 		}
@@ -286,12 +295,16 @@ func (db *DB) TorrentsSearch(p TorrentsParams) ([]TorrentDetails, error) {
 }
 
 func (db *DB) Qualitys(name, originalname, typ string, page, take int) (map[string]map[int]QualityRowJSON, error) {
+	return QualitysWith(db, name, originalname, typ, page, take)
+}
+
+func QualitysWith(src BucketSource, name, originalname, typ string, page, take int) (map[string]map[int]QualityRowJSON, error) {
 	_s := core.SearchName(name)
 	_so := core.SearchName(originalname)
 	if _s == "" && _so == "" {
 		return map[string]map[int]QualityRowJSON{}, nil
 	}
-	mdb := db.MasterEntries()
+	mdb := src.MasterEntries()
 	keys := make([]string, 0, len(mdb))
 	for key := range mdb {
 		if _s != "" && _so != "" {
@@ -309,17 +322,17 @@ func (db *DB) Qualitys(name, originalname, typ string, page, take int) (map[stri
 	sort.Slice(keys, func(i, j int) bool {
 		return mdb[keys[i]].UpdateTime.After(mdb[keys[j]].UpdateTime)
 	})
-	if db.limitReads() && len(keys) > db.GetConfig().MaxReadFile {
-		keys = keys[:db.GetConfig().MaxReadFile]
+	if limitReads(src.GetConfig()) && len(keys) > src.GetConfig().MaxReadFile {
+		keys = keys[:src.GetConfig().MaxReadFile]
 	}
 	result := map[string]map[int]*QualityRow{}
 	for _, key := range keys {
-		bucket, err := db.OpenRead(key)
+		bucket, err := src.OpenRead(key)
 		if err != nil {
 			continue
 		}
 		for _, t := range bucket {
-			if !db.trackerAllowed(asString(t["trackerName"])) || !qualityEligible(t, typ) {
+			if !trackerAllowed(src.GetConfig(), asString(t["trackerName"])) || !qualityEligible(t, typ) {
 				continue
 			}
 			k := fmt.Sprintf("%s:%s", core.SearchName(asString(t["name"])), core.SearchName(asString(t["originalname"])))
@@ -752,27 +765,27 @@ func filterTorrentResults(items []TorrentDetails, p TorrentsParams) []TorrentDet
 	return filtered
 }
 
-func (db *DB) trackerAllowed(name string) bool {
-	if len(db.GetConfig().SyncTrackers) > 0 && !containsStringFold(db.GetConfig().SyncTrackers, name) {
+func trackerAllowed(cfg app.Config, name string) bool {
+	if len(cfg.SyncTrackers) > 0 && !containsStringFold(cfg.SyncTrackers, name) {
 		return false
 	}
-	if len(db.GetConfig().DisableTrackers) > 0 && containsStringFold(db.GetConfig().DisableTrackers, name) {
+	if len(cfg.DisableTrackers) > 0 && containsStringFold(cfg.DisableTrackers, name) {
 		return false
 	}
 	return true
 }
 
-func (db *DB) limitReads() bool {
-	return !db.GetConfig().Evercache.Enable || db.GetConfig().Evercache.ValidHour > 0
+func limitReads(cfg app.Config) bool {
+	return !cfg.Evercache.Enable || cfg.Evercache.ValidHour > 0
 }
 
-func (db *DB) limitKeysMap(keys map[string]struct{}) []string {
+func limitKeysMap(cfg app.Config, keys map[string]struct{}) []string {
 	out := make([]string, 0, len(keys))
 	for key := range keys {
 		out = append(out, key)
 	}
-	if db.limitReads() && len(out) > db.GetConfig().MaxReadFile {
-		out = out[:db.GetConfig().MaxReadFile]
+	if limitReads(cfg) && len(out) > cfg.MaxReadFile {
+		out = out[:cfg.MaxReadFile]
 	}
 	return out
 }

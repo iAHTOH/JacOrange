@@ -242,8 +242,8 @@ func (s *Server) collectBackup(withCredentials bool) (map[string][]byte, error) 
 // dataDir is where Data lives. The DB owns the real value; this keeps the
 // fallback in one place for tests that construct a Server without one.
 func (s *Server) dataDir() string {
-	if s.DB != nil && strings.TrimSpace(s.DB.DataDir) != "" {
-		return s.DB.DataDir
+	if s.DB != nil && strings.TrimSpace(s.DB.DataDirPath()) != "" {
+		return s.DB.DataDirPath()
 	}
 	return "Data"
 }
