@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"jacred/app"
 	"jacred/core"
@@ -580,6 +581,122 @@ func matchJackettSearch(t TorrentDetails, isSerial, year int) bool {
 	default:
 		return matchJackettExact(t, isSerial, year)
 	}
+}
+
+// RowsRelevant reports whether the index rows are a real answer to a search for
+// one of `queries`, rather than a substring accident.
+//
+// The index matches by substring (search_name LIKE '%180%'), which is fine for
+// long titles and wrong for everything else: a request for "180" is answered by
+// "Veeam 13.0.1.180" and "WWE SmackDown #180" within milliseconds, the caller
+// never learns that the trackers were not asked, and the client throws the rows
+// away. So the index answer counts only when
+//
+//   - the query appears in one of the row's names as a whole word, and
+//   - when the caller named a year, the row is from that year (±1). A row with
+//     relased=0 cannot settle a search for 2011: those are exactly the fresh
+//     rows a tracker hands out, and the strict re-read drops them anyway.
+//
+// A number needs one more thing: it has to open the name. "WWE SmackDown #180"
+// and "One Friday Fights 180" are episodes that carry a number, not the film
+// «180» — a whole word is not enough for a query that is only digits.
+//
+// Queries made of one-character words only are not judged at all — there is
+// nothing to compare, and forcing a live lookup for them would be noise.
+func RowsRelevant(rows []TorrentDetails, year int, queries ...string) bool {
+	want := make([]map[string]struct{}, 0, len(queries))
+	for _, q := range queries {
+		if set := nameTokenSet(q); len(set) > 0 {
+			want = append(want, set)
+		}
+	}
+	if len(want) == 0 {
+		return true
+	}
+	for _, row := range rows {
+		if year > 0 {
+			relased := asInt(row["relased"])
+			if relased < year-1 || relased > year+1 {
+				continue
+			}
+		}
+		got := nameTokenSet(asString(row["title"]) + " " + asString(row["name"]) + " " + asString(row["originalname"]))
+		lead := leadingNameToken(row)
+		for _, set := range want {
+			for token := range set {
+				if _, ok := got[token]; !ok {
+					continue
+				}
+				if isNumericToken(token) && token != lead {
+					continue
+				}
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// leadingNameToken is the first word of the row's name (the original one when
+// the localised name has none), i.e. the word a numbered title starts with.
+func leadingNameToken(row TorrentDetails) string {
+	for _, field := range []string{"name", "originalname"} {
+		if list := nameTokenList(asString(row[field])); len(list) > 0 {
+			return list[0]
+		}
+	}
+	return ""
+}
+
+func isNumericToken(token string) bool {
+	if token == "" {
+		return false
+	}
+	for _, r := range token {
+		if !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// nameTokenSet splits a title into the words a search can be matched against.
+// A dot between two digits stays inside the word — "13.0.1.180" is one token,
+// not four — so "180" cannot be spelled out of a version number. Single-letter
+// tokens are dropped: they match everything and mean nothing.
+func nameTokenSet(s string) map[string]struct{} {
+	list := nameTokenList(s)
+	out := make(map[string]struct{}, len(list))
+	for _, token := range list {
+		out[token] = struct{}{}
+	}
+	return out
+}
+
+// nameTokenList is nameTokenSet as a slice, in the order the words appear.
+func nameTokenList(s string) []string {
+	var out []string
+	var cur []rune
+	flush := func() {
+		if len(cur) >= 2 {
+			out = append(out, strings.ReplaceAll(string(cur), "ё", "е"))
+		}
+		cur = cur[:0]
+	}
+	runes := []rune(strings.ToLower(s))
+	for i, r := range runes {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			cur = append(cur, r)
+		case r == '.' && len(cur) > 0 && unicode.IsDigit(cur[len(cur)-1]) &&
+			i+1 < len(runes) && unicode.IsDigit(runes[i+1]):
+			cur = append(cur, r)
+		default:
+			flush()
+		}
+	}
+	flush()
+	return out
 }
 
 func orderTorrentValues(m map[string]TorrentDetails) []TorrentDetails {

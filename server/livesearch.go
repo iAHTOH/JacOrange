@@ -5,9 +5,12 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode"
 
 	"jacred/app"
 	"jacred/core"
@@ -50,12 +53,27 @@ type liveSearchRun struct {
 	done chan struct{}
 }
 
+// liveSearchRecord is what a lookup left behind: when it started, and whether
+// it added anything to the index.
+type liveSearchRecord struct {
+	when  time.Time
+	empty bool
+}
+
 // liveSearchState is the per-server bookkeeping for on-demand lookups.
 type liveSearchState struct {
 	mu       sync.Mutex
-	lastRun  map[string]time.Time
+	lastRun  map[string]liveSearchRecord
 	inflight map[string]*liveSearchRun
 }
+
+// liveSearchEmptyCacheWindow is how long a run that added nothing suppresses
+// the next lookup of the same title. A run that found rows keeps the configured
+// window: the title is in the index now and the DB answers it in milliseconds.
+// A run that found nothing is worth repeating after a minute — a tracker that
+// was rate-limited, or had not walked that section yet, answers the second time.
+// (A variable, not a constant, so a test can shorten it.)
+var liveSearchEmptyCacheWindow = 60 * time.Second
 
 // liveSearchTrackers lists every tracker that can answer a query on demand,
 // in a stable order so the log lines and the config filter do not depend on
@@ -104,8 +122,16 @@ func (s *Server) liveSearchEnabled() bool {
 // budget for the first answers. It reports whether the caller should re-read
 // the index: true when a lookup ran (or was already running) for this query.
 func (s *Server) liveSearch(ctx context.Context, query string) bool {
-	query = strings.TrimSpace(query)
-	if query == "" || !s.liveSearchEnabled() {
+	return s.liveSearchQueries(ctx, []string{query})
+}
+
+// liveSearchQueries is liveSearch for a title that arrives in several spellings.
+// Lampa sends Query=Josephine and title=Джозефина: the Russian trackers are
+// asked for the Russian name first and the Latin one after it (orderLiveQueries),
+// and both spellings write into the same index rows, so the caller re-reads once.
+func (s *Server) liveSearchQueries(ctx context.Context, queries []string) bool {
+	queries = liveQueryList(queries...)
+	if len(queries) == 0 || !s.liveSearchEnabled() {
 		return false
 	}
 	cfg := s.GetConfig()
@@ -115,46 +141,123 @@ func (s *Server) liveSearch(ctx context.Context, query string) bool {
 	}
 	cacheWindow := time.Duration(cfg.LiveSearch.CacheSeconds) * time.Second
 
-	key := strings.ToLower(core.SearchName(query))
-	if key == "" {
-		key = strings.ToLower(query)
-	}
+	key := liveSearchKey(queries)
 
 	s.live.mu.Lock()
 	if s.live.inflight == nil {
 		s.live.inflight = make(map[string]*liveSearchRun)
 	}
 	if s.live.lastRun == nil {
-		s.live.lastRun = make(map[string]time.Time)
+		s.live.lastRun = make(map[string]liveSearchRecord)
 	}
 	if run, ok := s.live.inflight[key]; ok {
 		s.live.mu.Unlock()
 		return s.waitLiveSearch(ctx, run, budget)
 	}
 	if cacheWindow > 0 {
-		if when, ok := s.live.lastRun[key]; ok && time.Since(when) < cacheWindow {
+		if rec, ok := s.live.lastRun[key]; ok && time.Since(rec.when) < liveCacheWindow(rec, cacheWindow) {
 			s.live.mu.Unlock()
 			return false
 		}
 	}
 	run := &liveSearchRun{done: make(chan struct{})}
 	s.live.inflight[key] = run
-	s.live.lastRun[key] = time.Now()
+	s.live.lastRun[key] = liveSearchRecord{when: time.Now()}
 	// One entry per distinct query, forever, would be a slow leak on a server
 	// that answers clients all day. When the map has grown, drop what is past
 	// any cache window — those entries can no longer suppress a lookup.
 	if len(s.live.lastRun) > 512 {
 		horizon := time.Now().Add(-time.Hour)
-		for k, when := range s.live.lastRun {
-			if when.Before(horizon) {
+		for k, rec := range s.live.lastRun {
+			if rec.when.Before(horizon) {
 				delete(s.live.lastRun, k)
 			}
 		}
 	}
 	s.live.mu.Unlock()
 
-	s.runLiveSearch(key, query, run)
+	s.runLiveSearch(key, queries, run)
 	return s.waitLiveSearch(ctx, run, budget)
+}
+
+// liveCacheWindow is how long a finished lookup suppresses the next one for the
+// same title: the configured window when rows were added, and a much shorter
+// one when the run found nothing (see liveSearchEmptyCacheWindow).
+func liveCacheWindow(rec liveSearchRecord, configured time.Duration) time.Duration {
+	if !rec.empty || configured < liveSearchEmptyCacheWindow {
+		return configured
+	}
+	return liveSearchEmptyCacheWindow
+}
+
+// liveQueryList trims the spellings, drops the empty ones and the duplicates.
+func liveQueryList(queries ...string) []string {
+	out := make([]string, 0, len(queries))
+	seen := make(map[string]struct{}, len(queries))
+	for _, q := range queries {
+		q = strings.TrimSpace(q)
+		if q == "" {
+			continue
+		}
+		k := core.SearchName(q)
+		if k == "" {
+			k = strings.ToLower(q)
+		}
+		if _, ok := seen[k]; ok {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, q)
+	}
+	return out
+}
+
+// liveSearchKey names a lookup: the spellings normalised the way the index
+// stores names, sorted so that a title sent as "Джозефина, Josephine" and as
+// "Josephine, Джозефина" is the same lookup.
+func liveSearchKey(queries []string) string {
+	keys := make([]string, 0, len(queries))
+	for _, q := range queries {
+		k := core.SearchName(q)
+		if k == "" {
+			k = strings.ToLower(strings.TrimSpace(q))
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return strings.Join(keys, "|")
+}
+
+// russianFirstTrackers are the trackers whose search box expects the Russian
+// spelling of a title: asking rutor for "Josephine" while the client also said
+// "Джозефина" only brings back Josephine Odhil and Tape Five.
+var russianFirstTrackers = map[string]bool{"rutor": true, "rutracker": true, "nnmclub": true}
+
+// looksRussian reports whether the string carries Cyrillic letters.
+func looksRussian(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Cyrillic, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// orderLiveQueries returns the spellings to ask one tracker for, the one that
+// tracker is most likely to understand first.
+func orderLiveQueries(tracker string, queries []string) []string {
+	var ru, latin []string
+	for _, q := range queries {
+		if looksRussian(q) {
+			ru = append(ru, q)
+			continue
+		}
+		latin = append(latin, q)
+	}
+	if russianFirstTrackers[strings.ToLower(strings.TrimSpace(tracker))] {
+		return append(ru, latin...)
+	}
+	return append(latin, ru...)
 }
 
 // waitLiveSearch blocks until the run finishes, the budget expires, or the
@@ -173,7 +276,7 @@ func (s *Server) waitLiveSearch(ctx context.Context, run *liveSearchRun, budget 
 
 // runLiveSearch fires every configured tracker at once and closes run.done
 // when all of them have answered.
-func (s *Server) runLiveSearch(key, query string, run *liveSearchRun) {
+func (s *Server) runLiveSearch(key string, queries []string, run *liveSearchRun) {
 	cfg := s.GetConfig()
 	trackers := s.configuredLiveTrackers(cfg.LiveSearch.Trackers)
 	// The trackers get a budget of their own, double the caller's: the caller
@@ -186,6 +289,7 @@ func (s *Server) runLiveSearch(key, query string, run *liveSearchRun) {
 	//nolint:staticcheck // the run must outlive the request that started it
 	lctx, cancel := context.WithTimeout(context.Background(), timeout*2)
 
+	var added atomic.Int32
 	var wg sync.WaitGroup
 	for _, name := range trackers {
 		qs := s.liveSearcher(name)
@@ -195,19 +299,7 @@ func (s *Server) runLiveSearch(key, query string, run *liveSearchRun) {
 		wg.Add(1)
 		go func(name string, qs quickSearcher) {
 			defer wg.Done()
-			started := time.Now()
-			added, err := qs.QuickSearch(lctx, query)
-			switch {
-			case errors.Is(err, core.ErrRateLimited):
-				// Not a failure: the tracker asked for quiet and the parser is
-				// waiting it out. Logged as a wait so a capped tracker does not
-				// read as a broken one on /stats or in the log.
-				log.Printf("livesearch: %s query=%q waits: %v", name, query, err)
-			case err != nil:
-				log.Printf("livesearch: %s query=%q failed in %s: %v", name, query, time.Since(started).Round(time.Millisecond), err)
-			case added > 0:
-				log.Printf("livesearch: %s query=%q added=%d in %s", name, query, added, time.Since(started).Round(time.Millisecond))
-			}
+			added.Add(s.searchOneTracker(lctx, name, qs, queries))
 		}(name, qs)
 	}
 
@@ -215,10 +307,49 @@ func (s *Server) runLiveSearch(key, query string, run *liveSearchRun) {
 		wg.Wait()
 		cancel()
 		close(run.done)
+		empty := added.Load() == 0
 		s.live.mu.Lock()
+		if empty {
+			// Nothing landed. A tracker that was rate-limited, or had not
+			// walked that section yet, answers the second time — so the
+			// suppression window shrinks to a minute (liveCacheWindow).
+			s.live.lastRun[key] = liveSearchRecord{when: time.Now(), empty: true}
+		}
 		delete(s.live.inflight, key)
 		s.live.mu.Unlock()
 	}()
+}
+
+// searchOneTracker asks one tracker for the spellings in the order that tracker
+// prefers and reports how many rows were added. The first spelling that lands
+// rows is the answer and the tracker is not asked again: the second spelling is
+// for the case where the first one is simply not what that tracker names the
+// title.
+func (s *Server) searchOneTracker(ctx context.Context, name string, qs quickSearcher, queries []string) int32 {
+	var added int32
+	for _, query := range orderLiveQueries(name, queries) {
+		if ctx.Err() != nil {
+			break
+		}
+		started := time.Now()
+		n, err := qs.QuickSearch(ctx, query)
+		added += int32(n)
+		switch {
+		case errors.Is(err, core.ErrRateLimited):
+			// Not a failure: the tracker asked for quiet and the parser is
+			// waiting it out. Logged as a wait so a capped tracker does not
+			// read as a broken one on /stats or in the log.
+			log.Printf("livesearch: %s query=%q waits: %v", name, query, err)
+		case err != nil:
+			log.Printf("livesearch: %s query=%q failed in %s: %v", name, query, time.Since(started).Round(time.Millisecond), err)
+		case n > 0:
+			log.Printf("livesearch: %s query=%q added=%d in %s", name, query, n, time.Since(started).Round(time.Millisecond))
+		}
+		if n > 0 || errors.Is(err, core.ErrRateLimited) {
+			break
+		}
+	}
+	return added
 }
 
 // configuredLiveTrackers applies the `livesearch.trackers` filter. An empty
@@ -282,6 +413,11 @@ func (s *Server) handleCronQuickSearch(w http.ResponseWriter, r *http.Request) {
 // and the trackers are only asked for a title the index genuinely does not
 // hold — which is exactly the case a client sees as "the parser is not
 // answering".
+//
+// "The index can answer" means more than "the index returned rows": rows found
+// by substring are not an answer to "180" (filedb.RowsRelevant), and a miss in
+// the strict re-read is retried once without the year, because rows a tracker
+// has just handed over often carry relased=0.
 func (s *Server) jackettSearchWithLive(ctx context.Context, params filedb.SearchParams) (filedb.JackettResult, error) {
 	res, err := s.DB.JackettSearch(params)
 	if err != nil {
@@ -301,24 +437,26 @@ func (s *Server) jackettSearchWithLive(ctx context.Context, params filedb.Search
 		}
 		return false
 	}
-	if len(res.Results) > 0 {
+	if len(res.Results) > 0 && filedb.RowsRelevant(res.Results, params.Year, params.Title, params.Query, params.TitleOriginal) {
 		return res, nil
 	}
 	if tryFallbacks() {
 		return res, nil
 	}
-	query := params.Query
-	if strings.TrimSpace(query) == "" {
-		query = params.Title
-	}
-	if strings.TrimSpace(query) == "" {
-		query = params.TitleOriginal
-	}
-	if !s.liveSearch(ctx, query) {
+	if !s.liveSearchQueries(ctx, []string{params.Title, params.Query, params.TitleOriginal}) {
 		return res, nil
 	}
 	if live, liveErr := s.DB.JackettSearch(params); liveErr == nil && len(live.Results) > 0 {
 		return live, nil
+	}
+	// The strict re-read drops the fresh rows (relased=0) the trackers just
+	// handed us; one read without the year filter picks them up.
+	if params.Year > 0 {
+		soft := params
+		soft.Year = 0
+		if live, liveErr := s.DB.JackettSearch(soft); liveErr == nil && len(live.Results) > 0 {
+			return live, nil
+		}
 	}
 	tryFallbacks()
 	return res, nil

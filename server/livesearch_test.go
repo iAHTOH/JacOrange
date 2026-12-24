@@ -2,12 +2,15 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"jacred/app"
+	"jacred/filedb"
 )
 
 // fakeQuick is a tracker that answers on demand, in a test.
@@ -183,5 +186,322 @@ func TestLiveSearchIgnoresEmptyQuery(t *testing.T) {
 	}
 	if n := f.calls.Load(); n != 0 {
 		t.Errorf("tracker calls = %d, want 0", n)
+	}
+}
+
+// waitLiveIdle blocks until no lookup is in flight, so a test can ask again
+// without racing the run's own bookkeeping.
+func waitLiveIdle(t *testing.T, s *Server) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		s.live.mu.Lock()
+		n := len(s.live.inflight)
+		s.live.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the lookup never finished")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// A run that added nothing must not silence the title for the whole configured
+// window: "180" was asked once, found nothing, and the repeat ten minutes later
+// was answered from the suppression map in 1ms.
+func TestLiveCacheWindowShortensEmptyRuns(t *testing.T) {
+	configured := 600 * time.Second
+	if got := liveCacheWindow(liveSearchRecord{}, configured); got != configured {
+		t.Errorf("window after a successful run = %s, want %s", got, configured)
+	}
+	if got := liveCacheWindow(liveSearchRecord{empty: true}, configured); got != liveSearchEmptyCacheWindow {
+		t.Errorf("window after an empty run = %s, want %s", got, liveSearchEmptyCacheWindow)
+	}
+	// A configured window shorter than the empty one is left alone.
+	if got := liveCacheWindow(liveSearchRecord{empty: true}, 10*time.Second); got != 10*time.Second {
+		t.Errorf("window = %s, want the configured 10s", got)
+	}
+}
+
+func TestLiveSearchEmptyRunIsAskedAgain(t *testing.T) {
+	old := liveSearchEmptyCacheWindow
+	liveSearchEmptyCacheWindow = 20 * time.Millisecond
+	defer func() { liveSearchEmptyCacheWindow = old }()
+
+	empty := &fakeQuick{added: 0}
+	s := liveServer(app.LiveSearchSettings{Enable: true, TimeoutMs: 2000, CacheSeconds: 600},
+		map[string]quickSearcher{"rutor": empty})
+	s.liveSearch(context.Background(), "Дюна 3")
+	waitLiveIdle(t, s)
+	time.Sleep(3 * liveSearchEmptyCacheWindow)
+	if !s.liveSearch(context.Background(), "Дюна 3") {
+		t.Error("a run that added nothing suppressed the next lookup for the full window")
+	}
+	waitLiveIdle(t, s)
+	if n := empty.calls.Load(); n != 2 {
+		t.Errorf("tracker calls = %d, want 2", n)
+	}
+
+	// The same query after a run that *did* add rows stays suppressed: the rows
+	// are in the index and the DB answers them in milliseconds.
+	hit := &fakeQuick{added: 2}
+	s2 := liveServer(app.LiveSearchSettings{Enable: true, TimeoutMs: 2000, CacheSeconds: 600},
+		map[string]quickSearcher{"rutor": hit})
+	s2.liveSearch(context.Background(), "Дюна 3")
+	waitLiveIdle(t, s2)
+	time.Sleep(3 * liveSearchEmptyCacheWindow)
+	if s2.liveSearch(context.Background(), "Дюна 3") {
+		t.Error("a run that added rows did not suppress the next lookup")
+	}
+	if n := hit.calls.Load(); n != 1 {
+		t.Errorf("tracker calls = %d, want 1", n)
+	}
+}
+
+// Lampa sends Query=Josephine&title=Джозефина. The Russian trackers are asked
+// for the Russian name first; the Latin one is only for the case where the
+// Russian name is not what that tracker calls the title.
+func TestOrderLiveQueriesRussianFirst(t *testing.T) {
+	queries := []string{"Josephine", "Джозефина"}
+	for _, tracker := range []string{"rutor", "rutracker", "nnmclub"} {
+		got := orderLiveQueries(tracker, queries)
+		if len(got) != 2 || got[0] != "Джозефина" || got[1] != "Josephine" {
+			t.Errorf("%s order = %v, want [Джозефина Josephine]", tracker, got)
+		}
+	}
+	if got := orderLiveQueries("kinozal", queries); len(got) != 2 || got[0] != "Josephine" {
+		t.Errorf("kinozal order = %v, want [Josephine Джозефина]", got)
+	}
+}
+
+// queryRecorder remembers what a tracker was asked, in order.
+type queryRecorder struct {
+	mu      sync.Mutex
+	queries []string
+	added   map[string]int
+}
+
+func (q *queryRecorder) QuickSearch(_ context.Context, query string) (int, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.queries = append(q.queries, query)
+	return q.added[query], nil
+}
+
+func (q *queryRecorder) asked() []string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return append([]string(nil), q.queries...)
+}
+
+func TestLiveSearchAsksBothSpellings(t *testing.T) {
+	// The Russian name is what rutor knows the serial by, so the Latin one is
+	// never asked — one lookup, not two.
+	ru := &queryRecorder{added: map[string]int{"Джозефина": 3}}
+	s := liveServer(app.LiveSearchSettings{Enable: true, TimeoutMs: 2000, CacheSeconds: 600},
+		map[string]quickSearcher{"rutor": ru})
+	if !s.liveSearchQueries(context.Background(), []string{"Josephine", "Джозефина"}) {
+		t.Fatal("liveSearchQueries did not report a lookup")
+	}
+	waitLiveIdle(t, s)
+	if got := ru.asked(); len(got) != 1 || got[0] != "Джозефина" {
+		t.Errorf("rutor was asked %v, want [Джозефина]", got)
+	}
+
+	// Nothing found under the Russian name: the Latin spelling is tried too,
+	// and the tracker is asked for both, Russian first.
+	none := &queryRecorder{added: map[string]int{}}
+	s2 := liveServer(app.LiveSearchSettings{Enable: true, TimeoutMs: 2000, CacheSeconds: 600},
+		map[string]quickSearcher{"rutor": none})
+	s2.liveSearchQueries(context.Background(), []string{"Josephine", "Джозефина"})
+	waitLiveIdle(t, s2)
+	if got := none.asked(); len(got) != 2 || got[0] != "Джозефина" || got[1] != "Josephine" {
+		t.Errorf("rutor was asked %v, want [Джозефина Josephine]", got)
+	}
+}
+
+// The same title sent in a different order, or twice, is the same lookup.
+func TestLiveSearchKeyIsStable(t *testing.T) {
+	if a, b := liveSearchKey(liveQueryList("Josephine", "Джозефина")), liveSearchKey(liveQueryList("Джозефина", "Josephine")); a != b {
+		t.Errorf("keys differ: %q vs %q", a, b)
+	}
+	if got := liveSearchKey(liveQueryList("Джозефина", " джозефина ")); got != "джозефина" {
+		t.Errorf("key = %q, want джозефина", got)
+	}
+	if got := liveQueryList("", "  ", "Джозефина", "Джозефина"); len(got) != 1 || got[0] != "Джозефина" {
+		t.Errorf("liveQueryList = %v, want [Джозефина]", got)
+	}
+}
+
+// fakeJackettDB answers JackettSearch from a function; the rest of the Storage
+// contract is left to the embedded nil interface — the search path under test
+// touches nothing else.
+type fakeJackettDB struct {
+	filedb.Storage
+	mu     sync.Mutex
+	params []filedb.SearchParams
+	rows   func(p filedb.SearchParams) []filedb.TorrentDetails
+}
+
+func (f *fakeJackettDB) JackettSearch(p filedb.SearchParams) (filedb.JackettResult, error) {
+	f.mu.Lock()
+	f.params = append(f.params, p)
+	f.mu.Unlock()
+	return filedb.JackettResult{Results: f.rows(p)}, nil
+}
+
+// A substring hit is not an index answer: "180" answered by Veeam 13.0.1.180
+// (relased=2011, so the year filter lets it through) has to send the search to
+// the trackers instead of ending it.
+func TestJackettGarbageAnswerStillAsksTrackers(t *testing.T) {
+	garbage := []filedb.TorrentDetails{{"title": "Veeam Backup 13.0.1.180", "name": "Veeam Backup 13.0.1.180", "originalname": "Veeam Backup", "relased": 2011, "url": "u1"}}
+	db := &fakeJackettDB{rows: func(p filedb.SearchParams) []filedb.TorrentDetails {
+		if p.Query == "180" {
+			return garbage
+		}
+		return nil
+	}}
+	tracker := &fakeQuick{added: 1}
+	s := &Server{
+		Config:       app.Config{LiveSearch: app.LiveSearchSettings{Enable: true, TimeoutMs: 300, CacheSeconds: 600}},
+		DB:           db,
+		liveOverride: map[string]quickSearcher{"rutor": tracker},
+	}
+	if _, err := s.jackettSearchWithLive(context.Background(), filedb.SearchParams{Query: "180", Year: 2011, IsSerial: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if n := tracker.calls.Load(); n == 0 {
+		t.Error("a version number answered the search and the trackers were never asked")
+	}
+}
+
+// The opposite: when the row really is the title, the trackers stay quiet.
+func TestJackettRelevantAnswerSkipsTrackers(t *testing.T) {
+	good := []filedb.TorrentDetails{{"title": "180 (2011) BDRip 1080p", "name": "180", "originalname": "180", "relased": 2011, "url": "u1"}}
+	db := &fakeJackettDB{rows: func(p filedb.SearchParams) []filedb.TorrentDetails { return good }}
+	tracker := &fakeQuick{added: 1}
+	s := &Server{
+		Config:       app.Config{LiveSearch: app.LiveSearchSettings{Enable: true, TimeoutMs: 300, CacheSeconds: 600}},
+		DB:           db,
+		liveOverride: map[string]quickSearcher{"rutor": tracker},
+	}
+	res, err := s.jackettSearchWithLive(context.Background(), filedb.SearchParams{Query: "180", Year: 2011, IsSerial: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Results) != 1 {
+		t.Errorf("results = %d, want 1", len(res.Results))
+	}
+	if n := tracker.calls.Load(); n != 0 {
+		t.Errorf("the trackers were asked %d times for a title the index knew", n)
+	}
+}
+
+// After the live search the strict re-read comes back empty, because the row
+// the tracker just saved has relased=0 while the caller asked for 2026. One
+// read without the year picks it up.
+func TestJackettSoftRereadWithoutYear(t *testing.T) {
+	fresh := filedb.TorrentDetails{"title": "Джозефина (2026) WEB-DL", "name": "Джозефина", "originalname": "Josephine", "relased": 0, "url": "u1"}
+	var done atomic.Bool
+	db := &fakeJackettDB{rows: func(p filedb.SearchParams) []filedb.TorrentDetails {
+		if !done.Load() {
+			return nil
+		}
+		if p.Year > 0 {
+			// the strict read keeps the year filter
+			return nil
+		}
+		if p.Query == "Джозефина" || p.Title == "Джозефина" {
+			return []filedb.TorrentDetails{fresh}
+		}
+		return nil
+	}}
+	tracker := &hookQuick{onCall: func() { done.Store(true) }}
+	s := &Server{
+		Config:       app.Config{LiveSearch: app.LiveSearchSettings{Enable: true, TimeoutMs: 300, CacheSeconds: 600}},
+		DB:           db,
+		liveOverride: map[string]quickSearcher{"rutor": tracker},
+	}
+	res, err := s.jackettSearchWithLive(context.Background(), filedb.SearchParams{
+		Query: "Josephine", Title: "Джозефина", TitleOriginal: "Josephine", Year: 2026, IsSerial: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Results) != 1 {
+		t.Fatalf("results = %d, want the fresh row found without the year filter", len(res.Results))
+	}
+	if got := res.Results[0]["title"]; got != fresh["title"] {
+		t.Errorf("title = %v, want %v", got, fresh["title"])
+	}
+	if tracker.calls.Load() == 0 {
+		t.Error("the trackers were not asked at all")
+	}
+}
+
+// hookQuick is a tracker that adds a row on demand and tells the test that it
+// did, so a fake index can start answering as the real one would.
+type hookQuick struct {
+	calls  atomic.Int32
+	onCall func()
+}
+
+func (h *hookQuick) QuickSearch(_ context.Context, _ string) (int, error) {
+	h.calls.Add(1)
+	if h.onCall != nil {
+		h.onCall()
+	}
+	return 1, nil
+}
+
+// fakeTorrentsDB answers TorrentsSearch from a function.
+type fakeTorrentsDB struct {
+	filedb.Storage
+	rows func(p filedb.TorrentsParams) []filedb.TorrentDetails
+}
+
+func (f *fakeTorrentsDB) TorrentsSearch(p filedb.TorrentsParams) ([]filedb.TorrentDetails, error) {
+	return f.rows(p), nil
+}
+
+// The v1.0 endpoint: the index returns garbage for "180", the trackers are
+// asked, and the row they saved (relased=0) is found by the read without the
+// year — the response is that row, not the garbage the first read returned.
+func TestHandleTorrentsAsksTrackersForGarbageAndReadsWithoutYear(t *testing.T) {
+	garbage := filedb.TorrentDetails{"title": "Veeam Backup 13.0.1.180", "name": "Veeam Backup 13.0.1.180", "originalname": "Veeam Backup", "relased": 2011, "url": "u1", "trackerName": "rutor"}
+	fresh := filedb.TorrentDetails{"title": "180 (2011) HDRip", "name": "180", "originalname": "180", "relased": 0, "url": "u2", "trackerName": "rutor"}
+	var done atomic.Bool
+	db := &fakeTorrentsDB{rows: func(p filedb.TorrentsParams) []filedb.TorrentDetails {
+		if !done.Load() {
+			return []filedb.TorrentDetails{garbage}
+		}
+		if p.Relased > 0 {
+			return nil
+		}
+		return []filedb.TorrentDetails{fresh}
+	}}
+	tracker := &hookQuick{onCall: func() { done.Store(true) }}
+	s := &Server{
+		Config:       app.Config{LiveSearch: app.LiveSearchSettings{Enable: true, TimeoutMs: 300, CacheSeconds: 600}},
+		DB:           db,
+		cache:        newSearchCache(time.Minute, 100),
+		liveOverride: map[string]quickSearcher{"rutor": tracker},
+	}
+	rec := httptest.NewRecorder()
+	s.handleTorrents(rec, httptest.NewRequest("GET", "/api/v1.0/torrents?search=180&relased=2011", nil))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	var out []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("response is not a JSON array: %v", err)
+	}
+	if len(out) != 1 || out[0]["title"] != fresh["title"] {
+		t.Errorf("response = %v, want the fresh row only", out)
+	}
+	if tracker.calls.Load() == 0 {
+		t.Error("the trackers were never asked")
 	}
 }

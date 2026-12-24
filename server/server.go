@@ -641,14 +641,33 @@ func (s *Server) handleTorrents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	// Nothing in the index and nothing from the fallbacks: ask the trackers
-	// right now (livesearch.go) and read the index again. This is the Jackett
-	// behaviour — a client's request is held for a few seconds and whatever
-	// the trackers answered is stored and returned.
-	if err == nil && len(items) == 0 && s.liveSearch(r.Context(), firstNonEmptyStr(search, altname)) {
+	// Nothing relevant in the index and nothing from the fallbacks: ask the
+	// trackers right now (livesearch.go) and read the index again. This is the
+	// Jackett behaviour — a client's request is held for a few seconds and
+	// whatever the trackers answered is stored and returned.
+	//
+	// "Nothing relevant" rather than "no rows": a substring hit is not an answer
+	// to "180" (filedb.RowsRelevant), and settling for it is what made short and
+	// numeric titles look like an empty tracker. Both spellings go to the
+	// trackers — the client sends the Latin name and the Russian title, and the
+	// Russian trackers are asked for the Russian one first.
+	if err == nil && !filedb.RowsRelevant(items, params.Relased, search, altname) &&
+		s.liveSearchQueries(r.Context(), []string{search, altname}) {
 		if live, liveErr := s.DB.TorrentsSearch(params); liveErr == nil && len(live) > 0 {
 			items = live
 		} else if liveErr == nil {
+			// The strict re-read drops the rows a tracker just handed over:
+			// freshly parsed ones often come with relased=0. One read without
+			// the year filter picks them up.
+			if params.Relased > 0 {
+				soft := params
+				soft.Relased = 0
+				if live, softErr := s.DB.TorrentsSearch(soft); softErr == nil && len(live) > 0 {
+					items = live
+				}
+			}
+		}
+		if len(items) == 0 {
 			for _, fb := range searchFallbacks(search) {
 				retryParams := params
 				retryParams.Search = fb.Query
