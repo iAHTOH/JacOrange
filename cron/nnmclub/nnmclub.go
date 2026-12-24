@@ -1400,8 +1400,9 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 	if wait := p.throttleWait(); wait > 0 {
 		return 0, &core.RateLimitedError{
 			Tracker: trackerName,
-			Reason:  "the sweep is already holding this session back after a rate-limit page",
-			Until:   time.Now().Add(wait),
+			// A noun phrase: the error template reads "waiting for %s to lift".
+			Reason: "the sweep's rate-limit backoff",
+			Until:  time.Now().Add(wait),
 		}
 	}
 	host := strings.TrimRight(requestHost(p.Config.NNMClub), "/")
