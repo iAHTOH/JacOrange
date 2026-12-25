@@ -442,6 +442,7 @@
                   Установить
                 </button>
               </div>
+              <div id="updateHint" class="text-xs text-gray-500 dark:text-gray-400 hidden"></div>
               <pre id="updateNotes" class="hidden text-xs bg-gray-100 dark:bg-gray-800 rounded-lg p-3 overflow-x-auto max-h-64"></pre>
             </div>
           </div>
@@ -961,9 +962,16 @@
       // вернувшийся процесс сообщает уже новую версию.
       const updLine = document.getElementById('updateStatusLine');
       const updProgress = document.getElementById('updateProgress');
+      const updHint = document.getElementById('updateHint');
       const updNotes = document.getElementById('updateNotes');
       const updCheckBtn = document.getElementById('updateCheckBtn');
       const updApplyBtn = document.getElementById('updateApplyBtn');
+      // Почему «Установить» недоступна в этом окружении (update_mode).
+      const UPD_NO_PATH = {
+        container: 'в контейнере не смонтирован /var/run/docker.sock — обновите образ вручную: docker compose pull && docker compose up -d',
+        '': 'обновление здесь недоступно: процесс не может заменить сам себя и не видит Docker',
+      };
+
       const UPD_PHASES = {
         starting: 'подготовка обновления…',
         pulling: 'загрузка нового образа…',
@@ -1019,15 +1027,23 @@
 
         const mode = js.update_mode || '';
         const canApply = !!js.update_available && (mode === 'docker' || mode === 'binary');
+        // Кнопка видна всегда, когда есть что ставить, — даже если ставить
+        // нечем: иначе непонятно, есть ли вообще установка, или панель просто
+        // молчит. В таком случае она заблокирована и рядом написано, почему.
+        const showApply = !!js.update_available;
         updApplyBtn.dataset.mode = mode;
-        updApplyBtn.classList.toggle('hidden', !canApply);
-        updApplyBtn.classList.toggle('inline-flex', canApply);
-        updApplyBtn.disabled = updApplying;
-        if (canApply) {
+        updApplyBtn.classList.toggle('hidden', !showApply);
+        updApplyBtn.classList.toggle('inline-flex', showApply);
+        updApplyBtn.disabled = updApplying || !canApply;
+        if (showApply) {
           updApplyBtn.textContent = mode === 'docker'
             ? 'Обновить образ до ' + latest
             : 'Установить ' + latest;
+          updApplyBtn.title = canApply ? '' : UPD_NO_PATH[mode] || '';
         }
+        const hint = !showApply || canApply ? '' : (UPD_NO_PATH[mode] || '');
+        updHint.textContent = hint;
+        updHint.classList.toggle('hidden', !hint);
 
         if (js.changelog) {
           updNotes.textContent = js.changelog;
