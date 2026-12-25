@@ -5,12 +5,9 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"regexp"
 	"strings"
 	"testing"
-
-	"jacorange/app"
 )
 
 // pages are the documents served to a browser.
@@ -317,45 +314,88 @@ func TestSettingsUpdatePanelDoesNotHang(t *testing.T) {
 	}
 }
 
-// The settings page keeps its own list of trackers in a JS literal, which is a
-// hand-maintained duplicate of the roster in app.Config. It drifted: rudub and
-// subsplease were wired into the config, the routes and /trackers, but never
-// added here, so neither could be configured from the web UI at all.
+// Настройки трекеров правятся не в /settings, а у самой строки трекера на
+// /trackers: шестерёнка перед «Запустить» раскрывает карточку настроек этого
+// парсера. Проверяем, что страница действительно умеет их читать и сохранять.
 //
-// Nothing loses data when that happens — the form posts back a copy of the
-// config it fetched, so an unlisted tracker's settings survive a save — which
-// is exactly why the gap is quiet. This pins the list to the Go side instead.
+// Список трекеров при этом больше нигде не дублируется руками: имя секции
+// конфига приходит в /stats/parsers (TrackerState.Settings), а полноту
+// «каждая секция TrackerSettings достижима из строки» стережёт
+// TestEveryTrackerRowHasASettingsSection в tracker_settings_test.go — прежняя
+// рукописная копия ростера в settings.html уже один раз разъехалась с
+// app.Config (rudub и subsplease нельзя было настроить из панели вообще).
+func TestTrackersPageOwnsTrackerSettings(t *testing.T) {
+	page := readWWW(t, "trackers.html")
+	for _, want := range []string{
+		// кнопка настроек есть в строке и стоит перед «Запустить»
+		`data-settings="`,
+		`data-run="`,
+		// сервер отдаёт имя секции конфига, страница его не выдумывает
+		`t.settings`,
+		// панель раскрывается слайдером и переживает автообновление строк
+		`tk-panel`,
+		`tk-item--open`,
+		`/admin/tracker-settings?name=`,
+		// сохранение шлёт только секцию, а не весь конфиг
+		`method: 'POST'`,
+		`setPath(body, fd.k, v)`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("trackers.html: пропал кусок настроек трекера %q", want)
+		}
+	}
+	if strings.Index(page, `data-settings="`) > strings.Index(page, `data-run="`) {
+		t.Error("кнопка настроек должна стоять перед кнопкой «Запустить»")
+	}
+	// Автообновление не должно перерисовывать таблицу целиком: иначе открытая
+	// панель настроек (и набранное в её полях) теряется каждые 30 секунд.
+	if strings.Contains(page, "el.rows.innerHTML = list.length") {
+		t.Error("строки трекеров снова перерисовываются целиком — панель настроек будет закрываться на автообновлении")
+	}
+
+	// Раздел «Трекеры» из /settings убран совсем — вместе с рукописным списком.
+	settings := readWWW(t, "settings.html")
+	for _, gone := range []string{`id="trackerContainer"`, `const TRACKERS`, `data-tr="`, `функция Tracker`, `<span>Трекеры</span>`} {
+		if strings.Contains(settings, gone) {
+			t.Errorf("settings.html: раздел трекеров должен был переехать на /trackers, а тут остался %q", gone)
+		}
+	}
+}
+
 func TestSettingsListsEveryConfigurableTracker(t *testing.T) {
-	// Every TrackerSettings field of app.Config is a tracker with its own
-	// config section, and its field name is the section name.
-	var want []string
-	cfg := reflect.TypeOf(app.Config{})
-	for i := 0; i < cfg.NumField(); i++ {
-		if cfg.Field(i).Type == reflect.TypeOf(app.TrackerSettings{}) {
-			want = append(want, cfg.Field(i).Name)
+	// Секции трекеров теперь читает и сохраняет /trackers (см. выше), поэтому
+	// список из settings.html ушёл; тест оставлен, чтобы поймать возврат
+	// рукописной копии ростера в разметку настроек.
+	if strings.Contains(readWWW(t, "settings.html"), "const TRACKERS") {
+		t.Fatal("settings.html снова завёл свой список трекеров — источник правды один: /stats/parsers")
+	}
+}
+
+// «Выход» в левом меню: пункт есть на каждой странице, но показывается только
+// при включённом входе и живой сессии — при выключенном входе выходить не из
+// чего. Гейт держится на /auth/status, а само действие — обычная ссылка
+// GET /logout: она снимает cookie и уводит на форму входа.
+func TestNavigationHasLogout(t *testing.T) {
+	js := readWWW(t, "assets/app.js")
+	for _, want := range []string{
+		`href: '/logout'`,
+		`label: 'Выход'`,
+		`fillOne('/auth/status'`,
+		`d.enabled && d.authenticated`,
+		`querySelector('#appHeader a[href="/logout"]')`,
+		// скрыт до ответа /auth/status, иначе пункт мелькает там, где входа нет
+		`item.hidden ? ' style="display:none"'`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js: пункт «Выход» потерял %q", want)
 		}
 	}
-	if len(want) < 20 {
-		t.Fatalf("only %d tracker sections found in app.Config — the reflection is wrong, not the page", len(want))
-	}
-
-	body := readWWW(t, "settings.html")
-	m := regexp.MustCompile(`(?s)const TRACKERS = \[(.*?)\]`).FindStringSubmatch(body)
+	// Пункт обязан быть в меню, а не только в разметке иконки.
+	m := regexp.MustCompile(`(?s)var NAV = \[(.*?)\];`).FindStringSubmatch(js)
 	if m == nil {
-		t.Fatal("settings.html no longer declares a TRACKERS list")
+		t.Fatal("app.js: не нашёлся список NAV")
 	}
-	listed := map[string]bool{}
-	for _, q := range regexp.MustCompile(`'([A-Za-z]+)'`).FindAllStringSubmatch(m[1], -1) {
-		listed[q[1]] = true
-	}
-
-	for _, name := range want {
-		if !listed[name] {
-			t.Errorf("%s has a config section but is not on the settings page", name)
-		}
-		delete(listed, name)
-	}
-	for name := range listed {
-		t.Errorf("settings page lists %q, which has no config section", name)
+	if !strings.Contains(m[1], "'/logout'") {
+		t.Error("app.js: «Выход» не добавлен в NAV — пункта в меню не будет")
 	}
 }

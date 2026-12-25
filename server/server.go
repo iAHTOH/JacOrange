@@ -335,6 +335,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/dev/fixselezenurls", s.handleDevFixSelezenUrls)
 	mux.HandleFunc("/dev/migrateviruseprojecturls", s.handleDevMigrateViruseprojectUrls)
 	mux.HandleFunc("/admin/config", s.handleAdminConfig)
+	mux.HandleFunc("/admin/tracker-settings", s.handleAdminTrackerSettings)
 	mux.HandleFunc("/admin/p2p/status", s.handleAdminP2PStatus)
 	mux.HandleFunc("/admin/p2p/portcheck", s.handleAdminP2PPortCheck)
 	mux.HandleFunc("/admin/p2p/peers", s.handleAdminP2PPeers)

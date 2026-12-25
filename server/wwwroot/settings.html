@@ -56,8 +56,6 @@
     .tracker-card { border: 1px solid var(--surface-border); border-radius: 0.75rem; padding: 1rem; }
     :root.dark .tracker-card { background: var(--surface-2); }
 
-    .grid-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; }
-
     #saveBar {
       position: sticky;
       bottom: 0;
@@ -580,15 +578,6 @@
           </div>
         </details>
 
-        <!-- Trackers -->
-        <details class="section">
-          <summary>
-            <span>Трекеры</span>
-            <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
-          </summary>
-          <div id="trackerContainer" class="body space-y-3"></div>
-        </details>
-
         <!-- Global Proxy -->
         <details class="section">
           <summary>
@@ -707,16 +696,11 @@
 
   <script>
     (function () {
-      const TRACKERS = [
-        'Rutor', 'Megapeer', 'TorrentBy', 'Kinozal', 'NNMClub', 'Bitru', 'Toloka',
-        'Mazepa', 'Rutracker', 'Selezen', 'Lostfilm', 'Animelayer', 'Anidub',
-        'Aniliberty', 'Knaben', 'Anistar', 'Anifilm', 'Leproduction',
-        'Korsars', 'Ultradox', 'Viruseproject', 'Anibelka', 'Rudub', 'SubsPlease'
-      ];
-
+      // Настройки трекеров отсюда переехали на страницу /trackers: там у каждой
+      // строки своя кнопка-шестерёнка, раскрывающая карточку настроек парсера.
+      // Здесь остались только общие для всех списки (disable_trackers и т.п.).
       const loadingEl = document.getElementById('loadingState');
       const formEl = document.getElementById('settingsForm');
-      const trackerEl = document.getElementById('trackerContainer');
       const proxyEl = document.getElementById('proxyContainer');
       const saveBtn = document.getElementById('saveBtn');
       const reloadBtn = document.getElementById('reloadBtn');
@@ -743,45 +727,6 @@
       }
       function escapeHtml(s) {
         return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-      }
-
-      function trackerCard(name, t) {
-        t = t || {};
-        const login = t.login || {};
-        return `
-          <details class="tracker-card" ${t.log || t.useproxy ? 'open' : ''}>
-            <summary class="flex items-center justify-between gap-2 cursor-pointer list-none font-semibold text-gray-900 dark:text-gray-100 select-none">
-              <span class="flex items-center gap-2">
-                <svg class="chevron w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
-                ${name}
-              </span>
-              <span class="text-xs font-normal text-gray-500 dark:text-gray-400 truncate max-w-[60%]">${escapeHtml(t.host || '')}</span>
-            </summary>
-            <div class="mt-3 grid-fields">
-              <div><label class="field-label">host</label><input class="field-input" data-tr="${name}" data-k="host" value="${escapeHtml(t.host || '')}"/></div>
-              <div><label class="field-label">alias</label><input class="field-input" data-tr="${name}" data-k="alias" value="${escapeHtml(t.alias || '')}"/></div>
-              <div><label class="field-label">fetchmode</label>
-                <select class="field-select" data-tr="${name}" data-k="fetchmode">
-                  <option value="" ${!t.fetchmode ? 'selected' : ''}>standard (по умолчанию)</option>
-                  <option value="flaresolverr" ${t.fetchmode === 'flaresolverr' ? 'selected' : ''}>flaresolverr</option>
-                </select>
-              </div>
-              <div>
-                <label class="field-label" title="Пауза между запросами внутри одного прогона парсера. Единственная реально работающая настройка темпа: reqMinute не читается кодом и намеренно здесь не показан (значение из init.yaml при сохранении сохраняется как есть).">parseDelay (мс)</label>
-                <input type="number" class="field-input" data-tr="${name}" data-k="parseDelay" value="${t.parseDelay ?? ''}"/>
-              </div>
-              <div class="checkbox-row"><input type="checkbox" id="cb_${name}_useproxy" data-tr="${name}" data-k="useproxy" ${t.useproxy ? 'checked' : ''}/><label for="cb_${name}_useproxy">useproxy</label></div>
-              <div class="checkbox-row"><input type="checkbox" id="cb_${name}_skip" data-tr="${name}" data-k="insecureSkipVerify" ${t.insecureSkipVerify ? 'checked' : ''}/><label for="cb_${name}_skip">insecureSkipVerify</label></div>
-              <div class="checkbox-row"><input type="checkbox" id="cb_${name}_log" data-tr="${name}" data-k="log" ${t.log ? 'checked' : ''}/><label for="cb_${name}_log">log</label></div>
-              <div><label class="field-label">login.u</label><input class="field-input" data-tr="${name}" data-k="login.u" value="${escapeHtml(login.u || '')}"/></div>
-              <div><label class="field-label">login.p</label><input type="password" class="field-input" data-tr="${name}" data-k="login.p" value="${escapeHtml(login.p || '')}"/></div>
-              <div class="col-span-full"><label class="field-label">cookie</label><input class="field-input" data-tr="${name}" data-k="cookie" value="${escapeHtml(t.cookie || '')}"/></div>
-              <div class="col-span-full">
-                <label class="field-label" title="Переопределяет User-Agent в обычном (не flaresolverr) режиме. Нужен, когда в cookie лежит cf_clearance, скопированный из настоящего браузера: Cloudflare привязывает такую куку к точному UA, которым её выдали.">useragent</label>
-                <input class="field-input" data-tr="${name}" data-k="useragent" value="${escapeHtml(t.useragent || '')}" placeholder="пусто = UA по умолчанию"/>
-              </div>
-            </div>
-          </details>`;
       }
 
       function proxyCard(i, p) {
@@ -837,8 +782,6 @@
             }
           }
         });
-        // Trackers
-        trackerEl.innerHTML = TRACKERS.map(n => trackerCard(n, cfg[n])).join('');
         // Proxies
         const proxies = Array.isArray(cfg.globalproxy) ? cfg.globalproxy : [];
         proxyEl.innerHTML = proxies.map((p, i) => proxyCard(i, p)).join('');
@@ -855,21 +798,6 @@
           else if (el.dataset.type === 'lines') v = el.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
           else v = el.value;
           setByPath(out, path, v);
-        });
-        // Trackers
-        TRACKERS.forEach(name => {
-          const t = out[name] = out[name] || {};
-          t.login = t.login || { u: '', p: '' };
-          trackerEl.querySelectorAll(`[data-tr="${name}"]`).forEach(el => {
-            const k = el.dataset.k;
-            let v;
-            if (el.type === 'checkbox') v = !!el.checked;
-            else if (el.type === 'number') v = el.value === '' ? 0 : Number(el.value);
-            else v = el.value;
-            if (k === 'login.u') t.login.u = v;
-            else if (k === 'login.p') t.login.p = v;
-            else t[k] = v;
-          });
         });
         // Proxies
         const px = [];

@@ -416,6 +416,15 @@ func isListKey(k string) bool {
 	}
 }
 
+// TrackerSettingsByName возвращает секцию настроек трекера по имени секции
+// (Rutor, Kinozal, …) и сообщает, есть ли такая секция вообще. Нужна панели:
+// страница трекеров правит только одну секцию и не должна уметь писать в
+// произвольное место конфига.
+func TrackerSettingsByName(cfg *Config, name string) (*TrackerSettings, bool) {
+	t := trackerByName(cfg, name)
+	return t, t != nil
+}
+
 func trackerByName(cfg *Config, name string) *TrackerSettings {
 	switch name {
 	case "Rutor":

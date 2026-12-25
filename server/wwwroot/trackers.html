@@ -78,6 +78,24 @@
 
     .tk-num { font-variant-numeric: tabular-nums; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 13px; }
 
+    /* Строка трекера и панель его настроек — один узел (.tk-item): автообновление
+     * переписывает только строку, поэтому открытая панель и курсор в поле
+     * переживают перерисовку. Раскрывается панель слайдером — у строки сетки
+     * 0fr → 1fr анимируется, а высоту содержимого считает сам браузер. */
+    .tk-item { display: flex; flex-direction: column; }
+    .tk-panel {
+      display: grid;
+      grid-template-rows: 0fr;
+      transition: grid-template-rows 240ms ease;
+    }
+    .tk-item--open .tk-panel { grid-template-rows: 1fr; }
+    .tk-panel-body { overflow: hidden; min-height: 0; }
+    .tk-panel-card {
+      padding: 16px 20px 18px;
+      border-top: 1px dashed var(--surface-border);
+      background: var(--surface-2);
+    }
+
     /* Below the table's natural width the columns stop being a table and become
      * stacked cards — a five-column grid on a phone is unreadable at any font
      * size, and this page has to be usable from one. */
@@ -89,6 +107,7 @@
       }
       .tk-grid--head { display: none; }
       .tk-actions { justify-content: flex-start !important; }
+      .tk-panel-card { padding: 14px 16px 16px; }
     }
   </style>
 </head>
@@ -150,7 +169,17 @@
       'use strict';
 
       var REFRESH_MS = 30000;
-      var state = { trackers: [], filter: '', busy: {} };
+      // form — панель настроек, открытая сейчас: {name, section, loading,
+      // error, saving, draft}. Одна на страницу: вторая панель закрывает первую.
+      var state = { trackers: [], filter: '', busy: {}, form: null };
+
+      // Узлы строк живут столько же, сколько трекер: render() переписывает
+      // строку только когда она изменилась (rowCache), а не собирает таблицу
+      // заново — иначе автообновление раз в 30 с закрывало бы панель настроек
+      // и сбрасывало набранное в её полях.
+      var items = new Map();
+      var rowCache = new Map();
+      var placeholder = null;
 
       var el = {
         rows: document.getElementById('rows'),
@@ -280,8 +309,13 @@
         return out;
       }
 
+      var GEAR_SVG = '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<circle cx="12" cy="12" r="3.2"/>' +
+        '<path d="M12 3.5v2.2M12 18.3v2.2M4.2 7.9l1.9 1.1M17.9 15l1.9 1.1M4.2 16.1l1.9-1.1M17.9 9l1.9-1.1"/></svg>';
+
       function rowHTML(t) {
         var h = health(t);
+        var openNow = !!(state.form && state.form.name === t.name);
         var cls = 'tk-grid tk-row';
         if (h.attention) cls += ' tk-row--attention';
         if (t.disabled) cls += ' tk-row--muted';
@@ -296,6 +330,11 @@
           '<div>' + lastRunCell(t) + '</div>' +
           '<div class="flex gap-1.5 flex-wrap">' + routeCell(t) + '</div>' +
           '<div class="tk-actions flex gap-1.5 justify-end">' +
+            (t.settings
+              ? '<button type="button" class="tap-target inline-flex items-center justify-center w-9 h-9 rounded-lg border border-gray-300 dark:border-gray-700 text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors" ' +
+                'data-settings="' + esc(t.name) + '" aria-expanded="' + (openNow ? 'true' : 'false') + '" ' +
+                'title="Настройки ' + esc(t.name) + '" aria-label="Настройки ' + esc(t.name) + '">' + GEAR_SVG + '</button>'
+              : '') +
             '<button type="button" class="tap-target inline-flex items-center justify-center w-9 h-9 rounded-lg border border-gray-300 dark:border-gray-700 text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors" ' +
               'data-run="' + esc(t.name) + '"' + (busy ? ' disabled' : '') + ' title="Запустить parse" aria-label="Запустить ' + esc(t.name) + '">' +
               (busy
@@ -328,6 +367,15 @@
           tile('Через браузер', n.flare, 'var(--accent)');
       }
 
+      function buildItem(name) {
+        var item = document.createElement('div');
+        item.className = 'tk-item';
+        item.setAttribute('data-name', name);
+        item.innerHTML = '<div class="tk-grid tk-row"></div>' +
+          '<div class="tk-panel" inert><div class="tk-panel-body"></div></div>';
+        return item;
+      }
+
       function render() {
         var q = state.filter.trim().toLowerCase();
         var list = state.trackers.filter(function (t) { return !q || t.name.indexOf(q) !== -1; });
@@ -341,9 +389,45 @@
         });
 
         el.summary.innerHTML = summaryHTML(state.trackers);
-        el.rows.innerHTML = list.length
-          ? list.map(rowHTML).join('')
-          : '<div class="px-5 py-10 text-center text-sm text-gray-500 dark:text-gray-400">Ничего не найдено</div>';
+
+        var wanted = {};
+        list.forEach(function (t) { wanted[t.name] = true; });
+        items.forEach(function (item, name) {
+          if (wanted[name]) return;
+          if (state.form && state.form.name === name) state.form = null;
+          item.remove();
+          items.delete(name);
+          rowCache.delete(name);
+        });
+
+        if (!list.length) {
+          if (!placeholder) {
+            placeholder = document.createElement('div');
+            placeholder.className = 'px-5 py-10 text-center text-sm text-gray-500 dark:text-gray-400';
+            placeholder.textContent = 'Ничего не найдено';
+          }
+          el.rows.appendChild(placeholder);
+        } else {
+          if (placeholder && placeholder.parentNode) placeholder.remove();
+          list.forEach(function (t, i) {
+            var item = items.get(t.name);
+            if (!item) {
+              item = buildItem(t.name);
+              items.set(t.name, item);
+            }
+            var html = rowHTML(t);
+            if (rowCache.get(t.name) !== html) {
+              var row = item.querySelector('.tk-row');
+              if (row) row.outerHTML = html;
+              else item.insertAdjacentHTML('afterbegin', html);
+              rowCache.set(t.name, html);
+            }
+            // Порядок строк — сортировка по здоровью: узел переносится, а не
+            // пересоздаётся, поэтому панель настроек едет вместе с трекером.
+            var at = el.rows.children[i];
+            if (at !== item) el.rows.insertBefore(item, at || null);
+          });
+        }
         el.note.textContent = q
           ? 'Показано ' + list.length + ' из ' + state.trackers.length
           : 'Обновляется каждые ' + (REFRESH_MS / 1000) + ' с. Запуск вручную не меняет расписание в crontab.';
@@ -375,11 +459,239 @@
           .then(function () { delete state.busy[name]; return load(false); });
       }
 
+      // ------------------------------------------------ настройки трекера --
+      // Настройки правятся здесь же, у строки трекера, и уходят на сервер
+      // одной секцией (/admin/tracker-settings?name=Rutor): весь конфиг на эту
+      // страницу не тянется — в нём пароли прокси, ключи p2p и хеш пароля
+      // администратора, — и обратно не перезаписывается.
+      //
+      // Список полей один: по нему строится форма и по нему же собирается
+      // объект обратно. reqMinute в нём намеренно нет — код его не читает, а
+      // значение из init.yaml приходит в черновике и возвращается как есть.
+      var FIELDS = [
+        { k: 'host', label: 'host', hint: 'Домен трекера, без схемы' },
+        { k: 'alias', label: 'alias', hint: 'Заменяет host в запросах, если задан' },
+        { k: 'fetchmode', label: 'fetchmode', kind: 'select',
+          options: [['', 'standard (по умолчанию)'], ['flaresolverr', 'flaresolverr']] },
+        { k: 'parseDelay', label: 'parseDelay (мс)', kind: 'number',
+          hint: 'Пауза между запросами внутри одного прогона парсера' },
+        { k: 'useproxy', label: 'useproxy', kind: 'checkbox' },
+        { k: 'insecureSkipVerify', label: 'insecureSkipVerify', kind: 'checkbox',
+          hint: 'Не проверять TLS-сертификат' },
+        { k: 'log', label: 'log', kind: 'checkbox' },
+        { k: 'login.u', label: 'login.u' },
+        { k: 'login.p', label: 'login.p', kind: 'password' },
+        { k: 'cookie', label: 'cookie', wide: true },
+        { k: 'useragent', label: 'useragent', wide: true,
+          hint: 'Переопределяет User-Agent в обычном режиме: cf_clearance привязан к тому UA, которым её выдали' }
+      ];
+
+      function getPath(obj, path) {
+        return path.split('.').reduce(function (a, k) { return a == null ? a : a[k]; }, obj);
+      }
+
+      function setPath(obj, path, value) {
+        var parts = path.split('.');
+        var cur = obj;
+        for (var i = 0; i < parts.length - 1; i++) {
+          if (cur[parts[i]] == null || typeof cur[parts[i]] !== 'object') cur[parts[i]] = {};
+          cur = cur[parts[i]];
+        }
+        cur[parts[parts.length - 1]] = value;
+      }
+
+      function fieldHTML(f, val) {
+        var id = 'tkf_' + f.k.replace('.', '_');
+        if (f.kind === 'checkbox') {
+          return '<div class="checkbox-row">' +
+            '<input type="checkbox" id="' + id + '" data-field="' + f.k + '"' + (val ? ' checked' : '') + '/>' +
+            '<label for="' + id + '"' + (f.hint ? ' title="' + esc(f.hint) + '"' : '') + '>' + esc(f.label) + '</label>' +
+            '</div>';
+        }
+        var input;
+        if (f.kind === 'select') {
+          input = '<select class="field-select" id="' + id + '" data-field="' + f.k + '">' +
+            f.options.map(function (o) {
+              return '<option value="' + esc(o[0]) + '"' +
+                (String(val || '') === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
+            }).join('') + '</select>';
+        } else {
+          input = '<input class="field-input" id="' + id + '" data-field="' + f.k + '"' +
+            (f.kind === 'number' ? ' type="number"' : (f.kind === 'password' ? ' type="password"' : '')) +
+            ' value="' + esc(val == null ? '' : val) + '"/>';
+        }
+        return '<div' + (f.wide ? ' class="col-span-full"' : '') + '>' +
+          '<label class="field-label" for="' + id + '"' +
+            (f.hint ? ' title="' + esc(f.hint) + '"' : '') + '>' + esc(f.label) + '</label>' +
+          input + '</div>';
+      }
+
+      function panelHTML() {
+        var f = state.form;
+        if (!f) return '';
+        var head = '<div class="flex items-start justify-between gap-3 flex-wrap mb-3">' +
+          '<div class="min-w-0">' +
+            '<div class="font-semibold text-sm text-gray-900 dark:text-gray-100">Настройки ' + esc(f.name) + '</div>' +
+            '<div class="text-xs text-gray-500 dark:text-gray-400">секция <code class="font-mono">' + esc(f.section) +
+              '</code> в init.yaml</div>' +
+          '</div>' +
+          '<button type="button" class="text-xs text-gray-500 dark:text-gray-400 hover:underline" data-panel-close>Закрыть</button>' +
+        '</div>';
+        if (f.loading) {
+          return '<div class="tk-panel-card">' + head +
+            '<div class="text-sm text-gray-500 dark:text-gray-400">Загрузка настроек…</div></div>';
+        }
+        if (!f.draft) {
+          return '<div class="tk-panel-card">' + head +
+            '<div class="flex items-center gap-3 flex-wrap">' +
+              '<span class="text-sm" style="color:var(--st-err-fg)">' + esc(f.error || 'пустой ответ') + '</span>' +
+              '<button type="button" class="text-xs text-gray-600 dark:text-gray-400 hover:underline" data-panel-retry>Повторить</button>' +
+            '</div></div>';
+        }
+        return '<div class="tk-panel-card">' + head +
+          '<div class="grid-fields">' +
+            FIELDS.map(function (fd) { return fieldHTML(fd, getPath(f.draft, fd.k)); }).join('') +
+          '</div>' +
+          '<div class="mt-4 flex items-center justify-end gap-3 flex-wrap">' +
+            '<span class="text-sm" data-panel-status style="color:var(--st-err-fg)"></span>' +
+            '<button type="button" data-panel-save ' +
+              'class="inline-flex items-center gap-1.5 px-4 h-9 rounded-lg bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed transition-colors"' +
+              (f.saving ? ' disabled' : '') + '>Сохранить</button>' +
+          '</div>' +
+        '</div>';
+      }
+
+      var formSeq = 0;
+
+      function paintPanel() {
+        if (!state.form) return;
+        var item = items.get(state.form.name);
+        if (!item) return;
+        item.querySelector('.tk-panel-body').innerHTML = panelHTML();
+      }
+
+      // loadSettings — сам запрос секции; openSettings — переключение панели.
+      // Разделены, чтобы «Повторить» после ошибки не закрывал панель.
+      function loadSettings(name) {
+        var f = state.form;
+        if (!f || f.name !== name) return;
+        var seq = ++formSeq;
+        f.loading = true;
+        f.error = '';
+        paintPanel();
+        fetch('/admin/tracker-settings?name=' + encodeURIComponent(f.section), { headers: { 'Accept': 'application/json' } })
+          .then(function (r) {
+            return r.json().catch(function () { return {}; })
+              .then(function (b) { return { ok: r.ok, status: r.status, body: b }; });
+          })
+          .then(function (res) {
+            if (state.form !== f || seq !== formSeq) return;
+            if (!res.ok || !res.body.ok) throw new Error(res.body.error || ('HTTP ' + res.status));
+            f.draft = res.body.settings || {};
+            f.loading = false;
+            paintPanel();
+          })
+          .catch(function (e) {
+            if (state.form !== f || seq !== formSeq) return;
+            f.loading = false;
+            f.error = 'Не удалось загрузить настройки: ' + e.message;
+            paintPanel();
+          });
+      }
+
+      function openSettings(name) {
+        var t = null;
+        for (var i = 0; i < state.trackers.length; i++) {
+          if (state.trackers[i].name === name) t = state.trackers[i];
+        }
+        if (!t || !t.settings) return;
+        if (state.form && state.form.name === name) { closeSettings(); return; }
+        closeSettings();
+        var item = items.get(name);
+        if (!item) return;
+        state.form = { name: name, section: t.settings, loading: true, error: '', saving: false, draft: null };
+        var panel = item.querySelector('.tk-panel');
+        var gear = item.querySelector('[data-settings]');
+        if (gear) gear.setAttribute('aria-expanded', 'true');
+        panel.inert = false;
+        // Содержимое кладём до раскрытия: иначе 0fr → 1fr анимируется в пустоту.
+        loadSettings(name);
+        requestAnimationFrame(function () { item.classList.add('tk-item--open'); });
+      }
+
+      function closeSettings() {
+        if (!state.form) return;
+        var item = items.get(state.form.name);
+        state.form = null;
+        formSeq++;
+        if (!item) return;
+        item.classList.remove('tk-item--open');
+        var panel = item.querySelector('.tk-panel');
+        if (panel) panel.inert = true;
+        var gear = item.querySelector('[data-settings]');
+        if (gear) gear.setAttribute('aria-expanded', 'false');
+      }
+
+      function saveSettings() {
+        var f = state.form;
+        if (!f || f.saving || !f.draft) return;
+        var item = items.get(f.name);
+        if (!item) return;
+        // Черновик, а не новый объект: reqMinute и всё, чего нет в форме,
+        // уходит обратно тем, чем пришло.
+        var body = JSON.parse(JSON.stringify(f.draft));
+        FIELDS.forEach(function (fd) {
+          var input = item.querySelector('[data-field="' + fd.k + '"]');
+          if (!input) return;
+          var v;
+          if (fd.kind === 'checkbox') v = !!input.checked;
+          else if (fd.kind === 'number') v = input.value === '' ? 0 : Number(input.value);
+          else v = input.value;
+          setPath(body, fd.k, v);
+        });
+        f.saving = true;
+        var btn = item.querySelector('[data-panel-save]');
+        var status = item.querySelector('[data-panel-status]');
+        if (btn) btn.disabled = true;
+        if (status) status.textContent = '';
+        fetch('/admin/tracker-settings?name=' + encodeURIComponent(f.section), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+          body: JSON.stringify(body)
+        })
+          .then(function (r) {
+            return r.json().catch(function () { return {}; })
+              .then(function (b) { return { ok: r.ok, status: r.status, body: b }; });
+          })
+          .then(function (res) {
+            if (state.form !== f) return;
+            f.saving = false;
+            if (!res.ok || !res.body.ok) throw new Error(res.body.error || ('HTTP ' + res.status));
+            closeSettings();
+            toast(f.name + ': настройки сохранены');
+            load(false);
+          })
+          .catch(function (e) {
+            if (state.form !== f) return;
+            f.saving = false;
+            if (btn) btn.disabled = false;
+            if (status) status.textContent = 'Не сохранилось: ' + e.message;
+          });
+      }
+
       el.filter.addEventListener('input', function () { state.filter = el.filter.value; render(); });
       el.refresh.addEventListener('click', function () { load(true); });
       el.rows.addEventListener('click', function (ev) {
         var btn = ev.target.closest('[data-run]');
-        if (btn && !btn.disabled) run(btn.getAttribute('data-run'));
+        if (btn && !btn.disabled) { run(btn.getAttribute('data-run')); return; }
+        var gear = ev.target.closest('[data-settings]');
+        if (gear) { openSettings(gear.getAttribute('data-settings')); return; }
+        if (ev.target.closest('[data-panel-close]')) { closeSettings(); return; }
+        if (ev.target.closest('[data-panel-save]')) { saveSettings(); return; }
+        if (ev.target.closest('[data-panel-retry]') && state.form) { loadSettings(state.form.name); return; }
+      });
+      el.rows.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape' && state.form) closeSettings();
       });
 
       load(true);

@@ -92,7 +92,8 @@ func TestAuthPathClassification(t *testing.T) {
 	}
 	protected := []string{
 		"/", "/settings", "/stats", "/stats/db", "/stats/trackers", "/trackers",
-		"/docs", "/schedule", "/admin/config", "/admin/update", "/admin/update/apply",
+		"/docs", "/schedule", "/admin/config", "/admin/tracker-settings",
+		"/admin/update", "/admin/update/apply",
 		"/admin/p2p/status", "/admin/backup", "/auth/status", "/api/v1.0/docs",
 		"/api/v1.0/docs/torrents", "/unknown/path",
 	}

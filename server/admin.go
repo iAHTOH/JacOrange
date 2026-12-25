@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 
 	"regexp"
 
+	"jacorange/app"
 	"jacorange/core"
 	"jacorange/cron/bitruapi"
 	"jacorange/cron/knaben"
@@ -1737,6 +1739,60 @@ func (s *Server) handleAdminConfigGet(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(b)
+}
+
+// handleAdminTrackerSettings — настройки одного трекера для страницы /trackers.
+//
+// Страница не тянет и не перезаписывает весь конфиг: в нём пароли глобальных
+// прокси, ключи p2p и прочее, а странице трекеров нужно ровно одно. Имя секции
+// приходит из /stats/parsers, но всё равно проверяется по списку секций
+// app.Config — иначе этот путь стал бы способом записать что угодно в любое
+// место init.yaml.
+//
+// GET  ?name=Rutor → {"ok":true,"name":"Rutor","settings":{…}}
+// POST ?name=Rutor, тело — объект TrackerSettings → сохраняет, перечитывает
+// конфиг и применяет его в рантайме (тем же путём, что и /admin/config).
+func (s *Server) handleAdminTrackerSettings(w http.ResponseWriter, r *http.Request) {
+	if !s.isLocalOrAuthed(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
+		return
+	}
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	cur := s.GetConfig()
+	section, ok := app.TrackerSettingsByName(&cur, name)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "unknown tracker section: " + name})
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name, "settings": section})
+	case http.MethodPost:
+		defer r.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		// Ровно структура секции: опечатка в имени поля — это 400, а не тихая
+		// потеря настройки при сохранении.
+		in := app.TrackerSettings{}
+		dec := json.NewDecoder(bytes.NewReader(body))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&in); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid settings: " + err.Error()})
+			return
+		}
+		*section = in
+		if err := s.writeConfigFile(cur); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "GET/POST only"})
+	}
 }
 
 // handleAdminConfigSave accepts a full config JSON, writes init.yaml atomically,

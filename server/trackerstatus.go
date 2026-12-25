@@ -283,7 +283,12 @@ func jsonInt(m map[string]any, keys ...string) int {
 // TrackerState is one row of /stats/parsers: what the config says, what CF
 // routing is actually doing, and how the last runs went.
 type TrackerState struct {
-	Name      string       `json:"name"`
+	Name string `json:"name"`
+	// Settings — имя секции app.Config, в которой лежат настройки этого
+	// парсера. По нему страница /trackers читает и сохраняет их через
+	// /admin/tracker-settings, не зная ничего о соответствии cron-имени и
+	// секции конфига (у bitruapi своей секции нет, он живёт в Bitru).
+	Settings  string       `json:"settings,omitempty"`
 	Host      string       `json:"host"`
 	Disabled  bool         `json:"disabled"`
 	FetchMode string       `json:"fetchmode,omitempty"`
@@ -433,60 +438,47 @@ var trackerNames = []string{
 	"selezen", "subsplease", "toloka", "torrentby", "ultradox", "viruseproject",
 }
 
-// trackerSettings maps a cron route name to its config section. Explicit rather
-// than reflective so a rename shows up as a compile error.
+// trackerSections maps the cron route name to the app.Config section that holds
+// its settings. Explicit rather than reflective so a rename shows up as a
+// compile error. bitruapi deliberately has no section of its own — it reads
+// cfg.Bitru — so both rows edit Bitru's settings on the trackers page.
+var trackerSections = map[string]string{
+	"anibelka":      "Anibelka",
+	"anidub":        "Anidub",
+	"anifilm":       "Anifilm",
+	"aniliberty":    "Aniliberty",
+	"animelayer":    "Animelayer",
+	"anistar":       "Anistar",
+	"bitru":         "Bitru",
+	"bitruapi":      "Bitru",
+	"kinozal":       "Kinozal",
+	"knaben":        "Knaben",
+	"korsars":       "Korsars",
+	"leproduction":  "Leproduction",
+	"lostfilm":      "Lostfilm",
+	"mazepa":        "Mazepa",
+	"megapeer":      "Megapeer",
+	"nnmclub":       "NNMClub",
+	"rudub":         "Rudub",
+	"rutor":         "Rutor",
+	"rutracker":     "Rutracker",
+	"selezen":       "Selezen",
+	"subsplease":    "SubsPlease",
+	"toloka":        "Toloka",
+	"torrentby":     "TorrentBy",
+	"ultradox":      "Ultradox",
+	"viruseproject": "Viruseproject",
+}
+
+// trackerSettings returns the settings of one cron route. The value comes from
+// app.Config through the same lookup the settings page uses, so there is no
+// second roster of sections to keep in step.
 func trackerSettings(cfg app.Config, name string) app.TrackerSettings {
-	switch name {
-	case "anibelka":
-		return cfg.Anibelka
-	case "anidub":
-		return cfg.Anidub
-	case "anifilm":
-		return cfg.Anifilm
-	case "aniliberty":
-		return cfg.Aniliberty
-	case "animelayer":
-		return cfg.Animelayer
-	case "anistar":
-		return cfg.Anistar
-	case "bitru", "bitruapi":
-		return cfg.Bitru
-	case "kinozal":
-		return cfg.Kinozal
-	case "knaben":
-		return cfg.Knaben
-	case "korsars":
-		return cfg.Korsars
-	case "leproduction":
-		return cfg.Leproduction
-	case "lostfilm":
-		return cfg.Lostfilm
-	case "mazepa":
-		return cfg.Mazepa
-	case "megapeer":
-		return cfg.Megapeer
-	case "nnmclub":
-		return cfg.NNMClub
-	case "rutor":
-		return cfg.Rutor
-	case "rutracker":
-		return cfg.Rutracker
-	case "selezen":
-		return cfg.Selezen
-	case "rudub":
-		return cfg.Rudub
-	case "subsplease":
-		return cfg.SubsPlease
-	case "toloka":
-		return cfg.Toloka
-	case "torrentby":
-		return cfg.TorrentBy
-	case "ultradox":
-		return cfg.Ultradox
-	case "viruseproject":
-		return cfg.Viruseproject
+	ts, _ := app.TrackerSettingsByName(&cfg, trackerSections[name])
+	if ts == nil {
+		return app.TrackerSettings{}
 	}
-	return app.TrackerSettings{}
+	return *ts
 }
 
 func (s *Server) handleStatsParsers(w http.ResponseWriter, r *http.Request) {
@@ -526,6 +518,7 @@ func (s *Server) handleStatsParsers(w http.ResponseWriter, r *http.Request) {
 		ts := trackerSettings(cfg, name)
 		st := TrackerState{
 			Name:      name,
+			Settings:  trackerSections[name],
 			Host:      firstNonEmptyStr(ts.Alias, ts.Host),
 			Disabled:  disabled[name],
 			FetchMode: ts.FetchMode,

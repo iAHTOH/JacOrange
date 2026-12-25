@@ -255,6 +255,11 @@ a:focus-visible {
   resize: vertical;
 }
 
+/* Сетка полей в карточках: столько колонок, сколько влезает, но не уже 220px.
+ * Была копией в settings.html; страница трекеров раскрывает ту же карточку
+ * настроек трекера, поэтому правило стало общим. */
+.grid-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; }
+
 .checkbox-row { display: flex; align-items: center; gap: 0.625rem; padding: 0.5rem 0; }
 .checkbox-row input[type='checkbox'] { width: 1.125rem; height: 1.125rem; accent-color: var(--accent); }
 .checkbox-row label { font-size: 0.875rem; color: var(--text-body); cursor: pointer; }

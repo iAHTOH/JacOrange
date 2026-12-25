@@ -106,6 +106,7 @@
     schedule: '<circle cx="12" cy="13" r="8"></circle><path d="M12 9v4l2.5 1.5M9 2h6"></path>',
     docs: '<path d="M4 5a2 2 0 012-2h13v18H6a2 2 0 01-2-2z"></path><path d="M8 7h7M8 11h5"></path>',
     panel: '<rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M9 4v16"></path>',
+    logout: '<path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"></path><path d="M16 17l5-5-5-5M21 12H9"></path>',
     settings: '<circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 00.3 1.9l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.9-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1A1.7 1.7 0 008 19.4a1.7 1.7 0 00-1.9.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.9 1.7 1.7 0 00-1.5-1H2a2 2 0 110-4h.1A1.7 1.7 0 004.6 8a1.7 1.7 0 00-.3-1.9l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.9.3H9a1.7 1.7 0 001-1.5V2a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.9-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.9V9a1.7 1.7 0 001.5 1H22a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"></path>'
   };
 
@@ -117,7 +118,12 @@
     { group: 'Система' },
     { id: 'schedule', href: '/schedule', label: 'Расписание' },
     { id: 'settings', href: '/settings', label: 'Настройки' },
-    { id: 'docs', href: '/docs', label: 'Документация' }
+    { id: 'docs', href: '/docs', label: 'Документация' },
+    // «Выход» — не страница, а действие сеанса: он существует только когда
+    // панель закрыта входом, поэтому пункт рисуется скрытым, а показывает его
+    // fillStatus() по ответу /auth/status. Скрыт инлайновым стилем, а не
+    // классом: `.app-nav a { display: flex }` специфичнее, чем `.hidden`.
+    { id: 'logout', href: '/logout', label: 'Выход', hidden: true }
   ];
 
   function svg(path, size) {
@@ -143,7 +149,8 @@
       if (item.group) return '<div class="app-nav-title">' + item.group + '</div>';
       var current = item.id === page ? ' aria-current="page"' : '';
       var badge = item.badge ? '<span class="app-badge" data-attention hidden></span>' : '';
-      return '<a href="' + item.href + '"' + current + ' title="' + item.label + '">' +
+      var shown = item.hidden ? ' style="display:none"' : '';
+      return '<a href="' + item.href + '"' + current + ' title="' + item.label + '"' + shown + '>' +
         svg(ICON[item.id], 18) +
         '<span class="app-nav-label">' + item.label + '</span>' + badge + '</a>';
     }).join('');
@@ -226,6 +233,13 @@
     // The one number worth carrying onto every page: how many parsers need a
     // human. Without it a dead tracker stays invisible until someone opens the
     // trackers page or the log.
+    // «Выход» показывается только когда есть из чего выходить: при выключенном
+    // входе сеанса нет, и пункт меню был бы кнопкой без действия. GET /logout
+    // снимает cookie и уводит на форму входа — ссылки достаточно, без JS.
+    fillOne('/auth/status', function (d) {
+      var link = document.querySelector('#appHeader a[href="/logout"]');
+      if (link && d.enabled && d.authenticated) link.style.display = '';
+    });
     fillOne('/stats/parsers', function (d) {
       // The verdict is the server's (`t.health.attention`). This used to
       // re-derive it from the raw run, and it had already drifted from the
