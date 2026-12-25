@@ -130,9 +130,11 @@ type Server struct {
 	live     liveSearchState // on-demand tracker lookups (livesearch.go)
 
 	// p2p is the DHT/spider/federation node, nil when the engine is off.
-	// Set once at startup by main via SetP2P.
-	p2pMu sync.RWMutex
-	p2p   *p2p.Node
+	// Owned by cmd.p2pRunner, which sets and clears it on config reloads;
+	// p2pErr carries the reason the last attempt failed.
+	p2pMu  sync.RWMutex
+	p2p    *p2p.Node
+	p2pErr string
 	// liveOverride substitutes a fake tracker for a real parser in tests.
 	liveOverride map[string]quickSearcher
 

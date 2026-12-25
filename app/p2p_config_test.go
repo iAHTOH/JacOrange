@@ -166,3 +166,66 @@ func TestP2PDurationBareNumberIsSeconds(t *testing.T) {
 		t.Errorf("parseDurationOr(garbage) = %s, want the default", got)
 	}
 }
+
+// A settings block written two different ways but meaning the same thing must
+// compare equal: the reloader rebuilds the P2P node only on a real change, and
+// init.yaml gets rewritten with defaults spelled out all the time.
+func TestP2PEffectiveSame(t *testing.T) {
+	a := P2PSettings{
+		Enable: true,
+		Spider: P2PSpiderSettings{Workers: 0, QueueSize: 0, MetadataTimeout: ""},
+		Federation: P2PFederationSettings{
+			Enable:         true,
+			BootstrapPeers: []string{"BB22", " aa11 ", "aa11"},
+			BundleTTL:      "24h",
+		},
+	}
+	b := P2PSettings{
+		Enable:        true,
+		ListenPort:    DefaultP2PListenPort,
+		MaxPeersCache: DefaultPeersCache,
+		StateDir:      DefaultP2PStateDir,
+		Spider: P2PSpiderSettings{
+			Workers:         DefaultP2PSpiderWorkers,
+			QueueSize:       DefaultP2PSpiderQueue,
+			MaxConcurrent:   DefaultP2PSpiderWorkers,
+			MetadataTimeout: "30s",
+		},
+		Federation: P2PFederationSettings{
+			Enable:            true,
+			BootstrapPeers:    []string{"aa11", "bb22"},
+			PublishInterval:   DefaultPublishInterval.String(),
+			SubscribeInterval: DefaultSubscribeEvery.String(),
+			ItemsPerBundle:    DefaultItemsPerBundle,
+			BundleTTL:         DefaultBundleTTL.String(),
+		},
+	}
+	if !a.Effective().Same(b.Effective()) {
+		t.Fatalf("effective settings differ:\n a=%+v\n b=%+v", a.Effective(), b.Effective())
+	}
+	if a.Effective().Same(a.Effective()) != true {
+		t.Fatal("Effective is not idempotent")
+	}
+
+	// A real change must be seen.
+	c := b
+	c.Spider.Workers = 3
+	if a.Effective().Same(c.Effective()) {
+		t.Error("worker count change went unnoticed")
+	}
+	d := b
+	d.ListenPort = 6882
+	if a.Effective().Same(d.Effective()) {
+		t.Error("listen_port change went unnoticed")
+	}
+	e := b
+	e.Federation.BootstrapPeers = []string{"aa11"}
+	if a.Effective().Same(e.Effective()) {
+		t.Error("bootstrap peer list change went unnoticed")
+	}
+	f := b
+	f.Enable = false
+	if a.Effective().Same(f.Effective()) {
+		t.Error("enable flag change went unnoticed")
+	}
+}

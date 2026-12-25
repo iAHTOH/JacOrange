@@ -34,6 +34,16 @@ func (s *Server) SetP2P(n *p2p.Node) {
 	s.p2pMu.Unlock()
 }
 
+// SetP2PError records why the engine is not up. The status endpoint shows it
+// instead of the bare "engine did not start, see the log": a bind failure or a
+// rejected key is exactly what the operator needs to see on the settings page.
+// An empty string clears it.
+func (s *Server) SetP2PError(msg string) {
+	s.p2pMu.Lock()
+	s.p2pErr = msg
+	s.p2pMu.Unlock()
+}
+
 func (s *Server) p2pNode() *p2p.Node {
 	s.p2pMu.RLock()
 	n := s.p2p
@@ -66,6 +76,12 @@ func (s *Server) p2pDisabledReason() string {
 	case !cfg.Postgres.Enable:
 		return "p2p requires postgres.enable: the btih-keyed schema is what makes a DHT-only torrent storable"
 	default:
+		s.p2pMu.RLock()
+		msg := s.p2pErr
+		s.p2pMu.RUnlock()
+		if msg != "" {
+			return "engine did not start: " + msg
+		}
 		return "engine did not start, see the log"
 	}
 }

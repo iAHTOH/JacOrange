@@ -1,6 +1,7 @@
 package app
 
 import (
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -188,6 +189,84 @@ const (
 	DefaultBundleTTL        = 24 * time.Hour
 	DefaultPeersCache       = 500000
 )
+
+// Effective fills in every default and normalizes what can be spelled in more
+// than one way, so two settings blocks compare equal exactly when they would
+// produce the same engine. The config reloader uses it to tell a real change
+// from init.yaml being rewritten with the same values.
+func (s P2PSettings) Effective() P2PSettings {
+	out := P2PSettings{
+		Enable:        s.Enable,
+		ListenPort:    s.ListenPortOr(),
+		ExternalAddr:  strings.TrimSpace(s.ExternalAddr),
+		MaxPeersCache: s.CacheSize(),
+		StateDir:      s.StateDirPath(),
+		RoutingFile:   strings.TrimSpace(s.RoutingFile),
+		Spider: P2PSpiderSettings{
+			Enable:          s.Spider.Enable,
+			Workers:         s.Spider.WorkersOr(),
+			QueueSize:       s.Spider.QueueLen(),
+			MaxConcurrent:   s.Spider.Concurrent(),
+			MetadataTimeout: s.Spider.MetaTimeout().String(),
+		},
+		Federation: P2PFederationSettings{
+			Enable:            s.Federation.Enable,
+			BootstrapPeers:    normalizedKeys(s.Federation.BootstrapPeers),
+			PublishInterval:   s.Federation.PublishEvery().String(),
+			SubscribeInterval: s.Federation.SubscribeEvery().String(),
+			ItemsPerBundle:    s.Federation.BundleItems(),
+			BundleTTL:         s.Federation.BundleLifetime().String(),
+		},
+	}
+	return out
+}
+
+// Same reports whether two effective settings describe the same engine.
+// BootstrapPeers is a slice, so the struct itself is not comparable.
+func (s P2PSettings) Same(o P2PSettings) bool {
+	if s.Enable != o.Enable || s.ListenPort != o.ListenPort || s.ExternalAddr != o.ExternalAddr ||
+		s.MaxPeersCache != o.MaxPeersCache || s.StateDir != o.StateDir || s.RoutingFile != o.RoutingFile ||
+		s.Spider != o.Spider || s.Federation.Enable != o.Federation.Enable ||
+		s.Federation.PublishInterval != o.Federation.PublishInterval ||
+		s.Federation.SubscribeInterval != o.Federation.SubscribeInterval ||
+		s.Federation.ItemsPerBundle != o.Federation.ItemsPerBundle ||
+		s.Federation.BundleTTL != o.Federation.BundleTTL ||
+		len(s.Federation.BootstrapPeers) != len(o.Federation.BootstrapPeers) {
+		return false
+	}
+	for i := range s.Federation.BootstrapPeers {
+		if s.Federation.BootstrapPeers[i] != o.Federation.BootstrapPeers[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// normalizedKeys lowercases, trims, dedupes and sorts a public key list: the
+// same set of peers written in a different order is the same subscription list.
+func normalizedKeys(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, k := range in {
+		k = strings.ToLower(strings.TrimSpace(k))
+		if k == "" {
+			continue
+		}
+		if _, ok := seen[k]; ok {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
 
 // StateDirPath is where the engine keeps its files.
 func (s P2PSettings) StateDirPath() string {
