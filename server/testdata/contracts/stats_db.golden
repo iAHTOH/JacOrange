@@ -1,5 +1,5 @@
 {
-  "backend": "files",
+  "backend": "postgresql",
   "buckets": 2,
   "bytes": "<normalized>",
   "collectedAt": "<normalized>",

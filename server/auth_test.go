@@ -185,7 +185,6 @@ func TestAuthDefaultPasswordRequiresChange(t *testing.T) {
 	t.Setenv(app.AuthEnvUser, "")
 	t.Setenv(app.AuthEnvPassword, "")
 	cfg := app.DefaultConfig()
-	cfg.Postgres.Enable = false
 	s, dir := newAuthServer(t, cfg)
 	h := authTestHandler(s)
 

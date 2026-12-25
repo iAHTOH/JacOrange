@@ -12,13 +12,11 @@ import (
 
 // /stats/db — how much is stored and how much room it takes.
 //
-// The numbers come from the backend itself: PostgreSQL answers from its own
-// catalogues (pg_database_size, per-table heap and index sizes, exact count(*)
-// per table, a GROUP BY tracker), the file store counts its index and walks
-// Data/fdb. Both are real work — a couple of sequential scans or 131k stat
-// calls — so the answer is cached for a minute: the stats page is polled and
-// refreshed, and "how big is the database" is not a question whose answer
-// changes between two clicks.
+// The numbers come from PostgreSQL catalogues (pg_database_size, per-table
+// heap and index sizes, exact count(*) per table, a GROUP BY tracker). They are
+// real work — a couple of sequential scans — so the answer is cached for a
+// minute: the stats page is polled and refreshed, and "how big is the
+// database" is not a question whose answer changes between two clicks.
 const dbStatsTTL = time.Minute
 
 type dbStatsCache struct {
@@ -70,12 +68,7 @@ func (s *Server) dbStats(ctx context.Context, refresh bool) (storage.StorageStat
 }
 
 // backendName is what the store is, for the places that only need the label.
-func (s *Server) backendName() string {
-	if s.GetConfig().Postgres.Enable {
-		return "postgresql"
-	}
-	return "files"
-}
+func (s *Server) backendName() string { return "postgresql" }
 
 // WarmDBStats fills the cache in the background so the first visit to the
 // stats page does not wait for a count(*): the numbers are ready before anyone

@@ -156,7 +156,6 @@
             <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
           </summary>
           <div class="body grid-fields">
-            <div><label class="field-label">fdbPathLevels</label><input type="number" class="field-input" data-path="fdbPathLevels"/></div>
             <div class="checkbox-row"><input type="checkbox" id="cb_mergeduplicates" data-path="mergeduplicates"/><label for="cb_mergeduplicates">mergeduplicates</label></div>
             <div class="checkbox-row"><input type="checkbox" id="cb_mergenumduplicates" data-path="mergenumduplicates"/><label for="cb_mergenumduplicates">mergenumduplicates</label></div>
             <div><label class="field-label">maxreadfile</label><input type="number" class="field-input" data-path="maxreadfile"/></div>
@@ -166,21 +165,15 @@
         <!-- PostgreSQL -->
         <details class="section">
           <summary>
-            <span>PostgreSQL (вместо файловой базы)</span>
+            <span>PostgreSQL (хранилище)</span>
             <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
           </summary>
           <div class="body space-y-4">
             <p class="text-sm text-gray-500 dark:text-gray-400">
-              При <code>enable: true</code> раздачи хранятся в PostgreSQL, а не в бакетах
-              <code>Data/fdb</code>: схема и индексы создаются при старте, пересборка
-              <code>masterDb.bz</code> и фоновый сброс <code>.gz</code> больше не нужны.
-              Параметры применяются при перезапуске.
+              PostgreSQL — единственное хранилище раздач. Строка подключения обязательна:
+              схема и индексы создаются при старте. Параметры применяются при перезапуске.
             </p>
             <div class="grid-fields">
-              <div class="checkbox-row">
-                <input type="checkbox" id="cb_pg_enable" data-path="postgres.enable"/>
-                <label for="cb_pg_enable" title="Выключено — используется файловая база Data/fdb, как раньше.">enable — хранить в PostgreSQL</label>
-              </div>
               <div>
                 <label class="field-label" title="Строка подключения libpq, напр. postgres://user:pass@localhost:5432/jacorange?sslmode=disable">dsn</label>
                 <input class="field-input" data-path="postgres.dsn" placeholder="postgres://user:pass@localhost:5432/jacorange?sslmode=disable"/>
@@ -202,10 +195,6 @@
           <div class="body grid-fields">
             <div class="checkbox-row"><input type="checkbox" id="cb_log" data-path="log"/><label for="cb_log">log</label></div>
             <div class="checkbox-row"><input type="checkbox" id="cb_logparsers" data-path="logParsers"/><label for="cb_logparsers">logParsers</label></div>
-            <div class="checkbox-row"><input type="checkbox" id="cb_logfdb" data-path="logFdb"/><label for="cb_logfdb">logFdb</label></div>
-            <div><label class="field-label">logFdbRetentionDays</label><input type="number" class="field-input" data-path="logFdbRetentionDays"/></div>
-            <div><label class="field-label">logFdbMaxSizeMb</label><input type="number" class="field-input" data-path="logFdbMaxSizeMb"/></div>
-            <div><label class="field-label">logFdbMaxFiles</label><input type="number" class="field-input" data-path="logFdbMaxFiles"/></div>
           </div>
         </details>
 
@@ -231,8 +220,6 @@
           </summary>
           <div class="body grid-fields">
             <div><label class="field-label">timeStatsUpdate</label><input type="number" class="field-input" data-path="timeStatsUpdate"/></div>
-            <div><label class="field-label">timeSync</label><input type="number" class="field-input" data-path="timeSync"/></div>
-            <div><label class="field-label">timeSyncSpidr</label><input type="number" class="field-input" data-path="timeSyncSpidr"/></div>
           </div>
         </details>
 
@@ -325,20 +312,6 @@
           <div class="body grid-fields">
             <div><label class="field-label">memlimit (МБ, 0 = без лимита)</label><input type="number" class="field-input" data-path="memlimit"/></div>
             <div><label class="field-label">gcpercent</label><input type="number" class="field-input" data-path="gcpercent"/></div>
-          </div>
-        </details>
-
-        <!-- Evercache -->
-        <details class="section">
-          <summary>
-            <span>Evercache</span>
-            <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
-          </summary>
-          <div class="body grid-fields">
-            <div class="checkbox-row"><input type="checkbox" id="cb_ec_enable" data-path="evercache.enable"/><label for="cb_ec_enable">enable</label></div>
-            <div><label class="field-label">validHour</label><input type="number" class="field-input" data-path="evercache.validHour"/></div>
-            <div><label class="field-label">maxOpenWriteTask</label><input type="number" class="field-input" data-path="evercache.maxOpenWriteTask"/></div>
-            <div><label class="field-label">dropCacheTake</label><input type="number" class="field-input" data-path="evercache.dropCacheTake"/></div>
           </div>
         </details>
 
@@ -458,7 +431,7 @@
               трекере, забирает по <code>ut_metadata</code> только info-hash и пишет их в ту же
               таблицу, что и парсеры. <strong>Федерация</strong> обменивается дельтами через
               подписанные Ed25519 записи BEP 44, а сами дельты едут торрентами.
-              Требует <code>postgres.enable</code> — btih-ключ это то, чем адресуется торрент,
+              Работает поверх PostgreSQL: btih-ключ это то, чем адресуется торрент,
               которого не видел ни один трекер. Переключатель <code>enable</code> поднимает и
               гасит узел сразу после сохранения, перезапуск не нужен; смена порта, адреса,
               каталога состояния и интервалов пересобирает узел на месте.

@@ -18,9 +18,9 @@ import (
 	"jacorange/app"
 	"jacorange/background"
 	"jacorange/core"
-	"jacorange/filedb"
 	"jacorange/pgdb"
 	"jacorange/server"
+	"jacorange/storage"
 	"jacorange/tracks"
 )
 
@@ -59,13 +59,6 @@ func cleanOldLogs(logDir string, keepDays int) {
 }
 
 func main() {
-	// Subcommands come before anything else is set up: `maintain` reads the
-	// database files directly and must work when the server cannot start,
-	// which is the case it exists for.
-	if len(os.Args) > 1 && os.Args[1] == "maintain" {
-		os.Exit(runMaintain(os.Args[2:]))
-	}
-
 	cfg, err := app.LoadConfig("init.yaml")
 	if err != nil {
 		log.Fatal(err)
@@ -119,37 +112,20 @@ func main() {
 	// standard request on each known CF-protected site before re-flagging it.
 	core.SetCFAutoPersistFile(filepath.Join("Data", "temp", "cf_auto.json"))
 
-	// Storage backend: PostgreSQL when postgres.enable is set, otherwise the
-	// bucket-file store under Data/fdb. Both satisfy filedb.Storage, so every
-	// handler, parser and background job is backend-agnostic.
-	var db filedb.Storage
-	if cfg.Postgres.Enable {
-		pdb, err := pgdb.New(cfg, "Data")
-		if err != nil {
-			log.Fatalf("postgres: %v", err)
-		}
-		defer pdb.Close()
-		db = pdb
-		log.Printf("storage: postgresql")
-	} else {
-		_ = os.MkdirAll(filepath.Join("Data", "fdb"), 0o755)
-		fdb := filedb.New(cfg, "Data")
-		if err := fdb.RebuildIndexes(); err != nil {
-			log.Fatal(err)
-		}
-		// Persist migrated index immediately so old C# epoch values don't survive restarts.
-		if err := fdb.SaveChangesToFileNow(); err != nil {
-			log.Printf("warning: failed to persist migrated index: %v", err)
-		}
-		db = fdb
-		log.Printf("storage: bucket files (Data/fdb)")
+	// PostgreSQL is the only storage backend and is mandatory at startup.
+	pdb, err := pgdb.Open(cfg, "Data")
+	if err != nil {
+		log.Fatalf("storage: PostgreSQL: %v", err)
 	}
+	defer pdb.Close()
+	db := pdb
+	log.Printf("storage: postgresql")
 	// Контекст с отменой для всех фоновых горутин
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	go db.RunBackgroundJobs(ctx)
-	go background.RunTrackersCron(ctx, db, "Data", cfg.Evercache.Enable && cfg.Evercache.ValidHour <= 0)
+	go background.RunTrackersCron(ctx, db, "Data")
 
 	tracksDB := tracks.New("Data")
 	if err := tracksDB.Load(); err != nil {
@@ -157,14 +133,14 @@ func main() {
 	} else {
 		log.Printf("tracks loaded: %d", tracksDB.Count())
 	}
-	filedb.SetFFProbeLookup(func(magnet string, types []string) []filedb.FFStreamLite {
+	storage.SetFFProbeLookup(func(magnet string, types []string) []storage.FFStreamLite {
 		streams, ok := tracksDB.GetByMagnet(magnet, types, true)
 		if !ok || len(streams) == 0 {
 			return nil
 		}
-		out := make([]filedb.FFStreamLite, 0, len(streams))
+		out := make([]storage.FFStreamLite, 0, len(streams))
 		for _, s := range streams {
-			lite := filedb.FFStreamLite{CodecType: s.CodecType}
+			lite := storage.FFStreamLite{CodecType: s.CodecType}
 			if s.Tags != nil {
 				lite.TagsTitle = s.Tags.Title
 			}
@@ -289,29 +265,12 @@ func main() {
 	core.FlushSessionStore()
 	core.FlushCFAuto()
 
-	// Drain buffered parser/fdb logs so the last few entries hit disk before exit.
+	// Drain buffered parser logs so the last few entries hit disk before exit.
 	core.CloseParserLogs()
-	if f, ok := db.(filedb.FileStore); ok {
-		f.CloseFdbLog()
-	}
 
 	// Shutdown native tracks analyzer (close torrent client)
 	if nativeAnalyzer != nil {
 		nativeAnalyzer.Close()
-	}
-
-	// Flush dirty buckets and save masterDb — файловые операции; в
-	// PostgreSQL всё уже durable, поэтому их просто пропускаем.
-	if f, ok := db.(filedb.FileStore); ok {
-		log.Println("saving database...")
-		if n := f.FlushDirtyBuckets(); n > 0 {
-			log.Printf("flushed %d dirty buckets", n)
-		}
-		if err := f.SaveChangesToFileNow(); err != nil {
-			log.Printf("error saving masterDb: %v", err)
-		} else {
-			log.Println("database saved successfully")
-		}
 	}
 
 	log.Println("jacorange stopped")

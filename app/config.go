@@ -50,7 +50,6 @@ func parseYAMLIntoConfig(text string, cfg *Config) {
 	var currentProxy *ProxySettings
 	section := ""
 	inTrackerLogin := false
-	inEvercache := false
 	inFlareSolverrGo := false
 	inTracksInterval := false
 	inP2PSpider := false
@@ -81,7 +80,6 @@ func parseYAMLIntoConfig(text string, cfg *Config) {
 			currentTracker = trackerByName(cfg, section)
 			currentProxy = nil
 			inTrackerLogin = false
-			inEvercache = false
 			inFlareSolverrGo = false
 			inTracksInterval = false
 			currentListTarget = ""
@@ -153,26 +151,9 @@ func parseYAMLIntoConfig(text string, cfg *Config) {
 			}
 		}
 
-		if section == "evercache" && indent == 2 && strings.Contains(trimmed, ":") {
-			inEvercache = true
-			k, v := splitKV(trimmed)
-			switch k {
-			case "enable":
-				cfg.Evercache.Enable = parseBoolAt("evercache", k, v)
-			case "validHour":
-				cfg.Evercache.ValidHour = parseIntAt("evercache", k, v)
-			case "maxOpenWriteTask":
-				cfg.Evercache.MaxOpenWriteTask = parseIntAt("evercache", k, v)
-			case "dropCacheTake":
-				cfg.Evercache.DropCacheTake = parseIntAt("evercache", k, v)
-			}
-			continue
-		}
 		if section == "postgres" && indent == 2 && strings.Contains(trimmed, ":") {
 			k, v := splitKV(trimmed)
 			switch k {
-			case "enable":
-				cfg.Postgres.Enable = parseBoolAt("postgres", k, v)
 			case "dsn":
 				cfg.Postgres.DSN = unquote(v)
 			case "max_conns":
@@ -368,10 +349,6 @@ func parseYAMLIntoConfig(text string, cfg *Config) {
 			} else if v != "" {
 				currentListTarget = ""
 			}
-			if k == "evercache" {
-				inEvercache = true
-				continue
-			}
 			if k == "flaresolverr_go" {
 				inFlareSolverrGo = true
 				continue
@@ -397,7 +374,6 @@ func parseYAMLIntoConfig(text string, cfg *Config) {
 				cfg.TSURI = append(cfg.TSURI, val)
 			}
 		}
-		_ = inEvercache
 		_ = inFlareSolverrGo
 		_ = inTracksInterval
 	}
@@ -666,16 +642,6 @@ func setConfigKV(cfg *Config, k, v string) {
 		cfg.LogParsers = flag()
 	case "logrequests":
 		cfg.LogRequests = flag()
-	case "logFdb":
-		cfg.LogFdb = flag()
-	case "logFdbRetentionDays":
-		cfg.LogFdbRetentionDays = num()
-	case "logFdbMaxSizeMb":
-		cfg.LogFdbMaxSizeMb = num()
-	case "logFdbMaxFiles":
-		cfg.LogFdbMaxFiles = num()
-	case "fdbPathLevels":
-		cfg.FDBPathLevels = num()
 	case "openstats":
 		cfg.OpenStats = flag()
 	case "opensync":
@@ -698,10 +664,6 @@ func setConfigKV(cfg *Config, k, v string) {
 		cfg.GCPercent = num()
 	case "timeStatsUpdate":
 		cfg.TimeStatsUpdate = num()
-	case "timeSync":
-		cfg.TimeSync = num()
-	case "timeSyncSpidr":
-		cfg.TimeSyncSpidr = num()
 	case "flaresolverr":
 		// Legacy spelling: `flaresolverr: "http://host:8191/v1"`. A scalar URL
 		// is still understood — it sets the endpoint and turns the service on,

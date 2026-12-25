@@ -50,7 +50,6 @@ bundled browser) and the P2P module.
 - [Dev/Maintenance Endpoints](#devmaintenance-endpoints)
 - [Config Hot-Reload](#config-hot-reload)
 - [Search Result Caching](#search-result-caching)
-- [FDB Audit Log](#fdb-audit-log)
 - [Parser Logging](#parser-logging)
 - [Cron Examples](#cron-examples)
 - [Debug and Profiling](#debug-and-profiling)
@@ -125,12 +124,7 @@ trusted_proxies: []          # Reverse-proxy IP/CIDRs trusted for X-Forwarded-Fo
 allowed_origins: []          # Allowed CORS origins; empty = same-origin only
 log: true                    # Enable logging
 logParsers: false            # Global gate for per-tracker parser logs (both must be true)
-logFdb: false                # FDB audit log: JSON Lines per bucket change
-logFdbRetentionDays: 7       # Delete FDB log files older than N days
-logFdbMaxSizeMb: 0           # Max total FDB log size in MB (0 = unlimited)
-logFdbMaxFiles: 0            # Max number of FDB log files (0 = unlimited)
-fdbPathLevels: 2             # Directory nesting depth for bucket files
-maxreadfile: 200             # Cap on bucket files one search may read (0 = no cap)
+maxreadfile: 200             # Cap on index keys one search may read (0 = no cap)
 mergeduplicates: true        # Merge duplicate torrents from different trackers
 mergenumduplicates: true     # Merge numeric ID variations
 openstats: true              # Enable /stats/* endpoints (no auth)
@@ -204,19 +198,17 @@ gcpercent: 50    # Go's GOGC knob: 50 = GC at +50% heap growth (default 50, Go d
 
 **Recommended settings by RAM:**
 
-| VPS RAM | `memlimit` | `gcpercent` | `evercache.maxOpenWriteTask` |
-|---------|-----------|-------------|------------------------------|
-| 1 GB    | `700`     | `20`        | `200`                        |
-| 2 GB    | `1500`    | `30`        | `300`                        |
-| 4 GB+   | `0`       | `50`        | `500`                        |
+| VPS RAM | `memlimit` | `gcpercent` |
+|---------|-----------|-------------|
+| 1 GB    | `700`     | `20`        |
+| 2 GB    | `1500`    | `30`        |
+| 4 GB+   | `0`       | `50`        |
 
 `memlimit: 0` disables the hard cap (Go default behaviour).
 
 `maxreadfile` bounds the cost of a single search: a very broad query can match
-thousands of index keys, and reading every matching bucket off disk is what
-turns one request into a stall. It applies only while reads are actually hitting
-disk — with `evercache.enable: true` **and** `evercache.validHour: 0` (cache
-never expires) the whole working set is in memory and the cap is ignored.
+thousands of index keys, and the cap limits how many of them one request may
+expand (0 = no cap).
 
 ### CloudFlare Bypass (external Byparr / FlareSolverr)
 
@@ -368,21 +360,6 @@ curl -X POST "http://127.0.0.1:9117/admin/update/check"
 curl -X POST "http://127.0.0.1:9117/admin/update/apply"
 ```
 
-### Evercache (In-Memory Bucket Cache)
-
-Keeps recently opened buckets in RAM to reduce disk reads on repeated searches.
-The cache is hard-capped at `maxOpenWriteTask` entries; when full the oldest
-`dropCacheTake` entries are evicted immediately. Stale entries (older than
-`validHour`) are swept every 10 minutes by a background goroutine.
-
-```yaml
-evercache:
-  enable: true               # Enable in-memory caching of buckets
-  validHour: 1               # Cache TTL in hours; entries older than this are evicted
-  maxOpenWriteTask: 500      # Max buckets held in memory (hard cap)
-  dropCacheTake: 100         # How many to evict when the cap is hit
-```
-
 ### On-Demand Search (livesearch)
 
 The index only holds what a parse sweep has already walked past. A client asking
@@ -486,7 +463,6 @@ era, before the native analyzer; `tsuri` still defaults to
 
 ```yaml
 syncapi: "http://other-instance:9117"   # URL of remote JacOrange to sync from
-timeSync: 60                            # Sync interval in seconds
 synctrackers:                           # Sync only these trackers (empty = all)
   - "Rutor"
   - "Kinozal"
@@ -494,7 +470,6 @@ disable_trackers:                       # Never sync these trackers
   - "Mazepa"
 syncsport: true                         # Sync sport torrents
 syncspidr: true                         # Enable spider (metadata-only) sync
-timeSyncSpidr: 60                       # Spider sync interval in seconds
 ```
 
 ### Per-Tracker Settings
@@ -1411,15 +1386,9 @@ to the search page.
 
 ### `GET /jsondb/save`
 
-Manually flush in-memory database to disk (`Data/masterDb.bz`).
-
-```bash
-curl "http://127.0.0.1:9117/jsondb/save"
-# "work" — already saving
-# "ok"   — saved successfully
-```
-
-A daily backup `Data/masterDb_DD-MM-YYYY.bz` is created on each save. Backups older than 3 days are auto-deleted.
+Compatibility endpoint for old clients. PostgreSQL writes are already durable, so
+there is no separate flush; the handler answers `"ok"` (or `"work"`/`"syncapi"`
+for its legacy guards).
 
 ---
 
@@ -1452,83 +1421,16 @@ curl "http://127.0.0.1:9117/dev/findcorrupt?sampleSize=50"
     "nullValue":           { "count": 0, "sample": [] },
     "missingName":         { "count": 12, "sample": [...] },
     "missingOriginalname": { "count": 3, "sample": [...] },
-    "missingTrackerName":  { "count": 0, "sample": [] },
-    "unreadableBucket":    { "count": 1, "sample": [
-      { "fdbKey": "nba20242025:nba20242025",
-        "path":   "Data/fdb/2f/15f214d05799b2719d09831979a7d2",
-        "error":  "filedb: Data/fdb/2f/... holds invalid JSON: unexpected EOF" }
-    ] }
+    "missingTrackerName":  { "count": 0, "sample": [] }
   }
 }
 ```
 
-`unreadableBucket` is the one category that blocks **writes** rather than
-returning bad data: the bucket cannot be decoded, so every save that touches it
-fails. It is reported with the key, the path and the decoder error so the file
-can be found; feed those keys to `/dev/restorebucket` below. Until 2026-10-02
-this scan skipped unreadable files entirely and answered "clean" while a
-tracker was stuck re-reading the same bad bucket on every page.
-
 #### `GET /dev/restorebucket`
 
-Restores unreadable buckets from the daily hard-link snapshots in
-`Data/backup/fdb-DD-MM-YYYY` (see [Database Structure](#database-structure)).
-Local-only, like every `/dev/*` endpoint.
-
-| Parameter | Default | Description |
-|-----------|---------|-------------|
-| `key` | — | Restore one bucket, as `name:originalname` — exactly what `/dev/findcorrupt` prints as `fdbKey` |
-| `all` | `false` | Restore every unreadable bucket; without it the call only reports |
-| `date` | newest | Pick a specific snapshot, `DD-MM-YYYY` |
-| `dry` | `false` | Report the available snapshots without writing anything |
-
-```bash
-# What is damaged, and what can it be restored from? (read-only)
-curl "http://127.0.0.1:9117/dev/restorebucket"
-
-# Restore everything unreadable from the newest snapshot that has it
-curl "http://127.0.0.1:9117/dev/restorebucket?all=1"
-
-# One bucket, from a named day
-curl "http://127.0.0.1:9117/dev/restorebucket?key=nba20242025:nba20242025&date=09-10-2026"
-```
-
-The bare call answers with a plan rather than an action:
-
-```json
-{
-  "ok": true,
-  "unreadable": 1,
-  "damaged": [
-    { "key": "nba20242025:nba20242025",
-      "snapshots": [
-        { "date": "10-10-2026", "path": "Data/backup/fdb-10-10-2026/2f/15f2...", "readable": true, "records": 1 }
-      ] }
-  ],
-  "hint": "add all=1 to restore them, or key=<fdbKey> for one"
-}
-```
-
-`all=1` reports each key separately and returns **HTTP 500** if any of them
-could not be restored, so a partial recovery is not mistaken for a complete
-one:
-
-```json
-{ "ok": true, "unreadable": 1, "restored": 1, "failed": 0,
-  "results": [ { "key": "nba...", "restored": true, "restoredFrom": "10-10-2026", "records": 1 } ] }
-```
-
-Three refusals are deliberate: a restore **will not run while unsaved changes
-are pending** (call `/jsondb/save` first, or the restored file is overwritten by
-the in-memory copy), it **verifies the snapshot reads back** before installing
-it rather than swapping one unreadable file for another, and it installs through
-a temp file plus `rename` — never `cp` over the live path, which would truncate
-in place and destroy the hard-linked snapshot along with it.
-
-**Repair usually needs no endpoint at all.** A damaged bucket is quarantined to
-`<path>.corrupt` by the next save that touches it and rewritten from scratch,
-and the records it held come back on the next sweep. `/dev/restorebucket` is for
-when those records matter sooner than the next full parse.
+Snapshot restore belonged to the removed bucket-file backend. The route stays
+registered and answers **410 Gone** with an explicit `file backend removed`
+error; PostgreSQL backups are made with `pg_dump` / `pg_basebackup`.
 
 #### `GET /dev/removeNullValues`
 
@@ -1784,12 +1686,10 @@ The archive is a `tar.gz` of kilobytes holding `init.yaml`, the scheduler file
 database and rebuilt on a timer, so a restored stale copy would only mislead the
 stats page.
 
-**The database is deliberately not in it.** `Data/fdb` has atomic writes and
-daily snapshots already, and failing both, the parsers put the records back — a
-cold sweep is slow but automatic. Nothing puts `init.yaml` back: the hosts, the
-hand-tuned `parseDelay` values, the crontab's measured timings. Size is the other
-half of the reason: the buckets expand 4.1x when decompressed (measured), so
-2.6M records are not something to move through a browser.
+**The database is deliberately not in it.** PostgreSQL is backed up with
+`pg_dump` / `pg_basebackup`; the records can also be rebuilt by parsers, while
+nothing puts `init.yaml` back — the hosts, hand-tuned `parseDelay` values and
+the crontab's measured timings live only there.
 
 ```bash
 # Settings and state, no credentials
@@ -1902,12 +1802,6 @@ Hot-reloadable settings include: API keys, logging flags, sync settings, stats u
 
 Search endpoints (`/api/v1.0/torrents` and `/api/v2.0/indexers/*/results`) cache results in memory with a 5-minute TTL. Cache hits return an `X-Cache: HIT` header. The cache is keyed by the full query string.
 
-## FDB Audit Log
-
-When `logFdb: true`, every bucket change is logged to `Data/log/fdb.YYYY-MM-dd.log` in JSON Lines format. Each line records the incoming and existing torrent data for the changed entry.
-
-Retention is controlled by `logFdbRetentionDays`, `logFdbMaxSizeMb`, and `logFdbMaxFiles`. Cleanup runs automatically after each masterDb save.
-
 ## Parser Logging
 
 Two-level logging control:
@@ -2014,70 +1908,28 @@ empty. It is a diagnostic convenience, not something to call on a schedule —
 
 ---
 
-## Database Structure
+## Data Directory
+
+Torrents live in PostgreSQL; the local `Data/` directory holds runtime state:
 
 ```
 Data/
-  masterDb.bz               # Gzipped JSON index: key → {fileTime, updateTime, path}
-  masterDb_DD-MM-YYYY.bz    # Daily index backups (auto-created, kept 3 days)
-  fdb/
-    ab/cdef012...            # Bucket files (gzipped JSON): url → torrent object
-  backup/
-    fdb-DD-MM-YYYY/          # Daily data snapshot: hard links to fdb/ + masterDb.bz (kept 3 days)
   cookie/
     <domain>.json            # Per-domain session: login cookie + flare cookie/UA
   temp/
     stats.json               # Pre-computed stats cache
     cf_auto.json             # Domains promoted to flaresolverr by auto-detect (30-day TTL)
     tracker_runs.json        # Last run per tracker per op, behind /trackers
-    <tracker>_taskParse.json         # Page map for parsealltask
-    <tracker>_parseAllCycle.json     # Which sweep cycle each page belongs to
+    <tracker>_taskParse.json # Page map for parsealltask
+    <tracker>_parseAllCycle.json # Which sweep cycle each page belongs to
   log/
     YYYY-MM-DD.log           # Application log (when log: true)
     kinozal.log              # Per-tracker add/update/skip/fail logs
-    fdb.YYYY-MM-dd.log       # FDB audit log: JSON Lines per bucket change
   {tracker}_tasks.json       # Task state for incremental parsers
 ```
 
-Each bucket file key is derived from MD5 of the bucket key (`name:originalname`) split into 2-char prefix directory.
-
-### Backups and snapshots
-
-Two separate things are backed up daily, both on each `/jsondb/save`:
-
-| What | Where | Cost |
-|------|-------|------|
-| The index | `masterDb_DD-MM-YYYY.bz` | A real copy, a few MB |
-| The data | `Data/backup/fdb-DD-MM-YYYY/` | **Hard links** — near zero |
-
-Both keep 3 days. The data snapshot is a mirror of `Data/fdb` built from hard
-links, so three days of a 7 GB database cost a few percent rather than 21 GB:
-the extra directory entries point at the same inodes, and a day's snapshot only
-starts consuming space as the live buckets beneath it are replaced. The index is
-hard-linked into the snapshot directory too, so a restore is self-contained.
-
-**This works only because bucket writes are atomic.** `writeBucket` never
-modifies a bucket in place — it writes a temp file and renames it over the
-target, which swaps the directory entry and leaves the old inode alive wherever
-another link to it exists. Anything that later opens a bucket for writing
-instead of replacing it silently turns every snapshot ever taken into a copy of
-the live data; `TestSnapshotSurvivesABucketRewrite` exists to catch that.
-
-For the same reason, **never restore with `cp`** — it opens the destination and
-truncates it in place, writing through the shared inode into the snapshot as
-well, so the backup is destroyed by the attempt to use it. Use
-[`/dev/restorebucket`](#get-devrestorebucket), which writes a temp file and
-renames.
-
-A snapshot is built under `fdb-DD-MM-YYYY.partial` and the directory is renamed
-into place at the end, so an interrupted snapshot is never mistaken for a
-complete one.
-
-**What this does and does not protect against.** It covers *logical* damage — a
-corrupt bucket, a bad migration, a parser that wrote nonsense — which is what
-has actually happened here. It shares a filesystem with the live data, so it is
-**not** protection against losing the disk; that needs a copy off the box and is
-a separate job that this binary does not do.
+Database backups are standard PostgreSQL backups (`pg_dump` / `pg_basebackup`).
+`/admin/backup` exports settings and local state only.
 
 ### Torrent Object Fields
 
@@ -2158,27 +2010,9 @@ and it offers no progress signal to judge it by. A cancelled run is recorded on
 
 ### Offline integrity check
 
-`/dev/findcorrupt` and `/dev/restorebucket` are HTTP, so they are unavailable in
-the case they are most needed — the database damaged badly enough that the
-process will not start. The same checks run from the command line with no
-listener:
-
-```bash
-jacorange maintain                      # report only; changes nothing
-jacorange maintain --mode=restore       # restore every unreadable bucket
-jacorange maintain --mode=restore --key=<fdbKey> --date=09-10-2026
-```
-
-Run it from the directory holding `init.yaml` and `Data/`. `--mode=report` is
-safe while the server runs; stop the server before restoring, since a running
-parser can rewrite the bucket underneath you. Exit code 1 means something is
-still damaged.
-
-The report tells a snapshot that **exists** from one that is **readable** —
-those are different facts and only the second restores anything. A bucket and
-its snapshot share an inode until the bucket is next written, so a tool that
-writes one in place damages both at once; JacOrange never does that, but `cp` onto
-a live bucket would.
+The old offline `jacorange maintain` command was part of the bucket-file backend
+and is gone. For PostgreSQL use standard tools such as `pg_dump` and `psql` to
+check and restore data.
 
 ---
 

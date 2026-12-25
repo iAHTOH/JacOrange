@@ -67,23 +67,19 @@ func (s *Server) handleAdminP2PStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // p2pDisabledReason tells the operator why there is no node instead of just
-// "off": the engine needs both p2p.enable and postgres.enable.
+// "off".
 func (s *Server) p2pDisabledReason() string {
 	cfg := s.GetConfig()
-	switch {
-	case !cfg.P2P.Enable:
+	if !cfg.P2P.Enable {
 		return "p2p.enable is false"
-	case !cfg.Postgres.Enable:
-		return "p2p requires postgres.enable: only the PostgreSQL store can hold a torrent no tracker knows (internal/p2p)"
-	default:
-		s.p2pMu.RLock()
-		msg := s.p2pErr
-		s.p2pMu.RUnlock()
-		if msg != "" {
-			return "engine did not start: " + msg
-		}
-		return "engine did not start, see the log"
 	}
+	s.p2pMu.RLock()
+	msg := s.p2pErr
+	s.p2pMu.RUnlock()
+	if msg != "" {
+		return "engine did not start: " + msg
+	}
+	return "engine did not start, see the log"
 }
 
 // handleAdminP2PPortCheck asks the DHT how it sees this node and reports

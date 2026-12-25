@@ -44,16 +44,11 @@ allowed_origins: []
 
 # ── Database ──────────────────────────────────────────────────────────────────
 
-# Directory nesting depth for bucket files under Data/fdb/
-# 2 (default) creates Data/fdb/ab/cdef...  — recommended for large databases
-# 1 creates Data/fdb/a/abcd...
-fdbPathLevels: 2
-
 # Merge duplicate entries for the same title from different trackers
 mergeduplicates: true
 mergenumduplicates: true
 
-# Max number of bucket files read concurrently during a search
+# Max number of index keys read during one search (0 = no cap)
 maxreadfile: 200
 
 # ── Logging ───────────────────────────────────────────────────────────────────
@@ -62,16 +57,8 @@ maxreadfile: 200
 log: true
 # Verbose per-request debug log for parsers
 logParsers: false
-# Log every FileDB read/write operation
-logFdb: false
 
 # Per-tracker parse logs are written to Data/log/<tracker>.log
-# Delete log files older than N days (0 = keep forever)
-logFdbRetentionDays: 7
-# Max total size of all log files in MB (0 = unlimited)
-logFdbMaxSizeMb: 100
-# Max number of log files per tracker (0 = unlimited)
-logFdbMaxFiles: 0
 
 # ── API access ────────────────────────────────────────────────────────────────
 
@@ -109,22 +96,6 @@ timeStatsUpdate: 90
 
 memlimit: 0
 gcpercent: 50
-
-# ── In-memory bucket cache (Evercache) ────────────────────────────────────────
-# Keeps recently opened buckets in memory to reduce disk reads on searches.
-# The cache is capped at maxOpenWriteTask entries; when full the oldest
-# dropCacheTake entries are evicted. Stale entries (older than validHour) are
-# swept periodically by the background evercache cron.
-#
-#   validHour        — cache TTL in hours; entries older than this are evicted
-#   maxOpenWriteTask — max buckets held in memory (reduce to 200-300 on 1 GB VPS)
-#   dropCacheTake    — how many buckets to evict when the cap is hit
-
-evercache:
-  enable: true
-  validHour: 1
-  maxOpenWriteTask: 500
-  dropCacheTake: 100
 
 # ── Torznab XML (Sonarr / Radarr / Prowlarr) ─────────────────────────────────
 #   enable       — serve Torznab XML at /torznab/api,
@@ -226,32 +197,21 @@ auth:
   login: "admin"
   password_hash: ""
 
-# ── PostgreSQL storage ───────────────────────────────────────────────────────
-# With enable: true torrents live in PostgreSQL instead of the bucket files
-# under Data/fdb. On startup jacorange creates the schema and indexes itself
-# (including CREATE EXTENSION IF NOT EXISTS pg_trgm) and seeds the table from an
-# existing Data/fdb on the first run, so an upgrade keeps its data.
+# ── PostgreSQL storage (обязательно) ─────────────────────────────────────────
+# PostgreSQL — единственное хранилище. Без dsn или при недоступной базе
+# приложение не стартует. Схема и индексы (включая pg_trgm) создаются при
+# старте автоматически.
 #
-#   dsn       — standard libpq connection string
-#   max_conns — pgxpool size (0 = 4 × CPU)
-#
-# While enabled, masterDb.bz is no longer rebuilt and the .gz buckets are no
-# longer flushed in the background: every write goes straight to PostgreSQL.
-#
-#   postgres:
-#     enable: true
-#     dsn: "postgres://user:pass@localhost:5432/jacorange?sslmode=disable"
-#     max_conns: 15
+#   dsn       — стандартная строка подключения libpq
+#   max_conns — размер pgxpool (0 = 4 × CPU)
 
 postgres:
-  enable: false
   dsn: ""
   max_conns: 15
 
 # ── Hybrid P2P node (see internal/p2p) ────────────────────────────────────────
 # The local DHT participant, the ut_metadata spider and the BEP 44 federation.
-# Needs postgres.enable: only the info-hash-keyed schema can hold a torrent no
-# tracker indexes. external_addr is what the outside world sees ("host:port");
+# Uses the PostgreSQL info-hash-keyed schema. external_addr is what the outside world sees ("host:port");
 # it is also the &x.pe= hint put into the magnets handed to clients, so a
 # client can reach this node even when every tracker is blocked.
 
@@ -282,10 +242,6 @@ p2p:
 
 # URL of the remote instance, e.g. "http://192.168.1.10:9117"
 syncapi: ""
-# Sync interval in seconds
-timeSync: 60
-# Spider (metadata-only) sync interval in seconds
-timeSyncSpidr: 60
 # Include sport torrents in sync
 syncsport: true
 # Enable spider mode (only url/sid/pir, lighter payload)

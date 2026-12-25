@@ -39,7 +39,7 @@ func JackettSearchWith(src storage.BucketSource, p storage.SearchParams) (storag
 	isSerial = mapCategory(isSerial, p.CategoryRaw)
 
 	// `t` arrives owned: OpenRead returns a deep-copy bucket per call (see
-	// filedb/evercache.go:ecGet), so each torrent map is unique to this
+	// old file-backend cache: ecGet), so each torrent map is unique to this
 	// search. Storing it directly avoids cloning every result — saves ~50
 	// allocations per torrent × thousands of search hits.
 	add := func(t storage.TorrentDetails) {
@@ -843,7 +843,7 @@ func trackerAllowed(cfg app.Config, name string) bool {
 }
 
 func limitReads(cfg app.Config) bool {
-	return !cfg.Evercache.Enable || cfg.Evercache.ValidHour > 0
+	return cfg.MaxReadFile > 0
 }
 
 func limitKeysMap(cfg app.Config, keys map[string]struct{}) []string {

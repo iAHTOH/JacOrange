@@ -70,11 +70,6 @@ gcpercent: 50             # GOGC knob
 timeStatsUpdate: 90       # seconds
 syncapi: ""               # remote instance
 
-evercache:                # in-memory buckets
-  enable: true            # on
-  validHour: 1            # TTL hours
-  maxOpenWriteTask: 500   # cap
-
 tracksinterval:           # minutes
   task0: 180              # primary
   task1: 60               # secondary
@@ -111,9 +106,6 @@ Rutor:                    # 11 categories
 	}
 	if cfg.SyncAPI != "" {
 		t.Errorf("SyncAPI = %q, want empty", cfg.SyncAPI)
-	}
-	if !cfg.Evercache.Enable || cfg.Evercache.ValidHour != 1 || cfg.Evercache.MaxOpenWriteTask != 500 {
-		t.Errorf("Evercache = %+v, want {true 1 500 …}", cfg.Evercache)
 	}
 	if cfg.TracksInterval.Task0 != 180 || cfg.TracksInterval.Task1 != 60 {
 		t.Errorf("TracksInterval = %+v, want {180 60}", cfg.TracksInterval)
@@ -275,9 +267,6 @@ func TestParseYAMLIntoConfigWarningsNameTheSection(t *testing.T) {
 listenport: 91l7
 log: yes
 
-evercache:
-  validHour: two
-
 tracksinterval:
   task0: ninety
 
@@ -297,7 +286,6 @@ Kinozal:
 	for _, want := range []string{
 		`listenport: "91l7"`,
 		`log: "yes"`,
-		`evercache.validHour: "two"`,
 		`tracksinterval.task0: "ninety"`,
 		`flaresolverr_go.headless: "1"`,
 		`Rutor.parseDelay: "700O"`,
@@ -322,9 +310,6 @@ func TestParseYAMLIntoConfigSilentOnValidInput(t *testing.T) {
 listenport: 9117          # port
 log: true                 # on
 synctrackers: []
-evercache:
-  enable: true
-  validHour: 1
 Rutor:
   host: "https://rutor.is"
   parseDelay: 7000
@@ -581,5 +566,76 @@ listenport: 9117
 	parseYAMLIntoConfig(MarshalYAML(off), &backOff)
 	if backOff.Torznab.Enable {
 		t.Error("torznab.enable: false did not survive a save")
+	}
+}
+
+// Old init.yaml files carried the file-backend knobs (evercache, fdb paths and
+// audit logs), sync timers and postgres.enable. They must keep loading without
+// warnings/errors, while a fresh write drops all of them.
+func TestLegacyStorageKeysAreIgnoredAndNotWrittenBack(t *testing.T) {
+	const legacy = `---
+synctime: 120
+timeSync: 120
+timeSyncSpidr: 90
+  maxOpenWriteTask: 500
+  dropCacheTake: 100
+evercacheMaxMB: 1024
+evercacheTTL: 60
+fdbPathLevels: 2
+logFdb: true
+logFdbRetentionDays: 7
+logFdbMaxSizeMb: 100
+logFdbMaxFiles: 5
+postgres:
+  enable: false
+  dsn: "postgres://user:pass@localhost:5432/jacorange?sslmode=disable"
+  max_conns: 9
+listenport: 9117
+Rutor:
+  host: "https://rutor.is"
+  parseDelay: 7000
+`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "init.yaml")
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var cfg Config
+	var err error
+	logOut := captureLog(t, func() { cfg, err = LoadConfig(path) })
+	if err != nil {
+		t.Fatalf("LoadConfig(legacy) failed: %v", err)
+	}
+	if logOut != "" {
+		t.Errorf("legacy file-backend keys produced warnings:\n%s", logOut)
+	}
+	if cfg.ListenPort != 9117 || cfg.Postgres.DSN != "postgres://user:pass@localhost:5432/jacorange?sslmode=disable" || cfg.Postgres.MaxConns != 9 {
+		t.Errorf("live settings were not parsed: port=%d postgres=%+v", cfg.ListenPort, cfg.Postgres)
+	}
+	if cfg.Rutor.Host != "https://rutor.is" || cfg.Rutor.ParseDelay != 7000 {
+		t.Errorf("tracker settings were not parsed: %+v", cfg.Rutor)
+	}
+
+	out := MarshalYAML(cfg)
+	lowerOut := strings.ToLower(out)
+	for _, gone := range []string{
+		"synctime", "timesync", "timesyncspidr",
+		"evercache", "evercachemaxmb", "evercachettl",
+		"maxopenwritetask", "dropcachetake", "validhour",
+		"fdbpathlevels", "logfdb",
+	} {
+		if strings.Contains(lowerOut, gone) {
+			t.Errorf("obsolete key %q is still written to init.yaml:\n%s", gone, out)
+		}
+	}
+	if strings.Contains(out, "postgres:\n  enable:") {
+		t.Errorf("postgres.enable is still written to init.yaml:\n%s", out)
+	}
+	if !strings.Contains(out, "dsn:") || !strings.Contains(out, "max_conns: 9") {
+		t.Errorf("PostgreSQL connection settings were lost on write-back:\n%s", out)
+	}
+	if strings.Contains(lowerOut, "synctrackers:") && strings.Contains(lowerOut, "evercache") {
+		t.Fatal("sanity check failed")
 	}
 }

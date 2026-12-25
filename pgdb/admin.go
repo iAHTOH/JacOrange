@@ -10,9 +10,8 @@ import (
 // The diagnostics endpoints work with either backend: where the file backend
 // inspects a bucket file, the PostgreSQL backend asks the same question in SQL.
 
-// RunBackgroundJobs keeps the in-memory indexes warm. The file backend needs
-// this loop to flush dirty buckets and persist masterDb.bz; here the only job
-// is refreshing the index caches from the table.
+// RunBackgroundJobs keeps the in-memory indexes warm by refreshing the index
+// caches from the table.
 func (db *DB) RunBackgroundJobs(ctx context.Context) {
 	db.OrderedMasterEntries()
 	log.Printf("pgdb: index cache warm (%d buckets)", len(db.masterEntries()))
@@ -136,7 +135,7 @@ func (db *DB) FindCorrupt(sampleSize int) map[string]any {
 
 // FindDuplicateKeys reports buckets whose two aliases (name and original name)
 // collapsed into the same search string — the same anomaly the file backend
-// looks for in masterDb keys.
+// looks for in index keys.
 func (db *DB) FindDuplicateKeys(tracker string, excludeNumeric bool) map[string]any {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()

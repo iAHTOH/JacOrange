@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"jacorange/app"
-	"jacorange/filedb"
 	"jacorange/internal/p2p"
 	"jacorange/pgdb"
 	"jacorange/server"
@@ -27,7 +26,7 @@ const (
 // while both switches are on, and it is rebuilt only when a setting it read at
 // construction actually changed.
 func decideP2P(running bool, applied app.P2PSettings, cfg app.Config) p2pAction {
-	want := cfg.P2P.Enable && cfg.Postgres.Enable
+	want := cfg.P2P.Enable
 	switch {
 	case !want && running:
 		return p2pStop
@@ -50,7 +49,7 @@ func decideP2P(running bool, applied app.P2PSettings, cfg app.Config) p2pAction 
 // reads its settings once, in p2p.New.
 type p2pRunner struct {
 	parent context.Context
-	db     filedb.Storage
+	db     *pgdb.DB
 	srv    *server.Server
 	logf   func(string, ...any)
 
@@ -61,7 +60,7 @@ type p2pRunner struct {
 	applied app.P2PSettings // effective settings of the running node
 }
 
-func newP2PRunner(parent context.Context, db filedb.Storage, srv *server.Server, logf func(string, ...any)) *p2pRunner {
+func newP2PRunner(parent context.Context, db *pgdb.DB, srv *server.Server, logf func(string, ...any)) *p2pRunner {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
@@ -96,10 +95,10 @@ func (r *p2pRunner) Running() bool {
 }
 
 func (r *p2pRunner) startLocked(cfg app.Config) {
-	pdb, _ := r.db.(*pgdb.DB)
+	pdb := r.db
 	if pdb == nil {
-		r.srv.SetP2PError("p2p requires postgres.enable")
-		r.logf("p2p: отключён — хранилище не PostgreSQL")
+		r.srv.SetP2PError("p2p store is not initialised")
+		r.logf("p2p: отключён — хранилище не инициализировано")
 		return
 	}
 	eff := cfg.P2P.Effective()
@@ -134,8 +133,8 @@ func (r *p2pRunner) stopLocked() {
 	if r.node == nil {
 		return
 	}
-	if pdb, ok := r.db.(*pgdb.DB); ok {
-		pdb.SetPeerHint(nil)
+	if r.db != nil {
+		r.db.SetPeerHint(nil)
 	}
 	r.srv.SetP2P(nil)
 	r.cancel()

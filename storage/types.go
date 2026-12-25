@@ -9,7 +9,7 @@ import "time"
 // сохраняют парсеры, поиск и HTTP-обработчики.
 type TorrentDetails map[string]any
 
-// TorrentInfo — метаданные bucket-ключа в индексе masterDb.
+// TorrentInfo — метаданные bucket-ключа в индексе корзин.
 type TorrentInfo struct {
 	UpdateTime time.Time `json:"updateTime"`
 	FileTime   int64     `json:"fileTime"`

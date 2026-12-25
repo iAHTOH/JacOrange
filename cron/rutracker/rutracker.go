@@ -548,7 +548,7 @@ func (p *Parser) Parse(ctx context.Context, page int) (ParseResult, error) {
 	res := ParseResult{Status: "ok", PerCategory: map[string]int{}}
 	seenURLs := map[string]struct{}{} // cross-category duplicate tracking
 	catErrors := 0
-	log.Printf("rutracker: starting parse, %d categories, masterDb=%d entries", len(firstPageCats), len(p.DB.MasterEntries()))
+	log.Printf("rutracker: starting parse, %d categories, %d index entries", len(firstPageCats), len(p.DB.MasterEntries()))
 	for i, cat := range firstPageCats {
 		items, err := p.parsePage(ctx, cat, page)
 		if errors.Is(err, errCFChallenge) {

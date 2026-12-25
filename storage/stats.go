@@ -3,9 +3,8 @@ package storage
 import "context"
 
 // StorageStats is the database card of the stats page: how much is stored and
-// how much room it takes. Each backend answers from what it has — PostgreSQL
-// from its own catalogues (pg_database_size, per-table sizes, per-tracker
-// counts), the file store from the index in memory and a walk of Data/fdb.
+// how much room it takes, answered by PostgreSQL from its own catalogues
+// (pg_database_size, per-table sizes, per-tracker counts).
 type StorageStats struct {
 	Backend  string `json:"backend"`            // "postgresql" | "files"
 	Version  string `json:"version,omitempty"`  // backend version, postgres only

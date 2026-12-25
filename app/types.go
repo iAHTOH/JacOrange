@@ -21,13 +21,6 @@ type ProxySettings struct {
 	List          []string `json:"list"`
 }
 
-type Evercache struct {
-	Enable           bool `json:"enable"`
-	ValidHour        int  `json:"validHour"`
-	MaxOpenWriteTask int  `json:"maxOpenWriteTask"`
-	DropCacheTake    int  `json:"dropCacheTake"`
-}
-
 // TorznabSettings governs the Torznab XML endpoints only (Sonarr, Radarr,
 // Prowlarr). The Jackett JSON endpoint at /api/v2.0/indexers/<x>/results is
 // unaffected by it and has no switch, because it predates this and clients
@@ -65,11 +58,9 @@ type TrackerSettings struct {
 	Login      LoginSettings `json:"login"`
 }
 
-// PostgresSettings selects the PostgreSQL storage backend. With Enable false
-// (the default) jacorange keeps using the bucket-file store under Data/fdb, so an
-// existing installation upgrades without touching init.yaml.
+// PostgresSettings holds the PostgreSQL connection settings (the only
+// storage backend).
 type PostgresSettings struct {
-	Enable bool `json:"enable"`
 	// DSN is a standard libpq connection string, e.g.
 	// postgres://user:pass@localhost:5432/jacorange?sslmode=disable
 	DSN string `json:"dsn"`
@@ -196,7 +187,7 @@ func (s UpdateSettings) Interval() time.Duration {
 // to, so a torrent no tracker ever handed us can still be found by info-hash,
 // by name on the DHT and through the search API.
 //
-// Meaningless without postgres.enable: the btih-keyed schema is what makes a
+// The btih-keyed PostgreSQL schema is what makes a
 // torrent no tracker knows about storable and searchable at all.
 type P2PSettings struct {
 	Enable bool `json:"enable"`
@@ -514,11 +505,6 @@ type Config struct {
 	Log                       bool                 `json:"log"`
 	LogParsers                bool                 `json:"logParsers"`
 	LogRequests               bool                 `json:"logRequests"`
-	LogFdb                    bool                 `json:"logFdb"`
-	LogFdbRetentionDays       int                  `json:"logFdbRetentionDays"`
-	LogFdbMaxSizeMb           int                  `json:"logFdbMaxSizeMb"`
-	LogFdbMaxFiles            int                  `json:"logFdbMaxFiles"`
-	FDBPathLevels             int                  `json:"fdbPathLevels"`
 	OpenStats                 bool                 `json:"openstats"`
 	OpenSync                  bool                 `json:"opensync"`
 	OpenSyncV1                bool                 `json:"opensync_v1"`
@@ -531,11 +517,8 @@ type Config struct {
 	MaxReadFile               int                  `json:"maxreadfile"`
 	MemLimitMB                int                  `json:"memlimit"`
 	GCPercent                 int                  `json:"gcpercent"`
-	Evercache                 Evercache            `json:"evercache"`
 	Torznab                   TorznabSettings      `json:"torznab"`
 	TimeStatsUpdate           int                  `json:"timeStatsUpdate"`
-	TimeSync                  int                  `json:"timeSync"`
-	TimeSyncSpidr             int                  `json:"timeSyncSpidr"`
 	Tracks                    bool                 `json:"tracks"`
 	TracksMod                 int                  `json:"tracksmod"`
 	TracksDelay               int                  `json:"tracksdelay"`
@@ -544,7 +527,7 @@ type Config struct {
 	TracksCategory            string               `json:"trackscategory"` // Deprecated: TorrServer category, unused by native analyzer (kept for init.yaml back-compat)
 	TracksInterval            TracksIntervalConfig `json:"tracksinterval"`
 	TSURI                     []string             `json:"tsuri"`           // Deprecated: TorrServer URLs, unused since native analyzer (kept for init.yaml back-compat)
-	Postgres                  PostgresSettings     `json:"postgres"`        // PostgreSQL storage backend (Enable false → bucket files)
+	Postgres                  PostgresSettings     `json:"postgres"`        // PostgreSQL storage backend
 	P2P                       P2PSettings          `json:"p2p"`             // DHT participant + metadata spider + BEP 44 federation
 	LiveSearch                LiveSearchSettings   `json:"livesearch"`      // On-demand tracker search for queries the index does not hold
 	FlareSolverr              FlareSolverrSettings `json:"flaresolverr"`    // External Byparr / FlareSolverr service
@@ -580,63 +563,58 @@ type Config struct {
 
 func DefaultConfig() Config {
 	return Config{
-		ListenIP:            "any",
-		ListenPort:          9117,
-		Scheduler:           false,
-		SchedulerFile:       "crontab",
-		MergeDuplicates:     true,
-		MergeNumDuplicates:  true,
-		FDBPathLevels:       2,
-		OpenStats:           true,
-		OpenSync:            true,
-		OpenSyncV1:          false,
-		Web:                 true,
-		DisableTrackers:     []string{},
-		SyncSport:           true,
-		SyncSpidr:           true,
-		MaxReadFile:         200,
-		GCPercent:           50,
-		Evercache:           Evercache{Enable: true, ValidHour: 1, MaxOpenWriteTask: 500, DropCacheTake: 100},
-		Torznab:             TorznabSettings{Enable: true, EnrichTitles: true},
-		TimeStatsUpdate:     90,
-		TimeSync:            60,
-		TimeSyncSpidr:       60,
-		Tracks:              false,
-		TracksDelay:         20000,
-		TracksAttempt:       5,
-		TracksCategory:      "jacorange",
-		TracksInterval:      TracksIntervalConfig{Task0: 180, Task1: 60},
-		TSURI:               []string{"http://127.0.0.1:8090"},
-		LogFdbRetentionDays: 7,
-		Postgres:            PostgresSettings{Enable: false, MaxConns: 15},
-		LiveSearch:          LiveSearchSettings{Enable: false, TimeoutMs: DefaultLiveSearchTimeoutMs, CacheSeconds: DefaultLiveSearchCacheSeconds},
-		FlareSolverr:        FlareSolverrSettings{Enable: true, URL: DefaultFlareSolverrURL, MaxTimeout: DefaultFlareSolverrMaxTimeout},
-		Update:              UpdateSettings{Enable: false, CheckInterval: DefaultUpdateCheckInterval.String(), Docker: true},
-		Auth:                AuthSettings{Enable: true, Login: AuthDefaultLogin},
-		Rutor:               TrackerSettings{Host: "https://rutor.is", ReqMinute: 8, ParseDelay: 7000},
-		Megapeer:            TrackerSettings{Host: "https://megapeer.vip", ReqMinute: 8, ParseDelay: 7000},
-		TorrentBy:           TrackerSettings{Host: "https://torrent.by", ReqMinute: 8, ParseDelay: 7000, InsecureSkipVerify: true},
-		Kinozal:             TrackerSettings{Host: "https://kinozal.guru", ReqMinute: 8, ParseDelay: 7000},
-		NNMClub:             TrackerSettings{Host: "https://nnmclub.to", ReqMinute: 8, ParseDelay: 7000},
-		Bitru:               TrackerSettings{Host: "https://bitru.org", ReqMinute: 8, ParseDelay: 7000},
-		Toloka:              TrackerSettings{Host: "https://toloka.to", ReqMinute: 8, ParseDelay: 7000},
-		Mazepa:              TrackerSettings{Host: "https://mazepa.to", ReqMinute: 8, ParseDelay: 7000},
-		Rutracker:           TrackerSettings{Host: "https://rutracker.org", ReqMinute: 8, ParseDelay: 7000},
-		Selezen:             TrackerSettings{Host: "https://use.selezen.club", ReqMinute: 8, ParseDelay: 7000},
-		Lostfilm:            TrackerSettings{Host: "https://www.lostfilm.tv", ReqMinute: 8, ParseDelay: 7000},
-		Animelayer:          TrackerSettings{Host: "https://animelayer.ru", ReqMinute: 8, ParseDelay: 7000},
-		Anidub:              TrackerSettings{Host: "https://tr.anidub.com", ReqMinute: 8, ParseDelay: 7000},
-		Aniliberty:          TrackerSettings{Host: "https://aniliberty.top", ReqMinute: 8, ParseDelay: 7000},
-		Knaben:              TrackerSettings{Host: "https://api.knaben.org", ReqMinute: 8, ParseDelay: 7000},
-		Anistar:             TrackerSettings{Host: "https://anistar.org", ReqMinute: 8, ParseDelay: 7000},
-		Anifilm:             TrackerSettings{Host: "https://anifilm.pro", ReqMinute: 8, ParseDelay: 7000},
-		Leproduction:        TrackerSettings{Host: "https://www.le-production.tv", ReqMinute: 8, ParseDelay: 7000},
-		Korsars:             TrackerSettings{Host: "https://korsars.pro", ReqMinute: 8, ParseDelay: 7000},
-		Ultradox:            TrackerSettings{Host: "https://ultradox.vip", ReqMinute: 8, ParseDelay: 7000},
-		Viruseproject:       TrackerSettings{Host: "https://viruseproject.tv", ReqMinute: 8, ParseDelay: 7000},
-		Anibelka:            TrackerSettings{Host: "https://anibelka.com", ReqMinute: 8, ParseDelay: 7000},
-		SubsPlease:          TrackerSettings{Host: "https://subsplease.org", ReqMinute: 30, ParseDelay: 1000},
-		Rudub:               TrackerSettings{Host: "https://rudub.world", ReqMinute: 8, ParseDelay: 7000},
-		GlobalProxy:         []ProxySettings{{Pattern: `\.onion`, List: []string{"socks5://127.0.0.1:9050"}}},
+		ListenIP:           "any",
+		ListenPort:         9117,
+		Scheduler:          false,
+		SchedulerFile:      "crontab",
+		MergeDuplicates:    true,
+		MergeNumDuplicates: true,
+		OpenStats:          true,
+		OpenSync:           true,
+		OpenSyncV1:         false,
+		Web:                true,
+		DisableTrackers:    []string{},
+		SyncSport:          true,
+		SyncSpidr:          true,
+		MaxReadFile:        200,
+		GCPercent:          50,
+		Torznab:            TorznabSettings{Enable: true, EnrichTitles: true},
+		TimeStatsUpdate:    90,
+		Tracks:             false,
+		TracksDelay:        20000,
+		TracksAttempt:      5,
+		TracksCategory:     "jacorange",
+		TracksInterval:     TracksIntervalConfig{Task0: 180, Task1: 60},
+		TSURI:              []string{"http://127.0.0.1:8090"},
+		Postgres:           PostgresSettings{MaxConns: 15},
+		LiveSearch:         LiveSearchSettings{Enable: false, TimeoutMs: DefaultLiveSearchTimeoutMs, CacheSeconds: DefaultLiveSearchCacheSeconds},
+		FlareSolverr:       FlareSolverrSettings{Enable: true, URL: DefaultFlareSolverrURL, MaxTimeout: DefaultFlareSolverrMaxTimeout},
+		Update:             UpdateSettings{Enable: false, CheckInterval: DefaultUpdateCheckInterval.String(), Docker: true},
+		Auth:               AuthSettings{Enable: true, Login: AuthDefaultLogin},
+		Rutor:              TrackerSettings{Host: "https://rutor.is", ReqMinute: 8, ParseDelay: 7000},
+		Megapeer:           TrackerSettings{Host: "https://megapeer.vip", ReqMinute: 8, ParseDelay: 7000},
+		TorrentBy:          TrackerSettings{Host: "https://torrent.by", ReqMinute: 8, ParseDelay: 7000, InsecureSkipVerify: true},
+		Kinozal:            TrackerSettings{Host: "https://kinozal.guru", ReqMinute: 8, ParseDelay: 7000},
+		NNMClub:            TrackerSettings{Host: "https://nnmclub.to", ReqMinute: 8, ParseDelay: 7000},
+		Bitru:              TrackerSettings{Host: "https://bitru.org", ReqMinute: 8, ParseDelay: 7000},
+		Toloka:             TrackerSettings{Host: "https://toloka.to", ReqMinute: 8, ParseDelay: 7000},
+		Mazepa:             TrackerSettings{Host: "https://mazepa.to", ReqMinute: 8, ParseDelay: 7000},
+		Rutracker:          TrackerSettings{Host: "https://rutracker.org", ReqMinute: 8, ParseDelay: 7000},
+		Selezen:            TrackerSettings{Host: "https://use.selezen.club", ReqMinute: 8, ParseDelay: 7000},
+		Lostfilm:           TrackerSettings{Host: "https://www.lostfilm.tv", ReqMinute: 8, ParseDelay: 7000},
+		Animelayer:         TrackerSettings{Host: "https://animelayer.ru", ReqMinute: 8, ParseDelay: 7000},
+		Anidub:             TrackerSettings{Host: "https://tr.anidub.com", ReqMinute: 8, ParseDelay: 7000},
+		Aniliberty:         TrackerSettings{Host: "https://aniliberty.top", ReqMinute: 8, ParseDelay: 7000},
+		Knaben:             TrackerSettings{Host: "https://api.knaben.org", ReqMinute: 8, ParseDelay: 7000},
+		Anistar:            TrackerSettings{Host: "https://anistar.org", ReqMinute: 8, ParseDelay: 7000},
+		Anifilm:            TrackerSettings{Host: "https://anifilm.pro", ReqMinute: 8, ParseDelay: 7000},
+		Leproduction:       TrackerSettings{Host: "https://www.le-production.tv", ReqMinute: 8, ParseDelay: 7000},
+		Korsars:            TrackerSettings{Host: "https://korsars.pro", ReqMinute: 8, ParseDelay: 7000},
+		Ultradox:           TrackerSettings{Host: "https://ultradox.vip", ReqMinute: 8, ParseDelay: 7000},
+		Viruseproject:      TrackerSettings{Host: "https://viruseproject.tv", ReqMinute: 8, ParseDelay: 7000},
+		Anibelka:           TrackerSettings{Host: "https://anibelka.com", ReqMinute: 8, ParseDelay: 7000},
+		SubsPlease:         TrackerSettings{Host: "https://subsplease.org", ReqMinute: 30, ParseDelay: 1000},
+		Rudub:              TrackerSettings{Host: "https://rudub.world", ReqMinute: 8, ParseDelay: 7000},
+		GlobalProxy:        []ProxySettings{{Pattern: `\.onion`, List: []string{"socks5://127.0.0.1:9050"}}},
 	}
 }

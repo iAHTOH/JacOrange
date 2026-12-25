@@ -21,10 +21,9 @@ func newTestDB(t *testing.T) *DB {
 		t.Skip("JACORANGE_PG_DSN is not set — skipping PostgreSQL integration test")
 	}
 	cfg := app.DefaultConfig()
-	cfg.Postgres.Enable = true
 	cfg.Postgres.DSN = dsn
 	cfg.Postgres.MaxConns = 5
-	db, err := New(cfg, t.TempDir())
+	db, err := Open(cfg, t.TempDir())
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

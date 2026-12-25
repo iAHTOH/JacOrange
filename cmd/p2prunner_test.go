@@ -6,9 +6,8 @@ import (
 	"jacorange/app"
 )
 
-func p2pTestConfig(enable, pgEnable bool, mutate func(*app.P2PSettings)) app.Config {
+func p2pTestConfig(enable bool, mutate func(*app.P2PSettings)) app.Config {
 	var cfg app.Config
-	cfg.Postgres.Enable = pgEnable
 	cfg.P2P.Enable = enable
 	if mutate != nil {
 		mutate(&cfg.P2P)
@@ -21,8 +20,8 @@ func p2pTestConfig(enable, pgEnable bool, mutate func(*app.P2PSettings)) app.Con
 // this policy exists for: enable flipped to true, the config was hot-reloaded
 // and the status page kept saying "engine did not start".
 func TestDecideP2PStartsOnEnable(t *testing.T) {
-	off := p2pTestConfig(false, true, nil)
-	on := p2pTestConfig(true, true, nil)
+	off := p2pTestConfig(false, nil)
+	on := p2pTestConfig(true, nil)
 
 	if a := decideP2P(false, app.P2PSettings{}, on); a != p2pStart {
 		t.Fatalf("enable flipped on with no node running: got %v, want start", a)
@@ -33,10 +32,9 @@ func TestDecideP2PStartsOnEnable(t *testing.T) {
 	if a := decideP2P(false, app.P2PSettings{}, off); a != p2pNoop {
 		t.Fatalf("off and stopped: got %v, want noop", a)
 	}
-	// The engine needs PostgreSQL: flipping it on with the file backend must
-	// not even try to build a node.
-	if a := decideP2P(false, app.P2PSettings{}, p2pTestConfig(true, false, nil)); a != p2pNoop {
-		t.Fatalf("enable without postgres: got %v, want noop", a)
+	// PostgreSQL is mandatory now, so p2p.enable alone is enough to start.
+	if a := decideP2P(false, app.P2PSettings{}, p2pTestConfig(true, nil)); a != p2pStart {
+		t.Fatalf("enable alone: got %v, want start", a)
 	}
 }
 
@@ -44,7 +42,7 @@ func TestDecideP2PStartsOnEnable(t *testing.T) {
 // settings page saves the whole file on every change, and rebuilding the DHT
 // node rebinds the UDP port and re-bootstraps.
 func TestDecideP2PNoRestartOnSameSettings(t *testing.T) {
-	cfg := p2pTestConfig(true, true, func(p *app.P2PSettings) {
+	cfg := p2pTestConfig(true, func(p *app.P2PSettings) {
 		p.ListenPort = 6881
 		p.Spider.Workers = 4
 		p.Federation.BootstrapPeers = []string{"aa11"}
@@ -54,7 +52,7 @@ func TestDecideP2PNoRestartOnSameSettings(t *testing.T) {
 	}
 
 	// Defaults spelled out explicitly are the same settings too.
-	explicit := p2pTestConfig(true, true, func(p *app.P2PSettings) {
+	explicit := p2pTestConfig(true, func(p *app.P2PSettings) {
 		p.ListenPort = 6881
 		p.Spider.Workers = 4
 		p.Spider.MetadataTimeout = "30s"
@@ -68,7 +66,7 @@ func TestDecideP2PNoRestartOnSameSettings(t *testing.T) {
 // Settings the node read once, in p2p.New, need a rebuild; the spider and
 // federation switches are read at construction too.
 func TestDecideP2PRestartsOnChangedSettings(t *testing.T) {
-	baseCfg := p2pTestConfig(true, true, func(p *app.P2PSettings) {
+	baseCfg := p2pTestConfig(true, func(p *app.P2PSettings) {
 		p.ListenPort = 6881
 		p.Spider.Enable = true
 	})

@@ -182,7 +182,7 @@ func (db *DB) LastUpdateDB() string {
 
 // RebuildIndexes forces the in-memory index caches to be rebuilt from the
 // table. There is nothing to walk on disk — this is the equivalent of the file
-// backend's masterDb rebuild.
+// in-memory index rebuild.
 func (db *DB) RebuildIndexes() error {
 	m, err := db.queryMaster()
 	if err != nil {

@@ -1,8 +1,7 @@
 // Package pgdb is the PostgreSQL backend for jacorange's torrent store.
 //
 // It implements storage.Store, so the HTTP API, the Torznab/Jackett
-// endpoints, the parsers and the background jobs work unchanged regardless of
-// which backend is configured (`postgres.enable` in init.yaml).
+// endpoints, the parsers and the background jobs share one storage contract.
 //
 // # Design notes
 //
@@ -82,24 +81,33 @@ func (db *DB) SetPeerHint(fn func() string) {
 	db.peerHintMu.Unlock()
 }
 
-// New connects to PostgreSQL, runs the schema migrations and returns a ready
-// store. dataDir is only used for auxiliary files that stay on disk (parser
-// task files, logs, tracks).
-func New(cfg app.Config, dataDir string) (*DB, error) {
+// Open connects to PostgreSQL, verifies the connection, runs the schema
+// migrations and returns a ready store. dataDir is only used for auxiliary
+// files that stay on disk (parser task files, logs, tracks). PostgreSQL is the
+// only storage backend, so an empty DSN or an unreachable server is a startup
+// error with a clear diagnostic.
+func Open(cfg app.Config, dataDir string) (*DB, error) {
 	dsn := cfg.Postgres.DSN
 	if dsn == "" {
-		return nil, fmt.Errorf("pgdb: postgres.dsn is empty")
+		return nil, fmt.Errorf("pgdb: postgres.dsn is empty — PostgreSQL connection is required")
 	}
 	poolCfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
-		return nil, fmt.Errorf("pgdb: parse dsn: %w", err)
+		return nil, fmt.Errorf("pgdb: parse postgres.dsn: %w", err)
 	}
 	if cfg.Postgres.MaxConns > 0 {
 		poolCfg.MaxConns = int32(cfg.Postgres.MaxConns)
 	}
 	pool, err := pgxpool.NewWithConfig(context.Background(), poolCfg)
 	if err != nil {
-		return nil, fmt.Errorf("pgdb: connect: %w", err)
+		return nil, fmt.Errorf("pgdb: create PostgreSQL pool: %w", err)
+	}
+	pingCtx, cancelPing := context.WithTimeout(context.Background(), 10*time.Second)
+	err = pool.Ping(pingCtx)
+	cancelPing()
+	if err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("pgdb: connect to PostgreSQL: %w", err)
 	}
 	db := &DB{
 		cfg:     cfg,
@@ -123,6 +131,11 @@ func New(cfg app.Config, dataDir string) (*DB, error) {
 	}
 	log.Printf("pgdb: connected (max_conns=%d)", poolCfg.MaxConns)
 	return db, nil
+}
+
+// New is kept as a compatibility wrapper around Open.
+func New(cfg app.Config, dataDir string) (*DB, error) {
+	return Open(cfg, dataDir)
 }
 
 // legacyMigrateTimeout is how long the startup migration may take when it has

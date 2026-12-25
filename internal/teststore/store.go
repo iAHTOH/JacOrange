@@ -519,12 +519,8 @@ func (s *Store) StorageStats(ctx context.Context) (storage.StorageStats, error) 
 	if n > 0 {
 		bytes = 1
 	}
-	backend := "files"
-	if s.GetConfig().Postgres.Enable {
-		backend = "postgresql"
-	}
 	return storage.StorageStats{
-		Backend:     backend,
+		Backend:     "postgresql",
 		Torrents:    n,
 		Buckets:     n,
 		Bytes:       bytes,

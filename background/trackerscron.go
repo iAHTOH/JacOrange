@@ -19,10 +19,7 @@ import (
 var trRe = regexp.MustCompile(`tr=([^&]+)`)
 var nestedAnnounceRe = regexp.MustCompile(`[^/]+/[^/]+/announce`)
 
-func RunTrackersCron(ctx context.Context, db storage.Store, dataDir string, enabled bool) {
-	if !enabled {
-		return
-	}
+func RunTrackersCron(ctx context.Context, db storage.Store, dataDir string) {
 	select {
 	case <-ctx.Done():
 		return

@@ -823,17 +823,13 @@
       };
 
       // Сколько записей в базе и сколько она занимает: числа приходят из
-      // самого хранилища (/stats/db) — PostgreSQL считает их по каталогу,
-      // файловая база по индексу и обходу Data/fdb.
+      // PostgreSQL-каталогов через /stats/db.
       const renderDBStats = (db) => {
         const host = elements.dbStatsHost;
         if (!host) return;
         if (!db) { host.innerHTML = ''; return; }
 
-        const isPG = db.backend === 'postgresql';
-        const backend = isPG
-          ? ['PostgreSQL', db.version, db.database].filter(Boolean).join(' · ')
-          : 'Файловая база · Data/fdb';
+        const backend = ['PostgreSQL', db.version, db.database].filter(Boolean).join(' · ');
         const num = (n) => (state.fullNumbers ? formatNumberFull(n) : formatNumber(n));
 
         const box = (label, value, hint) => `
@@ -846,12 +842,10 @@
 
         const boxes = [
           box('Записей', num(db.torrents), 'Уникальных раздач (по info-hash)'),
-          box(isPG ? 'Источников' : 'Бакетов', num(isPG ? (db.sources || 0) : (db.buckets || 0)),
-            isPG ? 'Строк «раздача × трекер»' : 'Файлов-бакетов в Data/fdb'),
-          box('Занято', formatBytes(db.bytes),
-            isPG ? 'Размер базы со всеми индексами' : 'Data/fdb вместе с masterDb.bz')
+          box('Источников', num(db.sources || 0), 'Строк «раздача × трекер»'),
+          box('Занято', formatBytes(db.bytes), 'Размер базы со всеми индексами')
         ];
-        if (isPG && db.indexBytes) {
+        if (db.indexBytes) {
           boxes.push(box('Индексы', formatBytes(db.indexBytes), 'Из них индексы: trgm, btree, gin'));
         }
 

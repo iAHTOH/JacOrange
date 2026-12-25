@@ -18,7 +18,7 @@ type MergeResult struct {
 
 // MergeTorrent performs per-field comparison between existing and incoming torrent data.
 // If existing is nil, the torrent is treated as new.
-// Port of C# FileDB.AddOrUpdate per-field comparison logic.
+// Port of the C# AddOrUpdate per-field comparison logic.
 //
 // "Quiet" updates (sid, pir, createTime) do NOT touch updateTime — they won't
 // propagate via sync until the next significant change. This avoids flooding

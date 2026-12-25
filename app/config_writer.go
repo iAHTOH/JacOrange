@@ -23,7 +23,6 @@ func MarshalYAML(cfg Config) string {
 	b.WriteString("\n")
 
 	// DB / merge
-	writeScalar(&b, "fdbPathLevels", cfg.FDBPathLevels)
 	writeScalar(&b, "mergeduplicates", cfg.MergeDuplicates)
 	writeScalar(&b, "mergenumduplicates", cfg.MergeNumDuplicates)
 	b.WriteString("\n")
@@ -34,10 +33,6 @@ func MarshalYAML(cfg Config) string {
 	writeScalar(&b, "log", cfg.Log)
 	writeScalar(&b, "logParsers", cfg.LogParsers)
 	writeScalar(&b, "logRequests", cfg.LogRequests)
-	writeScalar(&b, "logFdb", cfg.LogFdb)
-	writeScalar(&b, "logFdbRetentionDays", cfg.LogFdbRetentionDays)
-	writeScalar(&b, "logFdbMaxSizeMb", cfg.LogFdbMaxSizeMb)
-	writeScalar(&b, "logFdbMaxFiles", cfg.LogFdbMaxFiles)
 	b.WriteString("\n")
 
 	// API access
@@ -49,8 +44,6 @@ func MarshalYAML(cfg Config) string {
 
 	// Stats/sync timing
 	writeScalar(&b, "timeStatsUpdate", cfg.TimeStatsUpdate)
-	writeScalar(&b, "timeSync", cfg.TimeSync)
-	writeScalar(&b, "timeSyncSpidr", cfg.TimeSyncSpidr)
 	b.WriteString("\n")
 
 	// Sync
@@ -80,17 +73,8 @@ func MarshalYAML(cfg Config) string {
 	writeList(&b, "tsuri", cfg.TSURI)
 	b.WriteString("\n")
 
-	// Evercache
-	b.WriteString("evercache:\n")
-	writeIndented(&b, 2, "enable", cfg.Evercache.Enable)
-	writeIndented(&b, 2, "validHour", cfg.Evercache.ValidHour)
-	writeIndented(&b, 2, "maxOpenWriteTask", cfg.Evercache.MaxOpenWriteTask)
-	writeIndented(&b, 2, "dropCacheTake", cfg.Evercache.DropCacheTake)
-	b.WriteString("\n")
-
 	// PostgreSQL storage backend
 	b.WriteString("postgres:\n")
-	writeIndented(&b, 2, "enable", cfg.Postgres.Enable)
 	writeIndented(&b, 2, "dsn", cfg.Postgres.DSN)
 	writeIndented(&b, 2, "max_conns", cfg.Postgres.MaxConns)
 	b.WriteString("\n")

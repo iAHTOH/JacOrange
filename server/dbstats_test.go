@@ -48,7 +48,7 @@ func (c *countingStore) StorageStats(ctx context.Context) (storage.StorageStats,
 
 func dbStatsServer(store *countingStore) *Server {
 	return &Server{
-		Config: app.Config{Postgres: app.PostgresSettings{Enable: true}},
+		Config: app.Config{},
 		DB:     store,
 	}
 }
@@ -111,8 +111,8 @@ func TestStatsDBWithoutStatsSource(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if got.Backend != "files" {
-		t.Fatalf("backend = %q, want files", got.Backend)
+	if got.Backend != "postgresql" {
+		t.Fatalf("backend = %q, want postgresql", got.Backend)
 	}
 }
 
