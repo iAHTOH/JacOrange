@@ -193,7 +193,8 @@ func shouldFallbackToIndex(path, accept string) bool {
 func isBrandAsset(name string) bool {
 	lower := strings.ToLower(filepath.ToSlash(name))
 	switch lower {
-	case "img/favicon.ico", "img/jacorange.png", "img/jacorange-social-preview.png":
+	case "img/favicon.ico", "img/favicon.svg", "img/apple-touch-icon.png",
+		"img/jacorange.png", "img/jacorange-social-preview.png":
 		return true
 	}
 	return strings.HasPrefix(lower, "img/icon-")
