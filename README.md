@@ -2,7 +2,7 @@
 
 A multi-tracker torrent aggregator in a single Go binary. 25 parsers cover 24
 trackers — mostly Russian and Ukrainian, plus one English-language anime release
-group — feeding one flat-file database behind search, sync and stats APIs, with
+group — feeding one database behind search, sync and stats APIs, with
 a Jackett-compatible endpoint for clients that expect one.
 
 Three things it does that a plain indexer proxy does not:
@@ -25,6 +25,17 @@ Ported from the C# project [jacred](https://github.com/jacred-fdb/jacred) and
 still compatible with it, but no longer a translation of it: the Cloudflare
 stack, the authorization handling and the parser dashboard are specific to this
 port.
+
+## Origin and license
+
+JacOrange is a fork of [jacred-go](https://github.com/trinity-aml/jacred-go),
+itself a port of the C# project [jacred](https://github.com/jacred-fdb/jacred).
+The license is the GNU General Public License v3; `LICENSE` is the original text
+of the upstream project, unchanged, and stays that way — this fork is
+distributed under the same terms. What the fork changes: the storage engine
+(PostgreSQL keyed by info-hash instead of the bucket files), the Cloudflare
+solver (an external service speaking the FlareSolverr protocol instead of a
+bundled browser) and the P2P module.
 
 ## Table of Contents
 
