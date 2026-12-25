@@ -185,17 +185,18 @@ jobs:
             ${{ steps.img.outputs.name }}:${{ env.RELEASE_TAG }}
             ${{ steps.img.outputs.name }}:latest
 
-      # A freshly pushed package is private: anonymous `docker pull` would be
-      # refused and the update button in a container could not pull anything.
-      # Try to open it right away; if the token is not allowed to, the warning
-      # says where the one switch lives.
-      - name: Make the package public
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The container pulls the image with no credentials at all, so the check
+      # below logs out of ghcr.io and pulls anonymously — exactly what a NAS or
+      # a home server will do. A private package fails this step (warning, not
+      # error: the release itself is fine) and says where the switch lives.
+      # Changing visibility needs a user token with write:packages, which the
+      # workflow token is not, so it cannot be fixed from here.
+      - name: Verify the image can be pulled anonymously
         run: |
-          if gh api --method PATCH "/user/packages/container/${{ steps.img.outputs.package }}" \
-               -f visibility=public >/dev/null 2>&1; then
-            echo "ghcr.io package ${{ steps.img.outputs.package }} is public"
+          docker logout ghcr.io >/dev/null 2>&1 || true
+          cfg=$(mktemp -d)
+          if DOCKER_CONFIG="$cfg" docker pull "${{ steps.img.outputs.name }}:${{ env.RELEASE_TAG }}" >/dev/null; then
+            echo "${{ steps.img.outputs.name }} is public"
           else
-            echo "::warning::could not set ghcr.io/${{ steps.img.outputs.package }} public — open Profile → Packages → ${{ steps.img.outputs.package }} → Package settings → Change visibility → Public"
+            echo "::warning::${{ steps.img.outputs.name }} is not anonymously pullable — Profile → Packages → ${{ steps.img.outputs.package }} → Package settings → Change visibility → Public"
           fi

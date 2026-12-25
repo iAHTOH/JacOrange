@@ -266,6 +266,25 @@ How an update is applied depends on where the process runs:
   `group_add: ["<docker gid>"]`. The compose project directory and `/data` must
   be bind mounts — the helper reads the compose file by its host path and
   reports progress through `/data/.ota-status`.
+
+  The release workflow publishes a public multi-arch image on every tag,
+  `ghcr.io/iahtoh/jacorange:<tag>` and `:latest`, with the version stamped
+  from the tag, so the whole setup is:
+
+  ```yaml
+  services:
+    jacorange:
+      image: ghcr.io/iahtoh/jacorange:latest
+      volumes:
+        - /srv/jacorange:/data
+        - /var/run/docker.sock:/var/run/docker.sock
+      group_add: ["<gid of /var/run/docker.sock>"]   # stat -c %g /var/run/docker.sock
+  ```
+
+  With that in place the "Установить" button in the panel (or
+  `POST /admin/update/apply`) does the whole update: pull, recreate, restart —
+  nothing to do by hand. Reference the image by `:latest` (not by a pinned
+  tag), otherwise `compose pull` fetches the same version again.
 * **On a host** (binary): the executable is replaced in place and the process
   re-executes itself (same PID, systemd sees no restart).
 * **In a container without the socket**: nothing to replace — the panel only

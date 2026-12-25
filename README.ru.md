@@ -262,6 +262,25 @@ jacorange умеет обновляться из релизов `iAHTOH/JacOrang
   пользователя контейнера — например `group_add: ["<gid docker>"]`. Каталог
   compose-проекта и `/data` должны быть bind-mount'ами: helper читает compose
   по хостовому пути и пишет прогресс в `/data/.ota-status`.
+
+  Workflow релиза на каждый тег публикует публичный multi-arch образ
+  `ghcr.io/iahtoh/jacorange:<тег>` и `:latest` с версией из тега, так что
+  вся настройка — это:
+
+  ```yaml
+  services:
+    jacorange:
+      image: ghcr.io/iahtoh/jacorange:latest
+      volumes:
+        - /srv/jacorange:/data
+        - /var/run/docker.sock:/var/run/docker.sock
+      group_add: ["<gid /var/run/docker.sock>"]   # stat -c %g /var/run/docker.sock
+  ```
+
+  После этого кнопка «Установить» в панели (или `POST /admin/update/apply`)
+  делает всё сама: pull, пересоздание, перезапуск — руками ничего не нужно.
+  Ссылаться надо на `:latest` (а не на закреплённый тег), иначе `compose pull`
+  притащит ту же версию ещё раз.
 * **Хост** (бинарник): исполняемый файл заменяется на месте, процесс
   перезапускает себя через exec(2) (PID тот же, systemd перезапуска не видит).
 * **Контейнер без сокета**: заменять нечего — панель только сообщает, что
