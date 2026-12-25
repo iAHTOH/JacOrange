@@ -22,6 +22,7 @@ type (
 	StorageStats   = storage.StorageStats
 	StorageTable   = storage.StorageTable
 	StorageTracker = storage.StorageTracker
+	TrackerStats   = storage.TrackerStats
 	StatsSource    = storage.StatsSource
 	BucketSource   = storage.BucketSource
 )

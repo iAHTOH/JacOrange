@@ -104,3 +104,36 @@ func TestFileStorageStatsHonoursContext(t *testing.T) {
 		t.Fatal("StorageStats finished a full walk with a cancelled context")
 	}
 }
+
+// StatsByTracker counts the tracker's rows across buckets and returns the
+// carrying keys sorted — the same shape the PostgreSQL SQL aggregation gives.
+func TestFileStatsByTracker(t *testing.T) {
+	dir := t.TempDir()
+	db := New(app.DefaultConfig(), dir)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for key, bucket := range map[string]map[string]TorrentDetails{
+		"альфа:alpha": {
+			"https://lostfilm.example/1": {"trackerName": "lostfilm", "url": "https://lostfilm.example/1", "title": "Альфа", "name": "Альфа", "magnet": "magnet:?xt=urn:btih:1", "createTime": now, "updateTime": now, "types": []string{"serial"}},
+			"https://lostfilm.example/2": {"trackerName": "LostFilm", "url": "https://lostfilm.example/2", "title": "Альфа 2", "name": "Альфа", "magnet": "  ", "createTime": now, "updateTime": now, "types": []string{"serial"}},
+			"https://rutor.example/3":    {"trackerName": "rutor", "url": "https://rutor.example/3", "title": "Альфа 3", "name": "Альфа", "magnet": "magnet:?xt=urn:btih:3", "createTime": now, "updateTime": now, "types": []string{"serial"}},
+		},
+		"бета:beta": {
+			"https://lostfilm.example/4": {"trackerName": "lostfilm", "url": "https://lostfilm.example/4", "title": "Бета", "name": "Бета", "magnet": "magnet:?xt=urn:btih:4", "createTime": now, "updateTime": now, "types": []string{"serial"}},
+		},
+	} {
+		if err := db.SaveBucketUnlocked(key, bucket, time.Now().UTC()); err != nil {
+			t.Fatalf("SaveBucket(%s): %v", key, err)
+		}
+	}
+
+	got, err := db.StatsByTracker(context.Background(), "lostfilm")
+	if err != nil {
+		t.Fatalf("StatsByTracker: %v", err)
+	}
+	if got.Total != 3 || got.WithMagnet != 2 || got.WithoutMagnet != 1 {
+		t.Errorf("counts = total %d, with %d, without %d; want 3/2/1", got.Total, got.WithMagnet, got.WithoutMagnet)
+	}
+	if got.KeysCount != 2 || len(got.Keys) != 2 || got.Keys[0] != "альфа:alpha" || got.Keys[1] != "бета:beta" {
+		t.Errorf("keys = %v (count %d), want [альфа:alpha бета:beta]", got.Keys, got.KeysCount)
+	}
+}

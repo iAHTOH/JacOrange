@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 // A record of a bucket must survive the trip into the table and back without
@@ -18,7 +18,7 @@ func TestRowMapRoundTrip(t *testing.T) {
 	now := time.Now().UTC()
 	ts := now.Format(time.RFC3339Nano)
 	key := "матрица:matrix"
-	rec := filedb.TorrentDetails{
+	rec := storage.TorrentDetails{
 		"trackerName":  "rutracker",
 		"url":          "https://tracker.example/1",
 		"title":        "Матрица (1999) BDRip 1080p",
@@ -105,7 +105,7 @@ func TestRowMapRoundTrip(t *testing.T) {
 func TestRowWithoutMagnetHasNoBtih(t *testing.T) {
 	now := time.Now().UTC()
 	r := rowFromMap("матрица:matrix", "https://tracker.example/2",
-		filedb.TorrentDetails{"title": "Матрица", "url": "https://tracker.example/2"}, now)
+		storage.TorrentDetails{"title": "Матрица", "url": "https://tracker.example/2"}, now)
 	if r.Btih != nil {
 		t.Fatalf("btih = %v, want nil", r.Btih)
 	}
@@ -136,7 +136,7 @@ func TestColumnKeysMatchTheTable(t *testing.T) {
 func TestRowContentEqualQuietFields(t *testing.T) {
 	now := time.Now().UTC()
 	base := rowFromMap("матрица:matrix", "https://tracker.example/1",
-		filedb.TorrentDetails{
+		storage.TorrentDetails{
 			"title":       "Матрица (1999)",
 			"url":         "https://tracker.example/1",
 			"magnet":      "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567",

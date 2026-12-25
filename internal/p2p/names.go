@@ -7,7 +7,7 @@ import (
 	"unicode"
 
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 // fileKind is what a torrent's file list says it is: the spider refuses
@@ -156,7 +156,7 @@ func atoi4(s string) int {
 
 // spiderTypes maps the file kinds and the name markers onto the types the
 // search API filters on. The vocabulary is the one the trackers use (see
-// filedb.isSerialType), so a spider record is indistinguishable from a parsed
+// storage.isSerialType), so a spider record is indistinguishable from a parsed
 // one for Lampa.
 func spiderTypes(kind fileKind, title string) []string {
 	if kind == kindAudio {
@@ -179,7 +179,7 @@ func spiderTypes(kind fileKind, title string) []string {
 // metadata and its type list from the raw torrent name.
 //
 // The quality, videotype, voices and seasons are computed by the same
-// filedb.UpdateFullDetails the tracker parsers feed, so the studio dictionary
+// storage.UpdateFullDetails the tracker parsers feed, so the studio dictionary
 // and the quality rules are shared rather than duplicated.
 func normalizeSpiderName(rec *Record, rawName string, kind fileKind) {
 	title, name, original, year := spiderName(rawName)
@@ -194,8 +194,8 @@ func normalizeSpiderName(rec *Record, rawName string, kind fileKind) {
 	rec.ReleaseYear = year
 	rec.Types = spiderTypes(kind, title)
 
-	td := filedb.TorrentDetails{"title": title}
-	filedb.UpdateFullDetails(td)
+	td := storage.TorrentDetails{"title": title}
+	storage.UpdateFullDetails(td)
 	if q, ok := td["quality"].(int); ok {
 		rec.Quality = q
 	}

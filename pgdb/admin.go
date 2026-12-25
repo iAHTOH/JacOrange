@@ -2,38 +2,13 @@ package pgdb
 
 import (
 	"context"
-	"errors"
 	"log"
 	"strings"
 	"time"
-
-	"jacorange/filedb"
 )
 
-// The function names below mirror filedb.DB so the /dev/* diagnostics endpoints
-// work with either backend. Where the file backend inspects a bucket file, the
-// PostgreSQL backend asks the same question in SQL.
-
-// SaveChangesToFile is a no-op: in PostgreSQL mode every write is already
-// durable, so the periodic masterDb.bz save (and the .gz flush behind it) has
-// nothing to do.
-func (db *DB) SaveChangesToFile() error { return nil }
-
-// SaveChangesToFileNow is a no-op, see SaveChangesToFile.
-func (db *DB) SaveChangesToFileNow() error { return nil }
-
-// FlushDirtyBuckets is a no-op: there are no delayed-write buckets.
-func (db *DB) FlushDirtyBuckets() int { return 0 }
-
-// DirtyCount is always 0: writes land in PostgreSQL immediately.
-func (db *DB) DirtyCount() int { return 0 }
-
-// EvictCache is a no-op: the only in-memory state is the bucket index, which
-// is rebuilt from the table anyway.
-func (db *DB) EvictCache(take int) int { return 0 }
-
-// CloseFdbLog is a no-op: the bucket audit log is a file-backend feature.
-func (db *DB) CloseFdbLog() {}
+// The diagnostics endpoints work with either backend: where the file backend
+// inspects a bucket file, the PostgreSQL backend asks the same question in SQL.
 
 // RunBackgroundJobs keeps the in-memory indexes warm. The file backend needs
 // this loop to flush dirty buckets and persist masterDb.bz; here the only job
@@ -54,28 +29,6 @@ func (db *DB) RunBackgroundJobs(ctx context.Context) {
 			}
 		}
 	}
-}
-
-// SnapshotsForKey returns no candidates: bucket snapshots are a file-backend
-// feature. A PostgreSQL deployment takes care of history with pg_dump /
-// pg_basebackup instead.
-func (db *DB) SnapshotsForKey(key string) []filedb.SnapshotCandidate {
-	return []filedb.SnapshotCandidate{}
-}
-
-// RestoreBucketFromSnapshot reports that snapshot restore is unavailable in
-// PostgreSQL mode.
-func (db *DB) RestoreBucketFromSnapshot(key, date string) (filedb.SnapshotCandidate, error) {
-	return filedb.SnapshotCandidate{}, errors.New("pgdb: snapshot restore is file-backend only")
-}
-
-// UnreadableKeys returns nothing: rows are validated by PostgreSQL, there is no
-// bucket file that could be half-written.
-func (db *DB) UnreadableKeys() []string { return []string{} }
-
-// RestoreAllUnreadable is a no-op, see UnreadableKeys.
-func (db *DB) RestoreAllUnreadable(date string) []filedb.BucketRestoreOutcome {
-	return []filedb.BucketRestoreOutcome{}
 }
 
 // bucketKeyExpr is the SQL spelling of a bucket key; the diagnostics report it

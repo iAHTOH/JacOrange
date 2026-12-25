@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"jacorange/app"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 // newTestDB connects to the database named by JACORANGE_PG_DSN and wipes the
@@ -37,10 +37,10 @@ func newTestDB(t *testing.T) *DB {
 	return db
 }
 
-func sampleTorrents() (string, map[string]filedb.TorrentDetails) {
+func sampleTorrents() (string, map[string]storage.TorrentDetails) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	key := "матрица:matrix"
-	bucket := map[string]filedb.TorrentDetails{
+	bucket := map[string]storage.TorrentDetails{
 		"https://tracker.example/1": {
 			"trackerName":  "rutracker",
 			"url":          "https://tracker.example/1",
@@ -166,7 +166,7 @@ func TestPGDBUpsertDedup(t *testing.T) {
 func TestPGDBDeleteRemovedRecords(t *testing.T) {
 	db := newTestDB(t)
 	key, bucket := sampleTorrents()
-	bucket["https://tracker.example/2"] = filedb.TorrentDetails{
+	bucket["https://tracker.example/2"] = storage.TorrentDetails{
 		"trackerName": "kinozal",
 		"url":         "https://tracker.example/2",
 		"title":       "Матрица (1999) HDRip",
@@ -253,14 +253,14 @@ func TestPGDBSearchAndTorrentsSearch(t *testing.T) {
 	if len(res) != 1 {
 		t.Fatalf("Search results = %d, want 1", len(res))
 	}
-	items, err := db.TorrentsSearch(filedb.TorrentsParams{Search: "матрица"})
+	items, err := db.TorrentsSearch(storage.TorrentsParams{Search: "матрица"})
 	if err != nil {
 		t.Fatalf("TorrentsSearch: %v", err)
 	}
 	if len(items) != 1 {
 		t.Fatalf("TorrentsSearch results = %d, want 1", len(items))
 	}
-	jr, err := db.JackettSearch(filedb.SearchParams{Query: "матрица"})
+	jr, err := db.JackettSearch(storage.SearchParams{Query: "матрица"})
 	if err != nil {
 		t.Fatalf("JackettSearch: %v", err)
 	}
@@ -286,16 +286,6 @@ func TestPGDBMaintenancePaths(t *testing.T) {
 	}
 	if n, _, err := db.RemoveNullValues(); err != nil || n != 0 {
 		t.Fatalf("RemoveNullValues = %d, %v", n, err)
-	}
-	// Lifecycle shims must be harmless no-ops in PostgreSQL mode.
-	if err := db.SaveChangesToFile(); err != nil {
-		t.Fatalf("SaveChangesToFile: %v", err)
-	}
-	if err := db.SaveChangesToFileNow(); err != nil {
-		t.Fatalf("SaveChangesToFileNow: %v", err)
-	}
-	if db.FlushDirtyBuckets() != 0 || db.DirtyCount() != 0 || len(db.UnreadableKeys()) != 0 {
-		t.Fatal("file-backend-only hooks should report nothing in PostgreSQL mode")
 	}
 	x := bucket["https://tracker.example/1"]
 	x["updateTime"] = time.Now().UTC().Format(time.RFC3339Nano)
@@ -331,7 +321,7 @@ func TestPGDBCrossTrackerDedupInSearch(t *testing.T) {
 	db := newTestDB(t)
 	key, bucket := sampleTorrents()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	bucket["https://tracker.example/2"] = filedb.TorrentDetails{
+	bucket["https://tracker.example/2"] = storage.TorrentDetails{
 		"trackerName": "kinozal",
 		"url":         "https://tracker.example/2",
 		"title":       "Матрица (1999) BDRip 1080p",
@@ -354,7 +344,7 @@ func TestPGDBCrossTrackerDedupInSearch(t *testing.T) {
 		t.Fatalf("rows = %d, want 2", rows)
 	}
 	// ...and the client sees one item naming both trackers.
-	items, err := db.TorrentsSearch(filedb.TorrentsParams{Search: "матрица"})
+	items, err := db.TorrentsSearch(storage.TorrentsParams{Search: "матрица"})
 	if err != nil {
 		t.Fatalf("TorrentsSearch: %v", err)
 	}

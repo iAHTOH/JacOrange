@@ -1,6 +1,6 @@
 // Package pgdb is the PostgreSQL backend for jacorange's torrent store.
 //
-// It implements filedb.Storage, so the HTTP API, the Torznab/Jackett
+// It implements storage.Store, so the HTTP API, the Torznab/Jackett
 // endpoints, the parsers and the background jobs work unchanged regardless of
 // which backend is configured (`postgres.enable` in init.yaml).
 //
@@ -22,7 +22,7 @@
 // bucket-file backend is kept on the read and write paths: OpenRead(key)
 // returns the rows filed under the key, one record per topic url, and
 // SaveBucket(key, bucket) upserts every record and drops the rows that left the
-// bucket. That is what the parsers and filedb's shared search code were written
+// bucket. That is what the parsers and shared search code were written
 // against, so nothing in them has to know which backend is configured.
 //
 // The schema is created (and an installation still on the older info-hash
@@ -40,10 +40,10 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
-// DB is a PostgreSQL-backed filedb.Storage.
+// DB is a PostgreSQL-backed storage.Store.
 type DB struct {
 	cfgMu   sync.RWMutex
 	cfg     app.Config
@@ -51,18 +51,19 @@ type DB struct {
 	pool    *pgxpool.Pool
 
 	// keyShards serializes writers per bucket key inside this process, like
-	// filedb.DB.lockKey. A fixed shard pool keeps the table from growing.
+	// the file backend's lockKey (kept for the bucket contract). A fixed shard pool keeps
+	// the table from growing.
 	keyShards [256]sync.Mutex
 
 	// master cache: bucket key → TorrentInfo, rebuilt lazily after a write.
 	masterMu    sync.RWMutex
-	master      map[string]filedb.TorrentInfo
+	master      map[string]storage.TorrentInfo
 	masterAt    time.Time
 	masterDirty bool
 
 	// ordered cache: same rows sorted by FileTime (sync cursor order).
 	orderedMu    sync.RWMutex
-	orderedCache []filedb.MasterEntry
+	orderedCache []storage.MasterEntry
 	orderedDirty bool
 
 	// peerHint returns the live P2P node's external address, or "" when the
@@ -104,7 +105,7 @@ func New(cfg app.Config, dataDir string) (*DB, error) {
 		cfg:     cfg,
 		dataDir: dataDir,
 		pool:    pool,
-		master:  map[string]filedb.TorrentInfo{},
+		master:  map[string]storage.TorrentInfo{},
 	}
 	// The budget covers the one-off conversion of a table in the older
 	// info-hash schema: 400k rows take minutes, and cutting it off halfway
@@ -156,7 +157,8 @@ func (db *DB) GetConfig() app.Config {
 // DataDirPath is the Data directory (parser task files, logs, tracks).
 func (db *DB) DataDirPath() string { return db.dataDir }
 
-// KeyDb mirrors filedb: the bucket key and the dedup grouping of a title.
+// KeyDb mirrors the bucket-key helper: the bucket key and the dedup grouping
+// of a title.
 func (db *DB) KeyDb(name, original string) string { return core.NameToHash(name, original) }
 
 // lockKey returns the shard mutex for a bucket key.
@@ -169,5 +171,9 @@ func (db *DB) lockKey(key string) *sync.Mutex {
 	return &db.keyShards[h%uint32(len(db.keyShards))]
 }
 
-// Compile-time proof that the PostgreSQL store implements the contract.
-var _ filedb.Storage = (*DB)(nil)
+// Compile-time proof that the PostgreSQL store implements the contracts.
+var (
+	_ storage.Store        = (*DB)(nil)
+	_ storage.BucketSource = (*DB)(nil)
+	_ storage.StatsSource  = (*DB)(nil)
+)

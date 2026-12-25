@@ -11,7 +11,7 @@ import (
 // `torrents` table where a row is one tracker's posting of a release. Identity
 // is the posting (`id` = md5 of the topic url, `url` UNIQUE), a duplicate of
 // the same posting is merged by ON CONFLICT (url), and the same release coming
-// from two trackers is two rows that the shared filedb merge folds on the way
+// from two trackers is two rows that the shared storage merge folds on the way
 // out — exactly the model the bucket files had, so nothing in the search code,
 // the parsers or the API has to know which backend is configured.
 //

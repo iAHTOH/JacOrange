@@ -58,6 +58,17 @@ type QualityRowJSON struct {
 	UpdateTime time.Time `json:"updateTime"`
 }
 
+// TrackerStats — сводка по одному трекеру: сколько записей он дал,
+// у скольких есть магнит и какие bucket-ключи эти записи содержат.
+type TrackerStats struct {
+	Tracker       string   `json:"tracker"`
+	Total         int      `json:"total"`
+	WithMagnet    int      `json:"withMagnet"`
+	WithoutMagnet int      `json:"withoutMagnet"`
+	Keys          []string `json:"keys"`
+	KeysCount     int      `json:"keysCount"`
+}
+
 // JackettResult — результат поиска в формате Jackett JSON.
 type JackettResult struct {
 	Results []TorrentDetails

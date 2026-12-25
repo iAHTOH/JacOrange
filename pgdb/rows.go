@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 // rowColumns is the SELECT/INSERT column order used everywhere in this
@@ -21,7 +21,7 @@ const rowColumns = `id, tracker, url, title, original_title, relased, size,
 // ON CONFLICT (url) is the dedup rule the brief asks for: a url belongs to one
 // posting, so a re-parse of the same topic updates the row instead of adding
 // one. create_time/update_time never move backwards — that is the same
-// invariant filedb.MergeTorrent keeps in the bucket model.
+// invariant storage.MergeTorrent keeps in the bucket model.
 //
 // seq_id is the federation's publication cursor and only moves when the
 // content actually changed: seeder counts, a re-parsed magnet or a newer
@@ -117,12 +117,12 @@ func scanRow(sc interface{ Scan(dest ...any) error }) (row, error) {
 
 // toMap rebuilds the parser-facing record map from a stored row: the columns
 // first, raw_meta for everything that has no column. Sparse semantics
-// (empty/zero fields are absent) mirror filedb.TorrentRecord.ToMap, which is
+// (empty/zero fields are absent) mirror storage.TorrentRecord.ToMap, which is
 // what the bucket files hold — the parsers compare a re-parsed record against
 // this map, so a field that changed shape would look like a change on every
 // parse.
-func (r row) toMap() filedb.TorrentDetails {
-	t := filedb.TorrentDetails{}
+func (r row) toMap() storage.TorrentDetails {
+	t := storage.TorrentDetails{}
 	if len(r.RawMeta) > 0 {
 		var meta map[string]any
 		if err := json.Unmarshal(r.RawMeta, &meta); err == nil {
@@ -162,7 +162,7 @@ func (r row) toMap() filedb.TorrentDetails {
 	}
 	if r.Size != 0 {
 		// float64, not int64: a record read back from JSON always has float64
-		// here, and filedb's asFloat/asInt helpers only understand float64.
+		// here, and the search helpers only understand float64.
 		t["size"] = float64(r.Size)
 	}
 	if r.Sid != 0 {
@@ -212,7 +212,7 @@ var columnKeys = map[string]struct{}{
 //
 // bucketKey is the key the caller saved the record under (the two search
 // aliases joined by a colon), url the topic url — the identity of the row.
-func rowFromMap(bucketKey, url string, t filedb.TorrentDetails, fallbackUpdate time.Time) row {
+func rowFromMap(bucketKey, url string, t storage.TorrentDetails, fallbackUpdate time.Time) row {
 	r := row{
 		ID:            core.MD5(url),
 		BucketKey:     bucketKey,
@@ -496,7 +496,7 @@ func parseTimeValue(v any) (time.Time, bool) {
 		if x == "" {
 			return time.Time{}, false
 		}
-		return filedb.ParseTime(x)
+		return storage.ParseTime(x)
 	case time.Time:
 		if x.IsZero() {
 			return time.Time{}, false

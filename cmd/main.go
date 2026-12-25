@@ -294,23 +294,27 @@ func main() {
 
 	// Drain buffered parser/fdb logs so the last few entries hit disk before exit.
 	core.CloseParserLogs()
-	db.CloseFdbLog()
+	if f, ok := db.(filedb.FileStore); ok {
+		f.CloseFdbLog()
+	}
 
 	// Shutdown native tracks analyzer (close torrent client)
 	if nativeAnalyzer != nil {
 		nativeAnalyzer.Close()
 	}
 
-	// Flush dirty buckets and save masterDb. Both are no-ops in PostgreSQL
-	// mode, where every write is already durable.
-	log.Println("saving database...")
-	if n := db.FlushDirtyBuckets(); n > 0 {
-		log.Printf("flushed %d dirty buckets", n)
-	}
-	if err := db.SaveChangesToFileNow(); err != nil {
-		log.Printf("error saving masterDb: %v", err)
-	} else {
-		log.Println("database saved successfully")
+	// Flush dirty buckets and save masterDb — файловые операции; в
+	// PostgreSQL всё уже durable, поэтому их просто пропускаем.
+	if f, ok := db.(filedb.FileStore); ok {
+		log.Println("saving database...")
+		if n := f.FlushDirtyBuckets(); n > 0 {
+			log.Printf("flushed %d dirty buckets", n)
+		}
+		if err := f.SaveChangesToFileNow(); err != nil {
+			log.Printf("error saving masterDb: %v", err)
+		} else {
+			log.Println("database saved successfully")
+		}
 	}
 
 	log.Println("jacorange stopped")

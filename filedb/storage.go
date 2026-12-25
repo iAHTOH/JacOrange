@@ -4,13 +4,16 @@ import (
 	"jacorange/storage"
 )
 
-// Storage — исторический контракт файлового и PostgreSQL-бэкендов:
-// общая часть (storage.Store) плюс чисто файловые операции, которые
-// останутся только у файлового бэкенда до его удаления.
-type Storage interface {
+// Storage — общий контракт хранилища. Историческое имя сохранено для
+// совместимости, пока парсеры и сервер не переведены на storage напрямую.
+type Storage = storage.Store
+
+// FileStore — операции, которые есть только у файлового бэкенда:
+// сохранение masterDb, кэш bucket-ов, снапшоты и восстановление.
+type FileStore interface {
 	storage.Store
 
-	// --- persistence / lifecycle (только файловый бэкенд) ---
+	// --- persistence / lifecycle ---
 	SaveChangesToFile() error
 	SaveChangesToFileNow() error
 	FlushDirtyBuckets() int
@@ -18,7 +21,7 @@ type Storage interface {
 	EvictCache(take int) int
 	CloseFdbLog()
 
-	// --- maintenance / diagnostics (только файловый бэкенд) ---
+	// --- maintenance / diagnostics ---
 	SnapshotsForKey(key string) []SnapshotCandidate
 	RestoreBucketFromSnapshot(key, date string) (SnapshotCandidate, error)
 	UnreadableKeys() []string
@@ -37,5 +40,7 @@ func (db *DB) MatchingKeys(terms []string, partial bool, limit int) map[string]s
 var (
 	_ storage.Store        = (*DB)(nil)
 	_ storage.BucketSource = (*DB)(nil)
+	_ storage.StatsSource  = (*DB)(nil)
+	_ FileStore            = (*DB)(nil)
 	_ Storage              = (*DB)(nil)
 )

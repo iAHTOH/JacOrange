@@ -35,7 +35,10 @@ func RunEvercacheCron(ctx context.Context, db filedb.Storage) {
 			return
 		case <-ticker.C:
 		}
-		removed := db.EvictCache(take)
+		removed := 0
+		if f, ok := db.(filedb.FileStore); ok {
+			removed = f.EvictCache(take)
+		}
 		if removed > 0 {
 			log.Printf("evercache: evicted %d stale entries (cache size=%d)", removed, filedb.CacheSize())
 		}

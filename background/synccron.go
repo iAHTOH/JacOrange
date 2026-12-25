@@ -195,7 +195,9 @@ func RunSyncCron(ctx context.Context, cfg app.Config, db filedb.Storage) {
 					// Save periodically
 					if time.Since(lastSave) > 5*time.Minute {
 						lastSave = time.Now()
-						_ = db.SaveChangesToFile()
+						if f, ok := db.(filedb.FileStore); ok {
+							_ = f.SaveChangesToFile()
+						}
 						writeInt64File(lastSyncPath, lastsync)
 						log.Printf("sync: saved state (lastsync.txt)")
 					}
@@ -251,7 +253,9 @@ func RunSyncCron(ctx context.Context, cfg app.Config, db filedb.Storage) {
 			}
 		}
 
-		_ = db.SaveChangesToFileNow()
+		if f, ok := db.(filedb.FileStore); ok {
+			_ = f.SaveChangesToFileNow()
+		}
 		writeInt64File(lastSyncPath, lastsync)
 
 		cycleElapsed = time.Since(cycleStart)

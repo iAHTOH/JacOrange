@@ -10,8 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"jacorange/core"
-	"jacorange/filedb"
 	"jacorange/internal/p2p"
+	"jacorange/storage"
 )
 
 // p2p.Store: the persistence the DHT spider and the BEP 44 federation need.
@@ -442,7 +442,7 @@ func recordFromRow(r row) (p2p.Record, bool) {
 // rowFromRecord creates the row of a torrent no tracker has ever posted:
 // there is no topic url, so the magnet is the identity.
 func rowFromRecord(rec p2p.Record, now time.Time) row {
-	t := filedb.TorrentDetails{}
+	t := storage.TorrentDetails{}
 	name := rec.Name
 	if name == "" {
 		name = rec.Title

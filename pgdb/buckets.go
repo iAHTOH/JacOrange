@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 // The parsers and the shared search code were written against a store that
@@ -19,11 +19,11 @@ import (
 // paths: a bucket is the set of rows filed under the key, one row per tracker
 // posting (keyed by its topic url), and a bucket write upserts every record
 // and drops the rows that left the bucket. That is what lets the parsers and
-// filedb's search code run unchanged on top of PostgreSQL.
+// search code runs unchanged on top of PostgreSQL.
 
 // OpenRead loads a bucket: every row filed under the key, keyed by the topic
 // url the parser that wrote it knows it by.
-func (db *DB) OpenRead(key string) (map[string]filedb.TorrentDetails, error) {
+func (db *DB) OpenRead(key string) (map[string]storage.TorrentDetails, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	rows, err := db.pool.Query(ctx,
@@ -32,7 +32,7 @@ func (db *DB) OpenRead(key string) (map[string]filedb.TorrentDetails, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]filedb.TorrentDetails{}
+	out := map[string]storage.TorrentDetails{}
 	for rows.Next() {
 		r, err := scanRow(rows)
 		if err != nil {
@@ -56,22 +56,22 @@ func (db *DB) OpenRead(key string) (map[string]filedb.TorrentDetails, error) {
 
 // OpenReadNoCache is identical to OpenRead: PostgreSQL is the source of truth,
 // there is no second-level cache to bypass.
-func (db *DB) OpenReadNoCache(key string) (map[string]filedb.TorrentDetails, error) {
+func (db *DB) OpenReadNoCache(key string) (map[string]storage.TorrentDetails, error) {
 	return db.OpenRead(key)
 }
 
 // OpenReadOrEmpty returns an empty bucket instead of an error when the key has
 // no rows yet — the shape parsers expect before their first merge.
-func (db *DB) OpenReadOrEmpty(key string) (map[string]filedb.TorrentDetails, error) {
+func (db *DB) OpenReadOrEmpty(key string) (map[string]storage.TorrentDetails, error) {
 	bucket, err := db.OpenRead(key)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return map[string]filedb.TorrentDetails{}, nil
+			return map[string]storage.TorrentDetails{}, nil
 		}
 		return nil, err
 	}
 	if bucket == nil {
-		bucket = map[string]filedb.TorrentDetails{}
+		bucket = map[string]storage.TorrentDetails{}
 	}
 	return bucket, nil
 }
@@ -79,7 +79,7 @@ func (db *DB) OpenReadOrEmpty(key string) (map[string]filedb.TorrentDetails, err
 // OpenReadOrEmptyLocked reads the bucket and keeps its write lock until the
 // returned release func is called — the read-modify-write primitive parsers use
 // (merge into the bucket, save, release).
-func (db *DB) OpenReadOrEmptyLocked(key string) (map[string]filedb.TorrentDetails, func(), error) {
+func (db *DB) OpenReadOrEmptyLocked(key string) (map[string]storage.TorrentDetails, func(), error) {
 	mu := db.lockKey(key)
 	mu.Lock()
 	bucket, err := db.OpenReadOrEmpty(key)
@@ -90,7 +90,7 @@ func (db *DB) OpenReadOrEmptyLocked(key string) (map[string]filedb.TorrentDetail
 	return bucket, mu.Unlock, nil
 }
 
-// SaveBucket writes the whole bucket back. filedb.UpdateFullDetails runs first
+// SaveBucket writes the whole bucket back. storage.UpdateFullDetails runs first
 // on every record, exactly as the file backend does, so derived fields
 // (quality, videotype, voices, seasons, size, _sn/_so) are computed identically
 // on both backends.
@@ -98,12 +98,12 @@ func (db *DB) OpenReadOrEmptyLocked(key string) (map[string]filedb.TorrentDetail
 // Every record is upserted by url — a re-parse of the same topic updates its
 // row — and the rows that were in the bucket but are no longer in the map are
 // removed.
-func (db *DB) SaveBucket(key string, bucket map[string]filedb.TorrentDetails, updatedAt time.Time) error {
+func (db *DB) SaveBucket(key string, bucket map[string]storage.TorrentDetails, updatedAt time.Time) error {
 	if strings.TrimSpace(key) == "" {
 		return nil
 	}
 	for _, t := range bucket {
-		filedb.UpdateFullDetails(t)
+		storage.UpdateFullDetails(t)
 	}
 	mu := db.lockKey(key)
 	mu.Lock()
@@ -113,17 +113,17 @@ func (db *DB) SaveBucket(key string, bucket map[string]filedb.TorrentDetails, up
 
 // SaveBucketUnlocked is SaveBucket for callers that already hold the bucket
 // lock (see OpenReadOrEmptyLocked).
-func (db *DB) SaveBucketUnlocked(key string, bucket map[string]filedb.TorrentDetails, updatedAt time.Time) error {
+func (db *DB) SaveBucketUnlocked(key string, bucket map[string]storage.TorrentDetails, updatedAt time.Time) error {
 	if strings.TrimSpace(key) == "" {
 		return nil
 	}
 	for _, t := range bucket {
-		filedb.UpdateFullDetails(t)
+		storage.UpdateFullDetails(t)
 	}
 	return db.saveBucketLocked(key, bucket, updatedAt)
 }
 
-func (db *DB) saveBucketLocked(key string, bucket map[string]filedb.TorrentDetails, updatedAt time.Time) error {
+func (db *DB) saveBucketLocked(key string, bucket map[string]storage.TorrentDetails, updatedAt time.Time) error {
 	if updatedAt.IsZero() {
 		updatedAt = time.Now().UTC()
 	}
@@ -205,7 +205,7 @@ func (db *DB) saveBucketLocked(key string, bucket map[string]filedb.TorrentDetai
 
 // MigrateTorrentToNewKey moves one record to another bucket (the file backend
 // does the same when a title's search name is corrected).
-func (db *DB) MigrateTorrentToNewKey(t filedb.TorrentDetails, newKey string) error {
+func (db *DB) MigrateTorrentToNewKey(t storage.TorrentDetails, newKey string) error {
 	if newKey == "" || !strings.Contains(newKey, ":") {
 		return nil
 	}

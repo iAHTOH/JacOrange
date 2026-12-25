@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"jacorange/filedb"
 	"jacorange/internal/p2p"
+	"jacorange/storage"
 )
 
 // decodeBtih turns the sample hex info-hash into the 20-byte key the P2P layer
@@ -109,7 +109,7 @@ func TestPGDBP2PUpsertRecords(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("bucket = %d, want 1", len(got))
 	}
-	var stored filedb.TorrentDetails
+	var stored storage.TorrentDetails
 	for _, v := range got {
 		stored = v
 	}
@@ -176,7 +176,7 @@ func TestPGDBDeltaFoldsPostingsOfOneTorrent(t *testing.T) {
 	db := newTestDB(t)
 	key, bucket := sampleTorrents()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	bucket["https://tracker.example/2"] = filedb.TorrentDetails{
+	bucket["https://tracker.example/2"] = storage.TorrentDetails{
 		"trackerName": "kinozal",
 		"url":         "https://tracker.example/2",
 		"title":       "Матрица (1999) BDRip 1080p",

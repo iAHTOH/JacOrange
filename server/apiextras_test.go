@@ -391,7 +391,7 @@ func seedSearchable(t *testing.T, s *Server, name string, trackers ...string) {
 	if err := s.DB.SaveBucket(key, bucket, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DB.SaveChangesToFileNow(); err != nil {
+	if err := saveDBChangesNow(s.DB); err != nil {
 		t.Fatal(err)
 	}
 }

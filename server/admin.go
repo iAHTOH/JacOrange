@@ -384,7 +384,7 @@ func (s *Server) handleJSONDBSave(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonDBSaveWork.Store(true)
 	defer jsonDBSaveWork.Store(false)
-	if err := s.DB.SaveChangesToFileNow(); err != nil {
+	if err := saveDBChangesNow(s.DB); err != nil {
 		writePlainUTF8(w, http.StatusInternalServerError, "error")
 		return
 	}
@@ -431,12 +431,12 @@ func (s *Server) handleDevRestoreBucket(w http.ResponseWriter, r *http.Request) 
 			})
 			return
 		}
-		candidates := s.DB.SnapshotsForKey(key)
+		candidates := dbSnapshotsForKey(s.DB, key)
 		if dry {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "key": key, "snapshots": candidates})
 			return
 		}
-		picked, err := s.DB.RestoreBucketFromSnapshot(key, date)
+		picked, err := dbRestoreBucketFromSnapshot(s.DB, key, date)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{
 				"ok": false, "key": key, "error": err.Error(), "snapshots": candidates,
@@ -451,11 +451,11 @@ func (s *Server) handleDevRestoreBucket(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Everything that cannot be read. Without all=1 this only reports.
-	damaged := s.DB.UnreadableKeys()
+	damaged := dbUnreadableKeys(s.DB)
 	if !all || dry {
 		report := make([]map[string]any, 0, len(damaged))
 		for _, k := range damaged {
-			report = append(report, map[string]any{"key": k, "snapshots": s.DB.SnapshotsForKey(k)})
+			report = append(report, map[string]any{"key": k, "snapshots": dbSnapshotsForKey(s.DB, k)})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": true, "unreadable": len(damaged), "damaged": report,
@@ -467,7 +467,7 @@ func (s *Server) handleDevRestoreBucket(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "unreadable": 0, "restored": 0, "results": []any{}})
 		return
 	}
-	results := s.DB.RestoreAllUnreadable(date)
+	results := dbRestoreAllUnreadable(s.DB, date)
 	restored := 0
 	for _, res := range results {
 		if res.Restored {
@@ -925,7 +925,7 @@ func (s *Server) handleDevUpdateSize(w http.ResponseWriter, r *http.Request) {
 			_ = s.DB.SaveBucket(item.Key, bucket, time.Now().UTC())
 		}
 	}
-	_ = s.DB.SaveChangesToFileNow()
+	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": updated})
 }
 
@@ -972,7 +972,7 @@ func (s *Server) handleDevUpdateSearchName(w http.ResponseWriter, r *http.Reques
 			_ = s.DB.SaveBucket(item.Key, bucket, time.Now().UTC())
 		}
 	}
-	_ = s.DB.SaveChangesToFileNow()
+	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": updated})
 }
 
@@ -1031,7 +1031,7 @@ func (s *Server) handleDevResetCheckTime(w http.ResponseWriter, r *http.Request)
 			_ = s.DB.SaveBucket(item.Key, bucket, time.Now().UTC())
 		}
 	}
-	_ = s.DB.SaveChangesToFileNow()
+	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -1063,7 +1063,7 @@ func (s *Server) handleDevUpdateDetails(w http.ResponseWriter, r *http.Request) 
 			_ = s.DB.SaveBucket(item.Key, bucket, time.Now().UTC())
 		}
 	}
-	_ = s.DB.SaveChangesToFileNow()
+	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": updated})
 }
 
@@ -1138,7 +1138,7 @@ func (s *Server) handleDevFixKnabenNames(w http.ResponseWriter, r *http.Request)
 		}
 		unlock()
 	}
-	_ = s.DB.SaveChangesToFileNow()
+	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "processed": processed, "updated": updated, "migrated": migrated})
 }
 
@@ -1208,7 +1208,7 @@ func (s *Server) handleDevFixBitruNames(w http.ResponseWriter, r *http.Request) 
 		}
 		unlock()
 	}
-	_ = s.DB.SaveChangesToFileNow()
+	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "processed": processed, "updated": updated, "migrated": migrated})
 }
 
@@ -1253,7 +1253,7 @@ func (s *Server) handleDevRemoveBucket(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.DB.SaveBucketUnlocked(key, bucket, time.Now().UTC())
 	unlock()
-	_ = s.DB.SaveChangesToFileNow()
+	_ = saveDBChangesNow(s.DB)
 	resp := map[string]any{"ok": true, "key": key, "removed": removedCount, "migrated": migratedCount}
 	if doMigrate {
 		resp["newKey"] = newKey
@@ -1320,7 +1320,7 @@ func (s *Server) handleDevFixEmptySearchFields(w http.ResponseWriter, r *http.Re
 		}
 		unlock()
 	}
-	_ = s.DB.SaveChangesToFileNow()
+	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "snFixed": snFixed, "soFixed": soFixed, "migrated": migratedCount})
 }
 
@@ -1375,7 +1375,7 @@ func (s *Server) handleDevMigrateAnilibertyUrls(w http.ResponseWriter, r *http.R
 		}
 		_ = s.DB.SaveBucket(item.Key, bucket, time.Now().UTC())
 	}
-	_ = s.DB.SaveChangesToFileNow()
+	_ = saveDBChangesNow(s.DB)
 	resp := map[string]any{"ok": true, "totalProcessed": processed, "totalUpdated": totalUpdated, "totalSkipped": skipped, "totalErrors": totalErrors}
 	if len(errors) > 0 {
 		if len(errors) > 10 {
@@ -1440,7 +1440,7 @@ func (s *Server) handleDevRemoveDuplicateAniliberty(w http.ResponseWriter, r *ht
 			}
 		}
 	}
-	_ = s.DB.SaveChangesToFileNow()
+	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "totalRemoved": totalRemoved})
 }
 
@@ -1505,7 +1505,7 @@ func (s *Server) handleDevFixAnimelayerDuplicates(w http.ResponseWriter, r *http
 			_ = s.DB.SaveBucket(item.Key, bucket, time.Now().UTC())
 		}
 	}
-	_ = s.DB.SaveChangesToFileNow()
+	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "urlsFixed": totalFixed, "duplicatesRemoved": totalRemoved})
 }
 
@@ -1579,7 +1579,7 @@ func (s *Server) handleDevFixKinozalUrls(w http.ResponseWriter, r *http.Request)
 			_ = s.DB.SaveBucket(item.Key, bucket, time.Now().UTC())
 		}
 	}
-	_ = s.DB.SaveChangesToFileNow()
+	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "urlsFixed": totalFixed, "duplicatesRemoved": totalRemoved})
 }
 
@@ -1658,7 +1658,7 @@ func (s *Server) handleDevFixSelezenUrls(w http.ResponseWriter, r *http.Request)
 			_ = s.DB.SaveBucket(item.Key, bucket, time.Now().UTC())
 		}
 	}
-	_ = s.DB.SaveChangesToFileNow()
+	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "urlsFixed": totalFixed, "duplicatesRemoved": totalRemoved})
 }
 
@@ -1704,7 +1704,7 @@ func (s *Server) handleDevMigrateViruseprojectUrls(w http.ResponseWriter, r *htt
 			_ = s.DB.SaveBucket(item.Key, bucket, time.Now().UTC())
 		}
 	}
-	_ = s.DB.SaveChangesToFileNow()
+	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "migrated": migrated, "droppedAsDup": droppedAsDup})
 }
 

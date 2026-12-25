@@ -57,6 +57,9 @@ type Store interface {
 	FindDuplicateKeys(tracker string, excludeNumeric bool) map[string]any
 	FindEmptySearchFields(sampleSize int) map[string]any
 	RemoveNullValues() (int, int, error)
+
+	// --- statistics ---
+	StatsByTracker(ctx context.Context, tracker string) (TrackerStats, error)
 }
 
 // BucketSource — минимальная поверхность чтения, которой достаточно общим

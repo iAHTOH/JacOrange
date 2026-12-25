@@ -2,9 +2,12 @@ package filedb
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -53,5 +56,43 @@ func (db *DB) StorageStats(ctx context.Context) (StorageStats, error) {
 	if info, err := os.Stat(filepath.Join(db.DataDir, "masterDb.bz")); err == nil {
 		out.Bytes += info.Size()
 	}
+	return out, nil
+}
+
+// StatsByTracker is the file backend's answer to the per-tracker summary:
+// walk the master index and count the rows of that tracker in each bucket.
+// The PostgreSQL backend answers the same question with a GROUP BY.
+func (db *DB) StatsByTracker(ctx context.Context, tracker string) (TrackerStats, error) {
+	tracker = strings.TrimSpace(tracker)
+	out := TrackerStats{Tracker: tracker, Keys: []string{}}
+	if tracker == "" {
+		return out, nil
+	}
+	for _, item := range db.UnorderedMasterEntries() {
+		if err := ctx.Err(); err != nil {
+			return TrackerStats{}, fmt.Errorf("filedb: stats by tracker: %w", err)
+		}
+		bucket, err := db.OpenReadNoCache(item.Key)
+		if err != nil {
+			continue
+		}
+		has := false
+		for _, t := range bucket {
+			if !strings.EqualFold(strings.TrimSpace(asString(t["trackerName"])), tracker) {
+				continue
+			}
+			has = true
+			out.Total++
+			if strings.TrimSpace(asString(t["magnet"])) != "" {
+				out.WithMagnet++
+			}
+		}
+		if has && item.Key != "" {
+			out.Keys = append(out.Keys, item.Key)
+		}
+	}
+	sort.Strings(out.Keys)
+	out.WithoutMagnet = out.Total - out.WithMagnet
+	out.KeysCount = len(out.Keys)
 	return out, nil
 }

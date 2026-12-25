@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 // masterRefreshInterval bounds how often the in-memory bucket index is rebuilt
@@ -29,7 +29,7 @@ func (db *DB) invalidateMaster() {
 // queryMaster builds the bucket index straight from the table: one entry per
 // bucket key, carrying its newest update time. The btree on bucket_key makes
 // this an index-only scan.
-func (db *DB) queryMaster() (map[string]filedb.TorrentInfo, error) {
+func (db *DB) queryMaster() (map[string]storage.TorrentInfo, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	rows, err := db.pool.Query(ctx,
@@ -40,7 +40,7 @@ func (db *DB) queryMaster() (map[string]filedb.TorrentInfo, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]filedb.TorrentInfo{}
+	out := map[string]storage.TorrentInfo{}
 	for rows.Next() {
 		var (
 			key       string
@@ -49,10 +49,10 @@ func (db *DB) queryMaster() (map[string]filedb.TorrentInfo, error) {
 		if err := rows.Scan(&key, &maxUpdate); err != nil {
 			return nil, err
 		}
-		ti := filedb.TorrentInfo{}
+		ti := storage.TorrentInfo{}
 		if maxUpdate != nil {
 			ti.UpdateTime = maxUpdate.UTC()
-			ti.FileTime = filedb.ToFileTimeUTC(*maxUpdate)
+			ti.FileTime = storage.ToFileTimeUTC(*maxUpdate)
 		}
 		out[key] = ti
 	}
@@ -62,7 +62,7 @@ func (db *DB) queryMaster() (map[string]filedb.TorrentInfo, error) {
 // masterEntries returns the bucket index, refreshing it when a write happened
 // since the last build (at most once per masterRefreshInterval). The returned
 // map is shared and must be treated as read-only.
-func (db *DB) masterEntries() map[string]filedb.TorrentInfo {
+func (db *DB) masterEntries() map[string]storage.TorrentInfo {
 	db.masterMu.RLock()
 	if db.master != nil && (!db.masterDirty || time.Since(db.masterAt) < masterRefreshInterval) {
 		m := db.master
@@ -80,7 +80,7 @@ func (db *DB) masterEntries() map[string]filedb.TorrentInfo {
 	if err != nil {
 		log.Printf("pgdb: master index refresh failed: %v", err)
 		if db.master == nil {
-			db.master = map[string]filedb.TorrentInfo{}
+			db.master = map[string]storage.TorrentInfo{}
 		}
 		return db.master
 	}
@@ -91,16 +91,16 @@ func (db *DB) masterEntries() map[string]filedb.TorrentInfo {
 }
 
 // MasterEntries returns the bucket index (key → newest update time).
-func (db *DB) MasterEntries() map[string]filedb.TorrentInfo {
+func (db *DB) MasterEntries() map[string]storage.TorrentInfo {
 	return db.masterEntries()
 }
 
 // UnorderedMasterEntries lists the buckets in map order.
-func (db *DB) UnorderedMasterEntries() []filedb.MasterEntry {
+func (db *DB) UnorderedMasterEntries() []storage.MasterEntry {
 	m := db.masterEntries()
-	out := make([]filedb.MasterEntry, 0, len(m))
+	out := make([]storage.MasterEntry, 0, len(m))
 	for key, ti := range m {
-		out = append(out, filedb.MasterEntry{Key: key, Value: ti})
+		out = append(out, storage.MasterEntry{Key: key, Value: ti})
 	}
 	return out
 }
@@ -108,7 +108,7 @@ func (db *DB) UnorderedMasterEntries() []filedb.MasterEntry {
 // OrderedMasterEntries lists the buckets by FileTime, then key — the order the
 // sync cursor walks them in. Cached, since the page endpoints ask for it on
 // every request.
-func (db *DB) OrderedMasterEntries() []filedb.MasterEntry {
+func (db *DB) OrderedMasterEntries() []storage.MasterEntry {
 	db.orderedMu.RLock()
 	if db.orderedCache != nil && !db.orderedDirty {
 		c := db.orderedCache
@@ -202,7 +202,7 @@ func (db *DB) RebuildIndexes() error {
 
 // MatchingKeys returns the bucket keys whose alias matches one of terms —
 // exact aliases first, then prefixes, then interior substrings when partial is
-// set. Same policy as the file backend (filedb.searchkeys.go): exact hits must
+// set. Same policy as the file backend (search keys): exact hits must
 // never lose the read budget to fuzzy ones.
 //
 // A bucket key is "searchName:searchOriginal" and a search alias never
