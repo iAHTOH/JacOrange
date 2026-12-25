@@ -4,12 +4,13 @@ import (
 	"strings"
 
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/search"
+	"jacorange/storage"
 )
 
 // The search algorithms (exact alias lookup, year/type matching, duplicate
-// magnet merging, quality aggregation) live in filedb and work against any
-// filedb.BucketSource. Sharing them is deliberate: the JSON shape of
+// magnet merging, quality aggregation) live in search and work against any
+// storage.BucketSource. Sharing them is deliberate: the JSON shape of
 // /api/v1.0/torrents, the Jackett endpoint and the Torznab endpoints must not
 // depend on which backend is configured.
 //
@@ -19,8 +20,8 @@ import (
 // peer address into the magnet.
 
 // Search is the title/year lookup behind the Lampa-facing endpoints.
-func (db *DB) Search(query, title, titleOriginal string, year, isSerial int) ([]filedb.TorrentDetails, error) {
-	items, err := filedb.SearchWith(db, query, title, titleOriginal, year, isSerial)
+func (db *DB) Search(query, title, titleOriginal string, year, isSerial int) ([]storage.TorrentDetails, error) {
+	items, err := search.SearchWith(db, query, title, titleOriginal, year, isSerial)
 	if err != nil {
 		return items, err
 	}
@@ -28,8 +29,8 @@ func (db *DB) Search(query, title, titleOriginal string, year, isSerial int) ([]
 }
 
 // JackettSearch serves /api/v2.0/indexers/*/results (and Torznab on top).
-func (db *DB) JackettSearch(p filedb.SearchParams) (filedb.JackettResult, error) {
-	res, err := filedb.JackettSearchWith(db, p)
+func (db *DB) JackettSearch(p storage.SearchParams) (storage.JackettResult, error) {
+	res, err := search.JackettSearchWith(db, p)
 	if err != nil {
 		return res, err
 	}
@@ -38,8 +39,8 @@ func (db *DB) JackettSearch(p filedb.SearchParams) (filedb.JackettResult, error)
 }
 
 // TorrentsSearch serves the /api/v1.0/torrents listing.
-func (db *DB) TorrentsSearch(p filedb.TorrentsParams) ([]filedb.TorrentDetails, error) {
-	items, err := filedb.TorrentsSearchWith(db, p)
+func (db *DB) TorrentsSearch(p storage.TorrentsParams) ([]storage.TorrentDetails, error) {
+	items, err := search.TorrentsSearchWith(db, p)
 	if err != nil {
 		return items, err
 	}
@@ -47,8 +48,8 @@ func (db *DB) TorrentsSearch(p filedb.TorrentsParams) ([]filedb.TorrentDetails, 
 }
 
 // Qualitys feeds the per-title quality table (the Lampa detail page).
-func (db *DB) Qualitys(name, originalname, typ string, page, take int) (map[string]map[int]filedb.QualityRowJSON, error) {
-	return filedb.QualitysWith(db, name, originalname, typ, page, take)
+func (db *DB) Qualitys(name, originalname, typ string, page, take int) (map[string]map[int]storage.QualityRowJSON, error) {
+	return search.QualitysWith(db, name, originalname, typ, page, take)
 }
 
 // finishSearch turns the per-tracker records a search produced into the items
@@ -58,7 +59,7 @@ func (db *DB) Qualitys(name, originalname, typ string, page, take int) (map[stri
 // is one tracker's posting, so a release two trackers carry is two rows and a
 // search over them yields two records — every one of them with the same
 // info-hash, the same magnet and the same client-visible item. The merge is the shared
-// filedb one, so the joined tracker names, the united announce list and the
+// search one, so the joined tracker names, the united announce list and the
 // seeder count come out exactly as they do on the file backend.
 //
 // The magnet is then rebuilt from scratch out of two things: the torrent's
@@ -68,11 +69,11 @@ func (db *DB) Qualitys(name, originalname, typ string, page, take int) (map[stri
 // client's torrent engine reach the DHT cache of internal/p2p when every
 // tracker in the list is blocked or dead. The hint is only added when the
 // operator configured an address peers can actually reach.
-func (db *DB) finishSearch(items []filedb.TorrentDetails) []filedb.TorrentDetails {
+func (db *DB) finishSearch(items []storage.TorrentDetails) []storage.TorrentDetails {
 	if len(items) == 0 {
 		return items
 	}
-	items = filedb.MergeDuplicateMagnets(items)
+	items = search.MergeDuplicateMagnets(items)
 	peers := db.peerPoints()
 	for _, item := range items {
 		magnet := strings.TrimSpace(asString(item["magnet"]))

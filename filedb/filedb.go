@@ -17,6 +17,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
+	"jacorange/storage"
 )
 
 // pathCache memoizes key → bucket file path so we don't recompute MD5 on
@@ -33,13 +34,6 @@ var (
 	pathCacheMu sync.RWMutex
 	pathCache   = make(map[string]string, 1024)
 )
-
-type TorrentDetails map[string]any
-
-type TorrentInfo struct {
-	UpdateTime time.Time `json:"updateTime"`
-	FileTime   int64     `json:"fileTime"`
-}
 
 type DB struct {
 	Config        app.Config
@@ -368,192 +362,15 @@ func (db *DB) Search(query, title, titleOriginal string, year, isSerial int) ([]
 	return SearchWith(db, query, title, titleOriginal, year, isSerial)
 }
 
-// SearchWith runs the title/year search over any BucketSource. The file-backed
-// DB and the PostgreSQL backend share this implementation so both return
-// byte-identical results for the same data.
-func SearchWith(src BucketSource, query, title, titleOriginal string, year, isSerial int) ([]TorrentDetails, error) {
-	torrents := make(map[string]TorrentDetails, 64)
-	add := func(t TorrentDetails) {
-		url := asString(t["url"])
-		if url == "" {
-			return
-		}
-		if prev, ok := torrents[url]; ok {
-			if torrentTime(t, "updateTime").After(torrentTime(prev, "updateTime")) {
-				torrents[url] = t
-			}
-			return
-		}
-		torrents[url] = t
-	}
-	if title != "" || titleOriginal != "" {
-		n := core.SearchName(title)
-		o := core.SearchName(titleOriginal)
-		keys := src.MatchingKeys([]string{n, o}, false, 0)
-		for key := range keys {
-			bucket, err := src.OpenRead(key)
-			if err != nil {
-				continue
-			}
-			for _, t := range bucket {
-				sn := asString(t["_sn"])
-				if sn == "" {
-					sn = core.SearchName(asString(t["name"]))
-				}
-				so := asString(t["_so"])
-				if so == "" {
-					so = core.SearchName(asString(t["originalname"]))
-				}
-				if (n != "" && sn == n) || (o != "" && so == o) {
-					if matchSerialAndYear(t, isSerial, year) {
-						add(t)
-					}
-				}
-			}
-		}
-	} else if strings.TrimSpace(query) != "" && len(strings.TrimSpace(query)) > 1 {
-		s := core.SearchName(query)
-		keys := src.MatchingKeys([]string{s}, false, 0)
-		if len(keys) == 0 {
-			keys = src.MatchingKeys([]string{s}, true, 0)
-		}
-		for key := range keys {
-			bucket, err := src.OpenRead(key)
-			if err != nil {
-				continue
-			}
-			for _, t := range bucket {
-				if strings.Contains(asString(t["title"]), " КПК") {
-					continue
-				}
-				if matchSerialAndYear(t, isSerial, year) {
-					add(t)
-				}
-			}
-		}
-	}
-	out := make([]TorrentDetails, 0, len(torrents))
-	for _, t := range torrents {
-		out = append(out, t)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		ti := torrentTime(out[i], "createTime")
-		tj := torrentTime(out[j], "createTime")
-		if ti.Equal(tj) {
-			return asString(out[i]["trackerName"]) < asString(out[j]["trackerName"])
-		}
-		return ti.After(tj)
-	})
-	return out, nil
-}
-func matchSerialAndYear(t TorrentDetails, isSerial, year int) bool {
-	types := asStringSlice(t["types"])
-	if len(types) == 0 {
-		return false
-	}
-	released := asInt(t["relased"])
-	has := func(want ...string) bool {
-		set := map[string]struct{}{}
-		for _, v := range types {
-			set[v] = struct{}{}
-		}
-		for _, v := range want {
-			if _, ok := set[v]; ok {
-				return true
-			}
-		}
-		return false
-	}
-	switch isSerial {
-	case 1:
-		if !has("movie", "multfilm", "anime", "documovie") {
-			return false
-		}
-		if year > 0 && !(released == year || released == year-1 || released == year+1) {
-			return false
-		}
-	case 2:
-		if !has("serial", "multserial", "anime", "docuserial", "tvshow") {
-			return false
-		}
-		if year > 0 && !(released >= year-1) {
-			return false
-		}
-	case 3:
-		if !has("tvshow") {
-			return false
-		}
-		if year > 0 && !(released >= year-1) {
-			return false
-		}
-	case 4:
-		if !has("docuserial", "documovie") {
-			return false
-		}
-		if year > 0 && !(released >= year-1) {
-			return false
-		}
-	case 5:
-		if !has("anime") {
-			return false
-		}
-		if year > 0 && !(released >= year-1) {
-			return false
-		}
-	default:
-		if year > 0 {
-			if has("movie", "multfilm", "documovie") {
-				if !(released == year || released == year-1 || released == year+1) {
-					return false
-				}
-			} else if !(released >= year-1) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// TorrentTime is the exported version of torrentTime.
-func TorrentTime(t TorrentDetails, key string) time.Time { return torrentTime(t, key) }
-
 func torrentTime(t TorrentDetails, key string) time.Time {
-	raw, ok := t[key]
-	if !ok || raw == nil {
-		return time.Time{}
-	}
-	switch v := raw.(type) {
-	case string:
-		return parseDotNetTime(v)
-	case time.Time:
-		return v
-	default:
-		return time.Time{}
-	}
-}
-
-// ParseTime parses the timestamp layouts a record field may carry. The bool
-// reports whether the value was a readable time (an empty or malformed value
-// is not an error — records legitimately ship without updateTime).
-func ParseTime(v string) (time.Time, bool) {
-	t := parseDotNetTime(v)
-	if t.IsZero() {
-		return time.Time{}, false
-	}
-	return t, true
+	return storage.TorrentTime(t, key)
 }
 
 func parseDotNetTime(v string) time.Time {
-	if v == "" {
-		return time.Time{}
-	}
-	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05.9999999Z07:00", "2006-01-02T15:04:05Z07:00", "2006-01-02T15:04:05"} {
-		if t, err := time.Parse(layout, v); err == nil {
-			return t
-		}
-	}
-	return time.Time{}
+	t, _ := storage.ParseTime(v)
+	return t
 }
+
 func asString(v any) string {
 	switch s := v.(type) {
 	case string:

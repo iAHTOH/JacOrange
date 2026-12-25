@@ -1,4 +1,4 @@
-package filedb
+package storage
 
 import (
 	"regexp"
@@ -20,7 +20,7 @@ func init() {
 
 // FFStreamLite is the minimal projection of an ffprobe audio stream consumed by
 // UpdateFullDetails for voice mining. Defined here (instead of in tracks/) to
-// avoid a tracks→filedb→tracks import cycle. The tracks package registers an
+// avoid a tracks→storage→tracks import cycle. The tracks package registers an
 // adapter via SetFFProbeLookup at startup.
 type FFStreamLite struct {
 	CodecType string

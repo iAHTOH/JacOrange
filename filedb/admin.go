@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -16,41 +15,6 @@ import (
 
 	"jacorange/core"
 )
-
-type MasterEntry struct {
-	Key   string
-	Value TorrentInfo
-}
-
-func ToFileTimeUTC(t time.Time) int64 {
-	if t.IsZero() {
-		return 0
-	}
-	const ticksPerSecond = int64(10000000)
-	const ticksBetweenEpochs = int64(116444736000000000) // 100-ns ticks from 1601-01-01 to 1970-01-01 (Windows FILETIME epoch)
-	return t.UTC().Unix()*ticksPerSecond + int64(t.UTC().Nanosecond())/100 + ticksBetweenEpochs
-}
-
-// NormalizeFileTime converts a FileTime that may have been generated with the
-// old C# DateTime epoch (ticks since 0001-01-01) to the correct Windows FILETIME
-// epoch (ticks since 1601-01-01). Values below 5e17 are assumed already correct.
-// The difference between the two epochs is 504911232000000000 ticks.
-func NormalizeFileTime(ft int64) int64 {
-	const csharpEpochDiff = int64(504911232000000000) // 621355968000000000 - 116444736000000000
-	if ft > 500_000_000_000_000_000 {
-		return ft - csharpEpochDiff
-	}
-	return ft
-}
-
-// SyncFileTime returns the next float64-distinct value above ft.
-// Torrs and similar clients compare FileTime values as float64; at magnitudes
-// around 1.34e17, float64 ULP = 16 ticks (1.6 µs), so values within the same
-// 16-tick bucket compare equal. Returning math.Nextafter(float64(ft)) guarantees
-// col.FileTime > filetime is true in the client, advancing the sync cursor.
-func SyncFileTime(ft int64) int64 {
-	return int64(math.Nextafter(float64(ft), math.MaxFloat64))
-}
 
 // OrderedMasterEntries returns a cached sorted snapshot of masterDb.
 // The cache is rebuilt every 10 minutes by RunBackgroundJobs.

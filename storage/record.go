@@ -1,4 +1,4 @@
-package filedb
+package storage
 
 // TorrentRecord is the typed replacement for TorrentDetails (map[string]any).
 // JSON tags match existing map keys for backward compatibility with .gz files.
@@ -139,19 +139,6 @@ func RecordFromMap(m TorrentDetails) TorrentRecord {
 		DownloadURI:  asString(m["_downloadURI"]),
 		TID:          asString(m["_tid"]),
 		FFProbe:      m["ffprobe"],
-	}
-}
-
-func asFloat64(v any) float64 {
-	switch n := v.(type) {
-	case float64:
-		return n
-	case int64:
-		return float64(n)
-	case int:
-		return float64(n)
-	default:
-		return 0
 	}
 }
 
