@@ -42,6 +42,13 @@
       margin-bottom: 1rem;
     }
 
+    /* The switcher is `hidden` when there is one document. The reset has a
+     * [hidden] rule of its own, but this stylesheet comes later and sets
+     * display on the element, so the attribute has to be repeated here. */
+    .doc-docs[hidden] {
+      display: none;
+    }
+
     .doc-docs a {
       display: inline-flex;
       align-items: center;
