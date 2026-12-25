@@ -260,6 +260,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/stats", s.handleStats)
 	mux.HandleFunc("/settings", s.handleSettings)
 	mux.HandleFunc("/trackers", s.handleTrackersPage)
+	mux.HandleFunc("/docs", s.handleDocsPage)
+	mux.HandleFunc("/api/v1.0/docs", s.handleDocsList)
+	mux.HandleFunc("/api/v1.0/docs/", s.handleDocsDoc)
 	mux.HandleFunc("/opensearch.xml", s.handleOpenSearch)
 	mux.HandleFunc("/health", s.handleHealth)
 	mux.HandleFunc("/health/background-jobs", s.handleHealthBackgroundJobs)
@@ -1991,8 +1994,15 @@ func isPathWhitelisted(path string) bool {
 	switch path {
 	case "/", "/stats", "/stats/", "/settings", "/settings/", "/health", "/version", "/lastupdatedb", "/api/v1.0/conf":
 		return true
+	case "/docs", "/docs/":
+		// The documentation is static text embedded in the binary: it carries
+		// no torrents and no configuration, so it needs no key, and a reader
+		// who has not entered one yet has nowhere to read the address of the
+		// API from.
+		return true
 	}
-	return strings.HasPrefix(path, "/sync/")
+	// The documentation page fetches its text from these two.
+	return strings.HasPrefix(path, "/sync/") || strings.HasPrefix(path, "/api/v1.0/docs")
 }
 func firstQueryURL(v url.Values, keys ...string) string {
 	for _, key := range keys {

@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="ru">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Документация jacred-go: как устроены база данных, поиск и обмен" />
+  <title>Документация | jacred-go</title>
+  <link rel="icon" type="image/png" href="./img/jacred.png" />
+  <link rel="icon" type="image/x-icon" href="./img/favicon.ico" />
+  <link rel="apple-touch-icon" href="./img/icon-192.png" />
+
+  <script>
+    // Runs before first paint, so the page never flashes the wrong theme. It has
+    // to be inline for that reason — assets/app.js owns everything else about
+    // the theme. Keep these three copies identical.
+    (function () {
+      try {
+        var storedTheme = localStorage.getItem('theme');
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.classList.toggle('dark', storedTheme === 'dark' || (storedTheme === null && prefersDark));
+      } catch (e) {
+        if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+          document.documentElement.classList.add('dark');
+        }
+      }
+    })();
+  </script>
+
+  <link rel="stylesheet" href="./assets/app.css" />
+  <script defer src="./assets/app.js"></script>
+
+  <style>
+    /* The text is markdown rendered on the server; the rules below are the ones a
+     * reset removes (list markers, table borders) plus the typography of a
+     * document. Colours come from the shell's variables, so the dark theme is
+     * the same page with a different --surface. */
+    .doc-docs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: .5rem;
+      margin-bottom: 1rem;
+    }
+
+    .doc-docs a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 36px;
+      padding: .375rem .75rem;
+      border-radius: .5rem;
+      border: 1px solid var(--surface-border);
+      background: var(--surface);
+      color: var(--text-muted);
+      font-size: .875rem;
+      text-decoration: none;
+      transition: color .15s, border-color .15s;
+    }
+
+    .doc-docs a:hover {
+      color: var(--text);
+      border-color: var(--text-muted);
+    }
+
+    .doc-docs a[aria-current="true"] {
+      color: var(--accent);
+      border-color: var(--accent);
+      font-weight: 500;
+    }
+
+    .doc-shell {
+      display: grid;
+      grid-template-columns: 248px minmax(0, 1fr);
+      gap: 2rem;
+      align-items: start;
+    }
+
+    .doc-aside {
+      position: sticky;
+      top: 1.5rem;
+      max-height: calc(100vh - 3rem);
+      overflow-y: auto;
+    }
+
+    .doc-side-toc ol {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      border-left: 1px solid var(--surface-border);
+    }
+
+    .doc-side-toc a {
+      display: block;
+      padding: .2rem .5rem .2rem .75rem;
+      margin-left: -1px;
+      border-left: 2px solid transparent;
+      color: var(--text-muted);
+      font-size: .8125rem;
+      line-height: 1.35;
+      text-decoration: none;
+    }
+
+    .doc-side-toc a:hover {
+      color: var(--text);
+    }
+
+    .doc-side-toc a[aria-current="true"] {
+      color: var(--accent);
+      border-left-color: var(--accent);
+    }
+
+    .doc-side-item--sub a {
+      padding-left: 1.5rem;
+      font-size: .75rem;
+    }
+
+    .doc-body {
+      min-width: 0;
+      padding: 1.5rem 1.75rem 2.5rem;
+      border-radius: 1rem;
+      border: 1px solid var(--surface-border);
+      background: var(--surface);
+      color: var(--text-body);
+      font-size: .9375rem;
+      line-height: 1.65;
+      overflow-wrap: break-word;
+    }
+
+    .doc-body h1,
+    .doc-body h2,
+    .doc-body h3,
+    .doc-body h4 {
+      position: relative;
+      color: var(--text);
+      font-weight: 600;
+      line-height: 1.3;
+      scroll-margin-top: 1.5rem;
+    }
+
+    .doc-body h1 {
+      font-size: 1.5rem;
+      margin-bottom: 1rem;
+    }
+
+    .doc-body h2 {
+      font-size: 1.25rem;
+      margin: 2rem 0 .75rem;
+      padding-bottom: .375rem;
+      border-bottom: 1px solid var(--surface-border);
+    }
+
+    .doc-body h3 {
+      font-size: 1.0625rem;
+      margin: 1.5rem 0 .5rem;
+    }
+
+    .doc-body h4 {
+      font-size: .9375rem;
+      margin: 1.25rem 0 .5rem;
+    }
+
+    .doc-body p {
+      margin: .75rem 0;
+    }
+
+    .doc-body a {
+      color: var(--accent);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+
+    .doc-body .doc-anchor {
+      margin-left: .375rem;
+      color: var(--text-muted);
+      font-weight: 400;
+      text-decoration: none;
+      opacity: 0;
+      transition: opacity .15s;
+    }
+
+    .doc-body h1:hover .doc-anchor,
+    .doc-body h2:hover .doc-anchor,
+    .doc-body h3:hover .doc-anchor,
+    .doc-body h4:hover .doc-anchor,
+    .doc-body .doc-anchor:focus-visible {
+      opacity: 1;
+    }
+
+    .doc-body ul,
+    .doc-body ol {
+      margin: .625rem 0;
+      padding-left: 1.5rem;
+    }
+
+    .doc-body ul {
+      list-style: disc;
+    }
+
+    .doc-body ol {
+      list-style: decimal;
+    }
+
+    .doc-body li {
+      margin: .25rem 0;
+    }
+
+    .doc-body li>ul,
+    .doc-body li>ol {
+      margin: .25rem 0;
+    }
+
+    .doc-body strong {
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .doc-body code {
+      padding: .125rem .375rem;
+      border-radius: .25rem;
+      background: var(--field-bg);
+      border: 1px solid var(--surface-border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: .875em;
+      color: var(--text);
+    }
+
+    .doc-body pre {
+      margin: .875rem 0;
+      padding: .875rem 1rem;
+      border-radius: .5rem;
+      background: var(--field-bg);
+      border: 1px solid var(--surface-border);
+      overflow-x: auto;
+    }
+
+    .doc-body pre code {
+      padding: 0;
+      border: 0;
+      background: transparent;
+      font-size: .8125rem;
+      line-height: 1.55;
+    }
+
+    .doc-body table {
+      display: block;
+      width: 100%;
+      margin: .875rem 0;
+      overflow-x: auto;
+      border-collapse: collapse;
+      font-size: .875rem;
+    }
+
+    .doc-body th,
+    .doc-body td {
+      padding: .5rem .75rem;
+      border: 1px solid var(--surface-border);
+      text-align: left;
+      vertical-align: top;
+    }
+
+    .doc-body th {
+      background: var(--field-bg);
+      color: var(--text);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .doc-body blockquote {
+      margin: .875rem 0;
+      padding: .5rem 1rem;
+      border-left: 3px solid var(--accent);
+      color: var(--text-muted);
+    }
+
+    .doc-body hr {
+      margin: 1.5rem 0;
+      border-top: 1px solid var(--surface-border);
+    }
+
+    /* The contents the document asks for with <!-- toc -->. */
+    .doc-body .doc-toc {
+      margin: .875rem 0 1.5rem;
+      padding: .875rem 1rem;
+      border-radius: .5rem;
+      background: var(--field-bg);
+      border: 1px solid var(--surface-border);
+    }
+
+    .doc-body .doc-toc ol {
+      margin: 0;
+      padding-left: 1.25rem;
+      list-style: none;
+    }
+
+    .doc-body .doc-toc>ol>li {
+      margin: .25rem 0;
+      font-weight: 500;
+    }
+
+    .doc-body .doc-toc .doc-toc-sub {
+      margin: .125rem 0 .375rem;
+      font-weight: 400;
+      font-size: .875rem;
+    }
+
+    .doc-body .doc-toc a {
+      text-decoration: none;
+    }
+
+    .doc-body .doc-toc a:hover {
+      text-decoration: underline;
+    }
+
+    @media (max-width: 1100px) {
+      .doc-shell {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .doc-aside {
+        display: none;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .doc-body {
+        padding: 1rem 1rem 1.5rem;
+      }
+    }
+  </style>
+</head>
+
+<body class="text-gray-900 dark:text-gray-100 font-sans min-h-screen antialiased">
+  <!-- Filled in by assets/app.js — one navigation for all pages. -->
+  <header id="appHeader" data-page="docs"></header>
+  <div id="app" class="container mx-auto px-3 sm:px-4 py-4 sm:py-6 max-w-[1600px]">
+
+    <header class="mb-4 sm:mb-6 animate-slide-up">
+      <h1
+        class="text-xl sm:text-2xl font-bold bg-gradient-to-r from-blue-400 to-cyan-400 bg-clip-text text-transparent truncate">
+        Документация
+      </h1>
+      <p class="text-xs sm:text-sm text-gray-500 mt-0.5">Как устроен jacred-go: база данных, поиск, обмен</p>
+    </header>
+
+    <nav id="docDocs" class="doc-docs" aria-label="Документы" hidden></nav>
+
+    <div id="docError"
+      class="hidden bg-red-950/50 border-2 border-red-800 rounded-xl p-6 text-center animate-fade-in backdrop-blur-sm"
+      role="alert" aria-live="assertive">
+      <h3 class="text-lg font-semibold text-red-400 mb-2">Не удалось открыть документ</h3>
+      <p id="docErrorText" class="text-red-300/80 text-sm mb-4"></p>
+      <button id="docRetry" type="button"
+        class="px-4 py-2 bg-red-600 hover:bg-red-700 active:bg-red-800 rounded-lg text-white text-sm font-medium transition-colors">
+        Попробовать снова
+      </button>
+    </div>
+
+    <div class="doc-shell">
+      <aside class="doc-aside">
+        <nav id="docToc" class="doc-side-toc" aria-label="Содержание документа" hidden></nav>
+      </aside>
+      <article id="docBody" class="doc-body" aria-live="polite">
+        <p class="text-gray-500">Загрузка…</p>
+      </article>
+    </div>
+
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      var docsList = [];
+      var body = document.getElementById('docBody');
+      var tocHost = document.getElementById('docToc');
+      var switcher = document.getElementById('docDocs');
+      var errorBox = document.getElementById('docError');
+      var errorText = document.getElementById('docErrorText');
+
+      function wantedSlug() {
+        try {
+          return (new URLSearchParams(location.search).get('doc') || '').trim();
+        } catch (e) {
+          return '';
+        }
+      }
+
+      function getJSON(url) {
+        return fetch(url, { headers: { Accept: 'application/json' } }).then(function (r) {
+          if (!r.ok) return Promise.reject(new Error(url + ': ' + r.status));
+          return r.json();
+        });
+      }
+
+      function showError(message) {
+        errorText.textContent = message;
+        errorBox.classList.remove('hidden');
+      }
+
+      function hideError() {
+        errorBox.classList.add('hidden');
+      }
+
+      // The switcher only appears when there is more than one document: with a
+      // single one it would be a menu with one item.
+      function renderSwitcher(current) {
+        if (docsList.length < 2) {
+          switcher.hidden = true;
+          return;
+        }
+        switcher.textContent = '';
+        docsList.forEach(function (d) {
+          var a = document.createElement('a');
+          a.href = '/docs?doc=' + encodeURIComponent(d.slug);
+          a.textContent = d.title;
+          if (d.slug === current) a.setAttribute('aria-current', 'true');
+          a.addEventListener('click', function (ev) {
+            if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.button !== 0) return;
+            ev.preventDefault();
+            show(d.slug, { push: true });
+          });
+          switcher.appendChild(a);
+        });
+        switcher.hidden = false;
+      }
+
+      function renderToc(toc) {
+        tocHost.textContent = '';
+        if (!toc || toc.length < 2) {
+          tocHost.hidden = true;
+          return;
+        }
+        var ol = document.createElement('ol');
+        toc.forEach(function (h) {
+          var li = document.createElement('li');
+          li.className = 'doc-side-item' + (h.level >= 3 ? ' doc-side-item--sub' : '');
+          var a = document.createElement('a');
+          a.href = '#' + encodeURIComponent(h.id);
+          a.dataset.target = h.id;
+          a.textContent = h.title;
+          li.appendChild(a);
+          ol.appendChild(li);
+        });
+        tocHost.appendChild(ol);
+        tocHost.hidden = false;
+        spy();
+      }
+
+      // Marks the section the reader is in. Every heading is observed; the one
+      // closest to the top of the viewport wins.
+      function spy() {
+        var links = tocHost.querySelectorAll('a[data-target]');
+        if (!links.length || !('IntersectionObserver' in window)) return;
+        var byId = {};
+        links.forEach(function (a) { byId[a.dataset.target] = a; });
+        var visible = {};
+        var observer = new IntersectionObserver(function (entries) {
+          entries.forEach(function (e) {
+            if (e.isIntersecting) visible[e.target.id] = e.boundingClientRect.top;
+            else delete visible[e.target.id];
+          });
+          var best = null;
+          Object.keys(visible).forEach(function (id) {
+            if (best === null || Math.abs(visible[id]) < Math.abs(visible[best])) best = id;
+          });
+          links.forEach(function (a) {
+            if (best && a.dataset.target === best) a.setAttribute('aria-current', 'true');
+            else a.removeAttribute('aria-current');
+          });
+        }, { rootMargin: '0px 0px -70% 0px', threshold: 0 });
+        links.forEach(function (a) {
+          var heading = document.getElementById(a.dataset.target);
+          if (heading) observer.observe(heading);
+        });
+      }
+
+      function scrollToHash() {
+        if (!location.hash) return;
+        var id = '';
+        try {
+          id = decodeURIComponent(location.hash.slice(1));
+        } catch (e) {
+          id = location.hash.slice(1);
+        }
+        var el = document.getElementById(id);
+        if (el) el.scrollIntoView({ block: 'start' });
+      }
+
+      function load(slug) {
+        hideError();
+        show(slug, {});
+      }
+
+      // show renders one document and keeps the address bar in step, so a
+      // section can be linked as /docs?doc=database#7-размеры-и-рост. Choosing
+      // another document pushes a history entry: Back returns to the previous
+      // one instead of leaving the page.
+      function show(slug, opts) {
+        opts = opts || {};
+        var target = slug;
+        if (!target) {
+          target = docsList.length ? docsList[0].slug : '';
+        }
+        if (!target) {
+          body.textContent = 'Документов пока нет.';
+          return;
+        }
+        var url = '/docs?doc=' + encodeURIComponent(target);
+        if (location.pathname + location.search !== url) {
+          if (opts.push) history.pushState(null, '', url);
+          else history.replaceState(null, '', url);
+        }
+        renderSwitcher(target);
+
+        getJSON('/api/v1.0/docs/' + encodeURIComponent(target)).then(function (d) {
+          document.title = d.title + ' | jacred-go';
+          body.innerHTML = d.html;
+          renderToc(d.toc);
+          if (location.hash) scrollToHash();
+          else if (opts.push) window.scrollTo(0, 0);
+        }).catch(function (err) {
+          body.textContent = '';
+          renderToc([]);
+          showError(err && err.message ? err.message : 'Ошибка загрузки');
+        });
+      }
+
+      document.getElementById('docRetry').addEventListener('click', function () {
+        load(wantedSlug());
+      });
+
+      window.addEventListener('popstate', function () {
+        show(wantedSlug(), {});
+      });
+
+      // A link inside a document to another document (`/docs?doc=search`) is a
+      // full page load — simple and cacheable. Nothing else to intercept here.
+      getJSON('/api/v1.0/docs').then(function (d) {
+        docsList = (d && d.docs) || [];
+        show(wantedSlug(), {});
+      }).catch(function (err) {
+        body.textContent = '';
+        showError(err && err.message ? err.message : 'Ошибка загрузки');
+      });
+    })();
+  </script>
+</body>
+
+</html>

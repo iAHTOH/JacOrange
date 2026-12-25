@@ -14,7 +14,7 @@ import (
 )
 
 // pages are the documents served to a browser.
-var pages = []string{"index.html", "stats.html", "settings.html", "trackers.html", "schedule.html"}
+var pages = []string{"index.html", "stats.html", "settings.html", "trackers.html", "schedule.html", "docs.html"}
 
 func readWWW(t *testing.T, name string) string {
 	t.Helper()
@@ -77,6 +77,7 @@ func TestPagesMountSharedHeader(t *testing.T) {
 		"settings.html": `id="appHeader" data-page="settings"`,
 		"trackers.html": `id="appHeader" data-page="trackers"`,
 		"schedule.html": `id="appHeader" data-page="schedule"`,
+		"docs.html":     `id="appHeader" data-page="docs"`,
 	}
 	for p, marker := range want {
 		if !strings.Contains(readWWW(t, p), marker) {
@@ -130,6 +131,7 @@ func TestNavigationTargetsExist(t *testing.T) {
 		"'/schedule'": "schedule.html",
 		"'/stats'":    "stats.html",
 		"'/settings'": "settings.html",
+		"'/docs'":     "docs.html",
 	}
 	for href, page := range routes {
 		if !strings.Contains(js, "href: "+href) {
