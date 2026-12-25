@@ -131,3 +131,71 @@ jobs:
               --generate-notes \
               "${assets[@]}"
           fi
+
+  # Container image for the Docker path of self-update: a container can only
+  # update itself by pulling a newer image, so the image has to live in a
+  # registry (ghcr.io, public). Runs after `release`, so an image is never
+  # published for a tag whose binaries failed to build.
+  image:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io with the workflow token
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      # ghcr.io requires a lowercase repository path, while the owner here is
+      # "iAHTOH" and the repo "JacOrange".
+      - name: Resolve image name and revision
+        id: img
+        run: |
+          repo=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          echo "name=ghcr.io/${repo}" >> "$GITHUB_OUTPUT"
+          echo "package=${repo#*/}" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          # amd64 for the usual NAS/server, arm64 for Raspberry Pi and friends.
+          # The binary cross-compiles in the build stage, so no emulation is
+          # needed for Go itself.
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            APP_VERSION=${{ env.RELEASE_TAG }}
+            SOURCE_REVISION=${{ steps.img.outputs.sha }}
+          tags: |
+            ${{ steps.img.outputs.name }}:${{ env.RELEASE_TAG }}
+            ${{ steps.img.outputs.name }}:latest
+
+      # A freshly pushed package is private: anonymous `docker pull` would be
+      # refused and the update button in a container could not pull anything.
+      # Try to open it right away; if the token is not allowed to, the warning
+      # says where the one switch lives.
+      - name: Make the package public
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh api --method PATCH "/user/packages/container/${{ steps.img.outputs.package }}" \
+               -f visibility=public >/dev/null 2>&1; then
+            echo "ghcr.io package ${{ steps.img.outputs.package }} is public"
+          else
+            echo "::warning::could not set ghcr.io/${{ steps.img.outputs.package }} public — open Profile → Packages → ${{ steps.img.outputs.package }} → Package settings → Change visibility → Public"
+          fi

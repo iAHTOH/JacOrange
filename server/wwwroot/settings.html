@@ -968,8 +968,8 @@
       const updApplyBtn = document.getElementById('updateApplyBtn');
       // Почему «Установить» недоступна в этом окружении (update_mode).
       const UPD_NO_PATH = {
-        container: 'в контейнере не смонтирован /var/run/docker.sock — обновите образ вручную: docker compose pull && docker compose up -d',
-        '': 'обновление здесь недоступно: процесс не может заменить сам себя и не видит Docker',
+        container: 'обновление контейнера недоступно: в контейнер не смонтирован /var/run/docker.sock',
+        '': 'обновление недоступно: процесс не может заменить сам себя и не видит Docker',
       };
 
       const UPD_PHASES = {
@@ -1002,7 +1002,7 @@
           line += ' · <span class="text-amber-600 dark:text-amber-400">самообновление недоступно</span>';
         } else {
           if (!js.background) line += ' · <span class="text-gray-400">фоновая проверка выключена — только по кнопке</span>';
-          if (js.update_mode === 'container') line += ' · <span class="text-amber-600 dark:text-amber-400">в контейнере нет Docker-сокета: установка только вручную</span>';
+          if (js.update_mode === 'container') line += ' · <span class="text-amber-600 dark:text-amber-400">в контейнере нет Docker-сокета</span>';
         }
         if (js.last_error) line += '<div class="text-xs text-red-500 mt-1">' + escapeHtml(js.last_error) + '</div>';
         updLine.innerHTML = line;
