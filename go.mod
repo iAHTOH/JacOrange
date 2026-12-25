@@ -16,6 +16,7 @@ require (
 	github.com/klauspost/compress v1.18.2
 	github.com/ulikunitz/xz v0.5.17
 	github.com/yuin/goldmark v1.7.16
+	golang.org/x/crypto v0.53.0
 )
 
 require (
@@ -111,7 +112,6 @@ require (
 	go.opentelemetry.io/otel/metric v1.38.0 // indirect
 	go.opentelemetry.io/otel/trace v1.38.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
-	golang.org/x/crypto v0.53.0 // indirect
 	golang.org/x/exp v0.0.0-20251113190631-e25ba8c21ef6 // indirect
 	golang.org/x/net v0.55.0 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
