@@ -3,6 +3,7 @@ package pgdb
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,7 +28,7 @@ func newTestDB(t *testing.T) *DB {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if _, err := db.pool.Exec(context.Background(), `DELETE FROM jacorange_torrents`); err != nil {
+	if _, err := db.pool.Exec(context.Background(), `DELETE FROM torrents`); err != nil {
 		db.Close()
 		t.Fatalf("clean table: %v", err)
 	}
@@ -134,7 +135,7 @@ func TestPGDBUpsertDedup(t *testing.T) {
 		t.Fatalf("SaveBucket second: %v", err)
 	}
 	var count int
-	if err := db.pool.QueryRow(context.Background(), `SELECT count(*) FROM jacorange_torrents`).Scan(&count); err != nil {
+	if err := db.pool.QueryRow(context.Background(), `SELECT count(*) FROM torrents`).Scan(&count); err != nil {
 		t.Fatalf("count: %v", err)
 	}
 	if count != 1 {
@@ -172,9 +173,7 @@ func TestPGDBDeleteRemovedRecords(t *testing.T) {
 		"name":        "Матрица",
 		"relased":     1999,
 		"types":       []string{"movie"},
-		// Every row of the btih-keyed schema is keyed by an info-hash, so a
-		// record without a magnet cannot be stored at all.
-		"magnet": "magnet:?xt=urn:btih:FEDCBA9876543210FEDCBA9876543210FEDCBA98",
+		"magnet":      "magnet:?xt=urn:btih:FEDCBA9876543210FEDCBA9876543210FEDCBA98",
 	}
 	if err := db.SaveBucket(key, bucket, time.Now().UTC()); err != nil {
 		t.Fatalf("SaveBucket: %v", err)
@@ -322,5 +321,52 @@ func TestPGDBMaintenancePaths(t *testing.T) {
 	}
 	if _, ok := rec["ffprobe"].(map[string]any); !ok {
 		t.Fatalf("ffprobe = %#v", rec["ffprobe"])
+	}
+}
+
+// The flat table keeps one row per tracker posting, but a client must still
+// see one item per release: two trackers carrying the same magnet are folded on
+// the way out and the item names both of them.
+func TestPGDBCrossTrackerDedupInSearch(t *testing.T) {
+	db := newTestDB(t)
+	key, bucket := sampleTorrents()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	bucket["https://tracker.example/2"] = filedb.TorrentDetails{
+		"trackerName": "kinozal",
+		"url":         "https://tracker.example/2",
+		"title":       "Матрица (1999) BDRip 1080p",
+		"name":        "Матрица",
+		"relased":     1999,
+		"createTime":  now,
+		"updateTime":  now,
+		"magnet":      bucket["https://tracker.example/1"]["magnet"],
+		"types":       []string{"movie"},
+	}
+	if err := db.SaveBucket(key, bucket, time.Now().UTC()); err != nil {
+		t.Fatalf("SaveBucket: %v", err)
+	}
+	// Both postings are stored...
+	var rows int
+	if err := db.pool.QueryRow(context.Background(), `SELECT count(*) FROM torrents`).Scan(&rows); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if rows != 2 {
+		t.Fatalf("rows = %d, want 2", rows)
+	}
+	// ...and the client sees one item naming both trackers.
+	items, err := db.TorrentsSearch(filedb.TorrentsParams{Search: "матрица"})
+	if err != nil {
+		t.Fatalf("TorrentsSearch: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("items = %d, want 1 (folded by info-hash)", len(items))
+	}
+	trackers := asString(items[0]["trackerName"])
+	if !strings.Contains(trackers, "rutracker") || !strings.Contains(trackers, "kinozal") {
+		t.Fatalf("trackerName = %q, want both trackers", trackers)
+	}
+	magnet := asString(items[0]["magnet"])
+	if !strings.HasPrefix(magnet, "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567") {
+		t.Fatalf("magnet = %q", magnet)
 	}
 }

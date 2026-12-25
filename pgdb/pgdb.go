@@ -6,20 +6,27 @@
 //
 // # Design notes
 //
-// The schema is keyed by info-hash (`jacorange_torrents.btih`, 20 bytes). An info-hash is
-// the one identifier every source agrees on, which is what makes dedup a
-// property of the data rather than of a code path: a torrent a second tracker
-// also carries does not get a second row, it gets a second row in
-// `jacorange_torrent_sources` and its announce list grows. The DHT spider and the BEP 44
-// federation (internal/p2p) write the same table.
+// The schema is a flat `torrents` table, one row per tracker posting of a
+// release: `id` is md5(url), `url` (UNIQUE) is the posting's identity and the
+// key the ON CONFLICT clause dedups on, and a release two trackers carry is two
+// rows. Three columns exist on top of the brief because the engine needs them:
 //
-// Search aliases ("searchName:searchOriginal", see core.NameToHash) survive as
-// the (search_name, search_orig_name) pair — the bucket-file *key*, not the
-// identity. OpenRead(key) returns the torrents filed under that pair, one
-// record per tracker url, and SaveBucket(key, bucket) upserts every record of
-// the map and drops the rows that left the bucket. That is the contract the
-// parsers and filedb's shared search code were written against, and it is kept
-// exactly, so nothing in them has to know which backend is configured.
+//   - bucket_key — "searchName:searchOriginal" (core.NameToHash), the key the
+//     parsers file a release under;
+//   - btih — the info-hash decoded from the magnet, what the DHT spider and the
+//     BEP 44 federation (internal/p2p) key on;
+//   - seq_id — the federation's publication cursor, moving only when a row's
+//     content changed.
+//
+// Search aliases survive as bucket_key, and the *bucket* contract of the
+// bucket-file backend is kept on the read and write paths: OpenRead(key)
+// returns the rows filed under the key, one record per topic url, and
+// SaveBucket(key, bucket) upserts every record and drops the rows that left the
+// bucket. That is what the parsers and filedb's shared search code were written
+// against, so nothing in them has to know which backend is configured.
+//
+// The schema is created (and an installation still on the older info-hash
+// schema converted) at startup — see migrate.go.
 package pgdb
 
 import (
@@ -99,10 +106,10 @@ func New(cfg app.Config, dataDir string) (*DB, error) {
 		pool:    pool,
 		master:  map[string]filedb.TorrentInfo{},
 	}
-	// The budget covers the one-off conversion of a pre-btih table: 400k rows
-	// take minutes, and cutting it off halfway leaves the schema upgraded and
-	// the rows unconverted. The DDL part keeps its own, much shorter deadline
-	// inside migrate.
+	// The budget covers the one-off conversion of a table in the older
+	// info-hash schema: 400k rows take minutes, and cutting it off halfway
+	// leaves the schema upgraded and the rows unconverted. The DDL part keeps
+	// its own, much shorter deadline inside migrate.
 	ctx, cancel := context.WithTimeout(context.Background(), legacyMigrateTimeout)
 	defer cancel()
 	if err := db.migrate(ctx); err != nil {
@@ -118,7 +125,7 @@ func New(cfg app.Config, dataDir string) (*DB, error) {
 }
 
 // legacyMigrateTimeout is how long the startup migration may take when it has
-// to convert a pre-btih `torrents` table row by row.
+// to convert an older schema into the flat torrents table.
 const legacyMigrateTimeout = 30 * time.Minute
 
 // Close releases the connection pool.

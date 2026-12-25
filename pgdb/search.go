@@ -54,9 +54,10 @@ func (db *DB) Qualitys(name, originalname, typ string, page, take int) (map[stri
 // finishSearch turns the per-tracker records a search produced into the items
 // the client sees.
 //
-// Folding duplicates is not optional here, it is what the schema means: the
-// store holds one row per info-hash, and the only reason a search can yield two
-// records for it is that two trackers carry it. The merge is the shared
+// Folding duplicates is not optional here, it is what the schema means: a row
+// is one tracker's posting, so a release two trackers carry is two rows and a
+// search over them yields two records — every one of them with the same
+// info-hash, the same magnet and the same client-visible item. The merge is the shared
 // filedb one, so the joined tracker names, the united announce list and the
 // seeder count come out exactly as they do on the file backend.
 //

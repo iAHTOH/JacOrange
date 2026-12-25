@@ -2,67 +2,57 @@ package pgdb
 
 import (
 	"context"
-	"encoding/json"
 	"log"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
-
-	"jacorange/core"
-	"jacorange/internal/p2p"
 )
 
-// The schema is keyed by info-hash. That is the one identifier every source
-// agrees on: a tracker calls the same torrent by its topic url, the DHT by its
-// btih, a .torrent file by its info dict. Everything else — one row per
-// tracker, several announce lists, the seeders each tracker reports, the
-// federation's publication order — hangs off that key.
+// The schema is the one the project brief asks for, column for column: a flat
+// `torrents` table where a row is one tracker's posting of a release. Identity
+// is the posting (`id` = md5 of the topic url, `url` UNIQUE), a duplicate of
+// the same posting is merged by ON CONFLICT (url), and the same release coming
+// from two trackers is two rows that the shared filedb merge folds on the way
+// out — exactly the model the bucket files had, so nothing in the search code,
+// the parsers or the API has to know which backend is configured.
+//
+// Three columns exist on top of the brief, because the engine needs them and
+// they cannot live in the record itself:
+//
+//   - bucket_key — "searchName:searchOriginal" (core.NameToHash), the key the
+//     parsers file a release under and the search walks by;
+//   - btih       — info-hash decoded from the magnet, the key of the P2P
+//     subsystem (DHT spider, BEP 44 federation); a record without a magnet has
+//     it NULL;
+//   - seq_id     — publication cursor of the federation: it only moves when a
+//     row's content actually changed.
 const schemaSQL = `
-CREATE TABLE IF NOT EXISTS jacorange_torrents (
-    btih             bytea       PRIMARY KEY CHECK (octet_length(btih) = 20),
-    seq_id           bigserial   NOT NULL,
-    title            text        NOT NULL DEFAULT '',
-    name             text        NOT NULL DEFAULT '',
-    original_name    text        NOT NULL DEFAULT '',
-    search_name      text        NOT NULL DEFAULT '',
-    search_orig_name text        NOT NULL DEFAULT '',
-    release_year     integer     NOT NULL DEFAULT 0,
-    size_bytes       bigint      NOT NULL DEFAULT 0,
-    size_name        text        NOT NULL DEFAULT '',
-    quality          integer     NOT NULL DEFAULT 0,
-    video_type       text        NOT NULL DEFAULT '',
-    voices           text[]      NOT NULL DEFAULT '{}',
-    languages        text[]      NOT NULL DEFAULT '{}',
-    seasons          integer[]   NOT NULL DEFAULT '{}',
-    types            text[]      NOT NULL DEFAULT '{}',
-    files            jsonb,
-    trackers         text[]      NOT NULL DEFAULT '{}',
-    seeders          integer     NOT NULL DEFAULT 0,
-    leechers         integer     NOT NULL DEFAULT 0,
-    is_private       boolean     NOT NULL DEFAULT false,
-    kp_id            text        NOT NULL DEFAULT '',
-    imdb_id          text        NOT NULL DEFAULT '',
-    origin           text        NOT NULL DEFAULT 'tracker',
-    raw_meta         jsonb       NOT NULL DEFAULT '{}'::jsonb,
-    created_at       timestamptz NOT NULL DEFAULT now(),
-    updated_at       timestamptz NOT NULL DEFAULT now()
+CREATE TABLE IF NOT EXISTS torrents (
+    id             text        PRIMARY KEY,
+    tracker        text        NOT NULL DEFAULT '',
+    url            text        NOT NULL UNIQUE,
+    title          text        NOT NULL DEFAULT '',
+    original_title text        NOT NULL DEFAULT '',
+    relased        integer     NOT NULL DEFAULT 0,
+    size           bigint      NOT NULL DEFAULT 0,
+    create_time    timestamptz,
+    update_time    timestamptz,
+    sid            integer     NOT NULL DEFAULT 0,
+    pir            integer     NOT NULL DEFAULT 0,
+    magnet         text        NOT NULL DEFAULT '',
+    videotype      text        NOT NULL DEFAULT '',
+    quality        integer     NOT NULL DEFAULT 0,
+    voices         text[]      NOT NULL DEFAULT '{}',
+    seasons        integer[]   NOT NULL DEFAULT '{}',
+    kp_id          text        NOT NULL DEFAULT '',
+    imdb_id        text        NOT NULL DEFAULT '',
+    types          text[]      NOT NULL DEFAULT '{}',
+    raw_meta       jsonb       NOT NULL DEFAULT '{}'::jsonb,
+    bucket_key     text        NOT NULL DEFAULT '',
+    btih           bytea,
+    seq_id         bigserial   NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS jacorange_torrent_sources (
-    btih       bytea       NOT NULL REFERENCES jacorange_torrents (btih) ON DELETE CASCADE,
-    tracker    text        NOT NULL,
-    topic_url  text        NOT NULL DEFAULT '',
-    magnet     text        NOT NULL DEFAULT '',
-    seeders    integer     NOT NULL DEFAULT 0,
-    leechers   integer     NOT NULL DEFAULT 0,
-    extra      jsonb       NOT NULL DEFAULT '{}'::jsonb,
-    first_seen timestamptz NOT NULL DEFAULT now(),
-    checked_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (btih, tracker)
-);
-
-CREATE TABLE IF NOT EXISTS jacorange_p2p_peers (
+CREATE TABLE IF NOT EXISTS p2p_peers (
     public_key  bytea       PRIMARY KEY,
     addr        text        NOT NULL DEFAULT '',
     name        text        NOT NULL DEFAULT '',
@@ -73,95 +63,75 @@ CREATE TABLE IF NOT EXISTS jacorange_p2p_peers (
     trust_level integer     NOT NULL DEFAULT 1
 )`
 
-// fixupSQL carries the columns that were added to a table after its first
-// release. CREATE TABLE IF NOT EXISTS does nothing on a database that already
-// has the table, so without these an upgraded node keeps the old shape and the
-// first write that names a new column fails.
-const fixupSQL = `
-ALTER TABLE jacorange_p2p_peers ADD COLUMN IF NOT EXISTS trust_level integer NOT NULL DEFAULT 1;
-ALTER TABLE jacorange_torrents DROP COLUMN IF EXISTS magnet`
-
-// btreeIdxSQL holds the indexes that need nothing but core PostgreSQL.
+// btreeIdxSQL holds the plain indexes: the four the brief names
+// (kp_id, imdb_id, tracker, update_time) plus the ones the engine's own
+// access paths need.
 const btreeIdxSQL = `
-CREATE INDEX IF NOT EXISTS jacorange_torrents_seq_id_idx ON jacorange_torrents (seq_id);
-CREATE INDEX IF NOT EXISTS jacorange_torrents_updated_at_idx ON jacorange_torrents (updated_at);
-CREATE INDEX IF NOT EXISTS jacorange_torrents_search_alias_idx ON jacorange_torrents (search_name, search_orig_name);
-CREATE INDEX IF NOT EXISTS jacorange_torrents_kp_id_idx ON jacorange_torrents (kp_id) WHERE kp_id <> '';
-CREATE INDEX IF NOT EXISTS jacorange_torrents_imdb_id_idx ON jacorange_torrents (imdb_id) WHERE imdb_id <> '';
-CREATE INDEX IF NOT EXISTS jacorange_torrent_sources_tracker_idx ON jacorange_torrent_sources (tracker);
-CREATE INDEX IF NOT EXISTS jacorange_p2p_peers_valid_until_idx ON jacorange_p2p_peers (valid_until)`
+CREATE INDEX IF NOT EXISTS torrents_kp_id_idx ON torrents (kp_id);
+CREATE INDEX IF NOT EXISTS torrents_imdb_id_idx ON torrents (imdb_id);
+CREATE INDEX IF NOT EXISTS torrents_tracker_idx ON torrents (tracker);
+CREATE INDEX IF NOT EXISTS torrents_update_time_idx ON torrents (update_time);
+CREATE INDEX IF NOT EXISTS torrents_bucket_key_idx ON torrents (bucket_key);
+CREATE INDEX IF NOT EXISTS torrents_btih_idx ON torrents (btih);
+CREATE INDEX IF NOT EXISTS torrents_seq_id_idx ON torrents (seq_id);
+CREATE INDEX IF NOT EXISTS p2p_peers_valid_until_idx ON p2p_peers (valid_until)`
 
-// trgmIdxSQL holds the fuzzy-search indexes. They need pg_trgm, so they are
-// applied separately and a failure is a warning rather than a fatal error —
-// the store stays fully functional with btree indexes alone, just slower on
-// substring searches.
-//
-// Only the two columns the search filters on are indexed: MatchingKeys
-// (index.go) asks for search_name/search_orig_name, and nothing in the store
-// ever runs title LIKE or name LIKE. The trgm indexes over title, name and
-// original_name were 152 MB of index nobody read (pg_stat_user_indexes: 0
-// scans) and are dropped by obsoleteIdxSQL below.
+// trgmIdxSQL holds the fuzzy-search indexes the brief asks for: pg_trgm GIN
+// over title and original_title. bucket_key gets one as well — MatchingKeys
+// asks it with LIKE patterns, and that is the query a client actually waits
+// on.
 const trgmIdxSQL = `
-CREATE INDEX IF NOT EXISTS jacorange_torrents_search_name_trgm_idx ON jacorange_torrents USING gin (search_name gin_trgm_ops);
-CREATE INDEX IF NOT EXISTS jacorange_torrents_search_orig_name_trgm_idx ON jacorange_torrents USING gin (search_orig_name gin_trgm_ops)`
+CREATE INDEX IF NOT EXISTS torrents_title_trgm_idx ON torrents USING gin (title gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS torrents_original_title_trgm_idx ON torrents USING gin (original_title gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS torrents_bucket_key_trgm_idx ON torrents USING gin (bucket_key gin_trgm_ops)`
 
-// obsoleteIdxSQL drops indexes that earlier versions created and nothing
-// queries. Kept as an explicit list so an upgraded database sheds them without
-// a manual step: DROP INDEX takes an exclusive lock for a moment and frees the
-// files immediately, which is the point — at 371 MB of indexes the unused five
-// were 220 MB of the database.
-//
-//   - jacorange_torrents_title_trgm_idx / jacorange_torrents_name_trgm_idx / jacorange_torrents_original_name_trgm_idx:
-//     the search never looks at these columns (see trgmIdxSQL);
-//   - jacorange_torrent_sources_topic_url_idx: topic_url is only ever looked up together
-//     with btih, which is the primary key already;
-//   - jacorange_torrents_trackers_idx: nothing filters on the trackers array (the
-//     per-tracker list lives in jacorange_torrent_sources.tracker, which is indexed).
-const obsoleteIdxSQL = `
-DROP INDEX IF EXISTS jacorange_torrents_title_trgm_idx;
-DROP INDEX IF EXISTS jacorange_torrents_name_trgm_idx;
-DROP INDEX IF EXISTS jacorange_torrents_original_name_trgm_idx;
-DROP INDEX IF EXISTS jacorange_torrent_sources_topic_url_idx;
-DROP INDEX IF EXISTS jacorange_torrents_trackers_idx`
-
-// ddlTimeout bounds the schema part of migrate: creating tables and indexes
-// over 400k rows is fast, and a slow one means the database is in trouble.
+// ddlTimeout bounds the schema part of migrate: creating tables and indexes is
+// fast, and a slow one means the database is in trouble.
 const ddlTimeout = 60 * time.Second
 
+// legacyTimeout covers the one-off conversion of the info-hash schema. It
+// walks the whole store, so it gets the budget of a data migration rather than
+// the budget of a DDL statement.
+const legacyTimeout = 30 * time.Minute
+
 // migrate applies the schema. Idempotent: every statement is IF NOT EXISTS, so
-// it runs on every start. A database created by the earlier bucket-file-shaped
-// schema is renamed to jacorange_torrents_legacy and then converted row by row.
+// it runs on every start. A database created by the info-hash schema
+// (jacorange_torrents + jacorange_torrent_sources) is converted into the flat
+// table first, then the old tables are dropped.
 func (db *DB) migrate(ctx context.Context) error {
-	ddlCtx, cancel := context.WithTimeout(ctx, ddlTimeout)
-	defer cancel()
-	if err := db.renameLegacyObjects(ddlCtx); err != nil {
-		return err
-	}
-	if renamed, err := db.renameLegacyTable(ddlCtx); err != nil {
-		return err
-	} else if renamed {
-		log.Printf("pgdb: legacy torrents table detected — migrating to the btih schema")
-	}
 	trgm := true
-	if _, err := db.pool.Exec(ddlCtx, `CREATE EXTENSION IF NOT EXISTS pg_trgm`); err != nil {
+	if _, err := db.pool.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS pg_trgm`); err != nil {
 		trgm = false
 		log.Printf("pgdb: warning: could not enable pg_trgm (%v) — fuzzy (GIN) indexes will be skipped", err)
 	}
+
+	// The peer table is renamed before the schema is applied: CREATE TABLE IF
+	// NOT EXISTS p2p_peers would otherwise shadow the legacy table and the
+	// rename would look like "both exist" and drop the rows.
+	ddlCtx, cancel := context.WithTimeout(ctx, ddlTimeout)
+	if err := db.renameLegacyPeers(ddlCtx); err != nil {
+		cancel()
+		return err
+	}
 	for _, stmt := range splitStatements(schemaSQL) {
 		if _, err := db.pool.Exec(ddlCtx, stmt); err != nil {
+			cancel()
 			return err
 		}
 	}
-	for _, stmt := range splitStatements(fixupSQL) {
-		if _, err := db.pool.Exec(ddlCtx, stmt); err != nil {
-			return err
-		}
+	cancel()
+
+	// The conversion runs before the indexes: inserting into a table that has
+	// only its primary key is far cheaper than maintaining five of them.
+	convCtx, convCancel := context.WithTimeout(ctx, legacyTimeout)
+	if err := db.convertLegacySchema(convCtx); err != nil {
+		convCancel()
+		return err
 	}
-	for _, stmt := range splitStatements(obsoleteIdxSQL) {
-		if _, err := db.pool.Exec(ddlCtx, stmt); err != nil {
-			log.Printf("pgdb: warning: obsolete index: %v", err)
-		}
-	}
+	convCancel()
+
+	ddlCtx, cancel = context.WithTimeout(ctx, ddlTimeout)
+	defer cancel()
 	for _, stmt := range splitStatements(btreeIdxSQL) {
 		if _, err := db.pool.Exec(ddlCtx, stmt); err != nil {
 			return err
@@ -174,414 +144,146 @@ func (db *DB) migrate(ctx context.Context) error {
 			}
 		}
 	}
-	if err := db.stripMetaAliases(ctx); err != nil {
-		log.Printf("pgdb: warning: raw_meta cleanup: %v", err)
-	}
-	return db.migrateLegacyRows(ctx)
+	return nil
 }
 
-// stripMetaAliases removes the search aliases from raw_meta of rows written
-// before they became columns. The values are already in search_name and
-// search_orig_name (_sn and _so were what the bucket key was made of, and
-// recordKeys no longer lets them into raw_meta), so the copies were 33 MB of
-// jsonb repeating the same two strings on 410k rows.
-//
-// The check runs on every start but costs one scan that stops at the first hit:
-// a clean database pays a few hundred milliseconds, a dirty one does the work
-// in batches of 20k by primary key so no single transaction rewrites the table.
-func (db *DB) stripMetaAliases(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
-	var dirty bool
+// renameLegacyPeers moves the federation peer table to its unprefixed name.
+// The prefix was a leftover of the dbper-table era; the database is ours, the
+// table name does not need a namespace.
+func (db *DB) renameLegacyPeers(ctx context.Context) error {
+	var legacy, current bool
 	if err := db.pool.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM jacorange_torrents WHERE raw_meta ? '_sn' OR raw_meta ? '_so')`).Scan(&dirty); err != nil {
+		`SELECT to_regclass('jacorange_p2p_peers') IS NOT NULL, to_regclass('p2p_peers') IS NOT NULL`).
+		Scan(&legacy, &current); err != nil {
 		return err
 	}
-	if !dirty {
+	if !legacy {
 		return nil
 	}
-	const batch = 20000
-	var last []byte
-	var total int64
-	for {
-		rows, err := db.pool.Query(ctx, `
-			SELECT btih FROM jacorange_torrents
-			 WHERE ($1::bytea IS NULL OR btih > $1)
-			   AND (raw_meta ? '_sn' OR raw_meta ? '_so')
-			 ORDER BY btih LIMIT $2`, last, batch)
-		if err != nil {
-			return err
-		}
-		hashes := make([][]byte, 0, batch)
-		for rows.Next() {
-			var h []byte
-			if err := rows.Scan(&h); err != nil {
-				rows.Close()
-				return err
-			}
-			hashes = append(hashes, h)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if len(hashes) == 0 {
-			break
-		}
-		last = hashes[len(hashes)-1]
-		tag, err := db.pool.Exec(ctx,
-			`UPDATE jacorange_torrents SET raw_meta = raw_meta - '_sn' - '_so' WHERE btih = ANY($1)`, hashes)
-		if err != nil {
-			return err
-		}
-		total += tag.RowsAffected()
+	if current {
+		// Both exist: the new table is the live one, the old is a leftover.
+		_, err := db.pool.Exec(ctx, `DROP TABLE jacorange_p2p_peers`)
+		return err
 	}
-	if total > 0 {
-		log.Printf("pgdb: stripped search aliases from raw_meta of %d torrents", total)
+	if _, err := db.pool.Exec(ctx, `ALTER TABLE jacorange_p2p_peers RENAME TO p2p_peers`); err != nil {
+		return err
+	}
+	// The table's indexes keep the old prefix through a rename; the primary
+	// key is renamed to match, and the secondary index is simply dropped —
+	// btreeIdxSQL recreates it under the new name, and this way the two
+	// spellings can never end up side by side.
+	if _, err := db.pool.Exec(ctx, `ALTER INDEX jacorange_p2p_peers_pkey RENAME TO p2p_peers_pkey`); err != nil {
+		log.Printf("pgdb: warning: renaming the peers primary key: %v", err)
+	}
+	if _, err := db.pool.Exec(ctx, `DROP INDEX IF EXISTS jacorange_p2p_peers_valid_until_idx`); err != nil {
+		return err
 	}
 	return nil
 }
 
-// ownTables are the relations this store creates and therefore renames: every
-// one of them carries the project name so the database cannot be confused with
-// an earlier JacOrange instance's tables or with another application's.
-var ownTables = []string{
-	"jacorange_torrents",
-	"jacorange_torrent_sources",
-	"jacorange_p2p_peers",
-}
-
-// renameLegacyObjects brings a database created by an earlier release up to
-// the current object names: tables, their indexes and the seq_id sequence.
+// convertLegacySchema rewrites the info-hash schema into the flat table.
 //
-// The objects are renamed rather than copied, so an upgrade is a catalogue
-// update — a 400k-row table moves in milliseconds and no row is rewritten.
-// Nothing is renamed when the new name is already taken, which is what makes
-// this safe to run on every start.
-func (db *DB) renameLegacyObjects(ctx context.Context) error {
-	renames := [][2]string{
-		{"torrents", "jacorange_torrents"},
-		{"torrent_sources", "jacorange_torrent_sources"},
-		{"p2p_peers", "jacorange_p2p_peers"},
-		{"torrents_legacy", "jacorange_torrents_legacy"},
-	}
-	for _, r := range renames {
-		old, new := r[0], r[1]
-		var hasOld, hasNew bool
-		err := db.pool.QueryRow(ctx, `
-			SELECT
-				EXISTS (SELECT 1 FROM information_schema.tables
-				         WHERE table_schema = current_schema() AND table_name = $1),
-				EXISTS (SELECT 1 FROM information_schema.tables
-				         WHERE table_schema = current_schema() AND table_name = $2)`, old, new).Scan(&hasOld, &hasNew)
-		if err != nil {
-			return err
-		}
-		if !hasOld || hasNew {
-			continue
-		}
-		if _, err := db.pool.Exec(ctx,
-			`ALTER TABLE `+pgx.Identifier{old}.Sanitize()+` RENAME TO `+pgx.Identifier{new}.Sanitize()); err != nil {
-			return err
-		}
-		log.Printf("pgdb: renamed table %s to %s", old, new)
-	}
-	if err := db.renameLegacyIndexes(ctx); err != nil {
+// One old row is a release with N sources (one per tracker that carried it).
+// The flat table wants one row per source, so the join below fans out: the
+// topic url becomes `id` and `url`, the source's magnet and seeder counts
+// become the row's, the release's own fields are copied over and whatever has
+// no column (parsed name, languages, announce list, files, is_private, the
+// aliases) travels in raw_meta. A release no tracker carried (DHT spider,
+// federation) still becomes one row, with its magnet standing in for the url.
+//
+// The sequence is moved past the highest converted seq_id so the federation
+// cursor keeps walking forward from where the old schema left it.
+func (db *DB) convertLegacySchema(ctx context.Context) error {
+	var legacy, current bool
+	if err := db.pool.QueryRow(ctx,
+		`SELECT to_regclass('jacorange_torrents') IS NOT NULL, to_regclass('jacorange_torrent_sources') IS NOT NULL`).
+		Scan(&legacy, &current); err != nil {
 		return err
 	}
-	return db.renameLegacySequence(ctx)
-}
+	if !legacy || !current {
+		return nil
+	}
+	log.Printf("pgdb: converting jacorange_torrents/jacorange_torrent_sources into torrents")
 
-// renameLegacyIndexes renames the indexes a table rename leaves behind: the
-// name of an index survives ALTER TABLE, so after the rename the btree and
-// trgm indexes of the store are still called torrents_*. Left alone, every
-// CREATE INDEX IF NOT EXISTS below would find the name taken and skip itself.
-func (db *DB) renameLegacyIndexes(ctx context.Context) error {
-	rows, err := db.pool.Query(ctx, `
-		SELECT c.relname
-		  FROM pg_class c
-		  JOIN pg_index i ON i.indexrelid = c.oid
-		  JOIN pg_class t ON t.oid = i.indrelid
-		  JOIN pg_namespace n ON n.oid = c.relnamespace
-		 WHERE n.nspname = current_schema()
-		   AND t.relname = ANY($1)
-		   AND c.relname NOT LIKE 'jacorange\_%'
-		   AND c.relname NOT LIKE 'legacy\_%'`, ownTables)
+	const metaExpr = `jsonb_strip_nulls(t.raw_meta || jsonb_build_object(
+		'name',       t.name,
+		'sizeName',   t.size_name,
+		'languages',  to_jsonb(t.languages),
+		'trackers',   to_jsonb(t.trackers),
+		'files',      t.files,
+		'is_private', t.is_private,
+		'origin',     t.origin))`
+
+	const header = `INSERT INTO torrents (id, tracker, url, title, original_title, relased, size,
+		create_time, update_time, sid, pir, magnet, videotype, quality, voices, seasons,
+		kp_id, imdb_id, types, raw_meta, bucket_key, btih, seq_id) `
+
+	// 1. One row per tracker source, keyed by the topic url.
+	fromSources := header + `
+	SELECT md5(s.topic_url), s.tracker, s.topic_url, t.title, t.original_name, t.release_year,
+	       t.size_bytes, t.created_at, t.updated_at, s.seeders, s.leechers,
+	       CASE WHEN s.magnet <> '' THEN s.magnet
+	            ELSE 'magnet:?xt=urn:btih:' || encode(t.btih, 'hex') END,
+	       t.video_type, t.quality, t.voices, t.seasons, t.kp_id, t.imdb_id, t.types,
+	       ` + metaExpr + `,
+	       t.search_name || ':' || t.search_orig_name, t.btih, t.seq_id
+	  FROM jacorange_torrents t
+	  JOIN jacorange_torrent_sources s ON s.btih = t.btih
+	 WHERE s.topic_url <> ''
+	ON CONFLICT (url) DO NOTHING`
+
+	// 2. Releases no tracker carried: the built magnet is the identity.
+	fromOrphans := header + `
+	SELECT md5(o.magnet), '', o.magnet, o.title, o.original_name, o.release_year,
+	       o.size_bytes, o.created_at, o.updated_at, o.seeders, o.leechers,
+	       o.magnet, o.video_type, o.quality, o.voices, o.seasons, o.kp_id, o.imdb_id, o.types,
+	       o.meta, o.bucket_key, o.btih, o.seq_id
+	  FROM (
+	        SELECT t.*, ` + metaExpr + ` AS meta,
+	               t.search_name || ':' || t.search_orig_name AS bucket_key,
+	               'magnet:?xt=urn:btih:' || encode(t.btih, 'hex') AS magnet
+	          FROM jacorange_torrents t
+	         WHERE NOT EXISTS (SELECT 1 FROM jacorange_torrent_sources s
+	                            WHERE s.btih = t.btih AND s.topic_url <> '')
+	       ) o
+	ON CONFLICT (url) DO NOTHING`
+
+	// One transaction: either the store is converted and the old tables are
+	// gone, or nothing moved and the next start retries from scratch. Half a
+	// conversion (rows copied, sources still there) would make the second run
+	// insert on top of the first.
+	tx, err := db.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	var names []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, q := range []string{fromSources, fromOrphans} {
+		if _, err := tx.Exec(ctx, q); err != nil {
 			return err
 		}
-		names = append(names, name)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	if _, err := tx.Exec(ctx,
+		`SELECT setval('torrents_seq_id_seq', GREATEST((SELECT coalesce(max(seq_id), 0) FROM torrents), 1))`); err != nil {
 		return err
 	}
-	for _, name := range names {
-		if _, err := db.pool.Exec(ctx,
-			`ALTER INDEX `+pgx.Identifier{name}.Sanitize()+` RENAME TO `+pgx.Identifier{"jacorange_" + name}.Sanitize()); err != nil {
-			return err
-		}
+	if _, err := tx.Exec(ctx, `DROP TABLE jacorange_torrent_sources`); err != nil {
+		return err
 	}
-	if len(names) > 0 {
-		log.Printf("pgdb: renamed %d indexes to the jacorange_ prefix", len(names))
+	if _, err := tx.Exec(ctx, `DROP TABLE jacorange_torrents`); err != nil {
+		return err
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	var n int64
+	_ = db.pool.QueryRow(ctx, `SELECT count(*) FROM torrents`).Scan(&n)
+	log.Printf("pgdb: converted %d rows into torrents", n)
 	return nil
 }
 
-// renameLegacySequence renames the seq_id sequence. A bigserial sequence is
-// named after the table when it is created but does not follow the table
-// through ALTER TABLE, and the federation delta reads nextval() by name.
-func (db *DB) renameLegacySequence(ctx context.Context) error {
-	const seqSQL = `SELECT EXISTS (
-		SELECT 1 FROM pg_class c
-		  JOIN pg_namespace n ON n.oid = c.relnamespace
-		 WHERE n.nspname = current_schema() AND c.relkind = 'S' AND c.relname = $1)`
-	var hasOld, hasNew bool
-	if err := db.pool.QueryRow(ctx, seqSQL, "torrents_seq_id_seq").Scan(&hasOld); err != nil {
-		return err
-	}
-	if !hasOld {
-		return nil
-	}
-	if err := db.pool.QueryRow(ctx, seqSQL, "jacorange_torrents_seq_id_seq").Scan(&hasNew); err != nil {
-		return err
-	}
-	if hasNew {
-		return nil
-	}
-	if _, err := db.pool.Exec(ctx,
-		`ALTER SEQUENCE torrents_seq_id_seq RENAME TO jacorange_torrents_seq_id_seq`); err != nil {
-		return err
-	}
-	log.Printf("pgdb: renamed sequence torrents_seq_id_seq to jacorange_torrents_seq_id_seq")
-	return nil
-}
-
-// renameLegacyTable moves a bucket-file-shaped `jacorange_torrents` table out of the way.
-// The old table is recognised by its `id` column (a hash of the url); the new
-// one has `btih` and no `id`. The legacy rows are converted by migrateLegacyRows
-// on the same start, so an upgrade loses nothing.
-func (db *DB) renameLegacyTable(ctx context.Context) (bool, error) {
-	var hasID, hasBtih bool
-	err := db.pool.QueryRow(ctx, `
-		SELECT
-			EXISTS (SELECT 1 FROM information_schema.columns
-			         WHERE table_schema = current_schema() AND table_name = 'jacorange_torrents' AND column_name = 'id'),
-			EXISTS (SELECT 1 FROM information_schema.columns
-			         WHERE table_schema = current_schema() AND table_name = 'jacorange_torrents' AND column_name = 'btih')
-	`).Scan(&hasID, &hasBtih)
-	if err != nil {
-		return false, err
-	}
-	if !hasID || hasBtih {
-		return false, nil
-	}
-	if _, err := db.pool.Exec(ctx, `ALTER TABLE jacorange_torrents RENAME TO jacorange_torrents_legacy`); err != nil {
-		return false, err
-	}
-	// The legacy table's indexes keep their names across a rename, and the new
-	// table wants those names (jacorange_torrents_kp_id_idx, …). Left in place, every
-	// CREATE INDEX IF NOT EXISTS below would see the name taken and skip
-	// itself, leaving the new table without its indexes once the legacy table
-	// is dropped. The old indexes are of no use to the migration anyway.
-	if _, err := db.pool.Exec(ctx, `
-		DO $$
-		DECLARE r record;
-		BEGIN
-			FOR r IN SELECT indexname FROM pg_indexes
-			          WHERE schemaname = current_schema() AND tablename = 'jacorange_torrents_legacy'
-			LOOP
-				EXECUTE format('ALTER INDEX %I RENAME TO %I', r.indexname, 'legacy_' || r.indexname);
-			END LOOP;
-		END $$`); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-// legacyRow is one record of the pre-btih schema, as far as the conversion
-// needs it.
-type legacyRow struct {
-	Tracker    string
-	URL        string
-	Title      string
-	Name       string
-	OrigTitle  string
-	Relased    int32
-	Size       int64
-	SizeName   string
-	CreateTime *time.Time
-	UpdateTime *time.Time
-	Sid        int32
-	Pir        int32
-	Magnet     string
-	VideoType  string
-	Quality    int32
-	Voices     []string
-	Seasons    []int32
-	Languages  []string
-	KpID       string
-	ImdbID     string
-	Types      []string
-	SearchName string
-	SearchOrig string
-	RawMeta    []byte
-}
-
-// migrateLegacyRows converts the rows of the pre-btih table into records of the
-// btih-keyed one: one torrent per info-hash, one source per tracker. A row whose
-// magnet carries no usable info-hash has nothing to key on — it is counted and
-// reported rather than dropped without a trace.
-func (db *DB) migrateLegacyRows(ctx context.Context) error {
-	var exists bool
-	if err := db.pool.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM information_schema.tables
-		                WHERE table_schema = current_schema() AND table_name = 'jacorange_torrents_legacy')
-	`).Scan(&exists); err != nil {
-		return err
-	}
-	if !exists {
-		return nil
-	}
-
-	rows, err := db.pool.Query(ctx, `
-		SELECT tracker, url, title, name, original_title, relased, size, size_name,
-		       create_time, update_time, sid, pir, magnet, videotype, quality,
-		       voices, seasons, languages, kp_id, imdb_id, types, search_name, search_orig, raw_meta
-		  FROM jacorange_torrents_legacy`)
-	if err != nil {
-		return err
-	}
-	var (
-		batch   []p2p.Record
-		sources [][]sourceRow
-		total   int
-		skipped int
-	)
-	flush := func() error {
-		if len(batch) == 0 {
-			return nil
-		}
-		if _, err := db.upsertRecords(ctx, batch, sources); err != nil {
-			return err
-		}
-		batch = batch[:0]
-		sources = sources[:0]
-		return nil
-	}
-	for rows.Next() {
-		var r legacyRow
-		if err := rows.Scan(&r.Tracker, &r.URL, &r.Title, &r.Name, &r.OrigTitle, &r.Relased,
-			&r.Size, &r.SizeName, &r.CreateTime, &r.UpdateTime, &r.Sid, &r.Pir, &r.Magnet,
-			&r.VideoType, &r.Quality, &r.Voices, &r.Seasons, &r.Languages, &r.KpID, &r.ImdbID,
-			&r.Types, &r.SearchName, &r.SearchOrig, &r.RawMeta); err != nil {
-			rows.Close()
-			return err
-		}
-		total++
-		btih, ok := core.MagnetBTIH(r.Magnet)
-		if !ok {
-			skipped++
-			continue
-		}
-		batch = append(batch, legacyToRecord(btih, r))
-		sources = append(sources, []sourceRow{{
-			tracker:  r.Tracker,
-			topicURL: r.URL,
-			magnet:   r.Magnet,
-			seeders:  int(r.Sid),
-			leechers: int(r.Pir),
-		}})
-		if len(batch) >= 500 {
-			if err := flush(); err != nil {
-				rows.Close()
-				return err
-			}
-			if total%50000 < 500 {
-				log.Printf("pgdb: legacy migration: %d rows converted", total)
-			}
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if err := flush(); err != nil {
-		return err
-	}
-	if _, err := db.pool.Exec(ctx, `DROP TABLE jacorange_torrents_legacy`); err != nil {
-		return err
-	}
-	log.Printf("pgdb: migrated %d legacy rows to the btih schema (%d without an info-hash skipped)",
-		total-skipped, skipped)
-	return nil
-}
-
-// legacyToRecord rebuilds a record from the columns of the old schema. The
-// fields it had no column for stay empty; the old row kept them in raw_meta,
-// which is read back here.
-func legacyToRecord(btih [20]byte, r legacyRow) p2p.Record {
-	rec := p2p.Record{
-		Btih:           btih,
-		Title:          r.Title,
-		Name:           r.Name,
-		OriginalName:   r.OrigTitle,
-		SearchName:     r.SearchName,
-		SearchOrigName: r.SearchOrig,
-		ReleaseYear:    int(r.Relased),
-		SizeBytes:      r.Size,
-		SizeName:       r.SizeName,
-		Quality:        int(r.Quality),
-		VideoType:      r.VideoType,
-		Voices:         r.Voices,
-		Languages:      r.Languages,
-		Types:          r.Types,
-		Seasons:        int32ToInts(r.Seasons),
-		Seeders:        int(r.Sid),
-		Leechers:       int(r.Pir),
-		KpID:           r.KpID,
-		ImdbID:         r.ImdbID,
-		Magnet:         r.Magnet,
-		Origin:         p2p.OriginTracker,
-	}
-	if r.CreateTime != nil {
-		rec.CreatedAt = r.CreateTime.UTC()
-	}
-	if r.UpdateTime != nil {
-		rec.UpdatedAt = r.UpdateTime.UTC()
-	}
-	if len(r.RawMeta) > 0 {
-		var meta map[string]any
-		if err := json.Unmarshal(r.RawMeta, &meta); err == nil {
-			// Times and search aliases are columns of the new table.
-			delete(meta, "updateTime")
-			delete(meta, "createTime")
-			delete(meta, "_sn")
-			delete(meta, "_so")
-			rec.RawMeta = meta
-		}
-	}
-	return rec
-}
-
-func int32ToInts(in []int32) []int {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]int, 0, len(in))
-	for _, v := range in {
-		out = append(out, int(v))
-	}
-	return out
-}
-
+// splitStatements cuts a DDL script into the statements Exec can run one by
+// one. The scripts in this file contain no semicolons inside a literal, so a
+// plain split is enough.
 func splitStatements(sql string) []string {
 	parts := strings.Split(sql, ";")
 	out := make([]string, 0, len(parts))

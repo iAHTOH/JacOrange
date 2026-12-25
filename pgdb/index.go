@@ -27,15 +27,15 @@ func (db *DB) invalidateMaster() {
 }
 
 // queryMaster builds the bucket index straight from the table: one entry per
-// search-alias pair, carrying its newest update time. The pair index
-// (search_name, search_orig_name) makes this an index-only scan.
+// bucket key, carrying its newest update time. The btree on bucket_key makes
+// this an index-only scan.
 func (db *DB) queryMaster() (map[string]filedb.TorrentInfo, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	rows, err := db.pool.Query(ctx,
-		`SELECT search_name, search_orig_name, max(updated_at)
-		   FROM jacorange_torrents
-		  GROUP BY search_name, search_orig_name`)
+		`SELECT bucket_key, max(update_time)
+		   FROM torrents
+		  GROUP BY bucket_key`)
 	if err != nil {
 		return nil, err
 	}
@@ -43,10 +43,10 @@ func (db *DB) queryMaster() (map[string]filedb.TorrentInfo, error) {
 	out := map[string]filedb.TorrentInfo{}
 	for rows.Next() {
 		var (
-			sn, so    string
+			key       string
 			maxUpdate *time.Time
 		)
-		if err := rows.Scan(&sn, &so, &maxUpdate); err != nil {
+		if err := rows.Scan(&key, &maxUpdate); err != nil {
 			return nil, err
 		}
 		ti := filedb.TorrentInfo{}
@@ -54,7 +54,7 @@ func (db *DB) queryMaster() (map[string]filedb.TorrentInfo, error) {
 			ti.UpdateTime = maxUpdate.UTC()
 			ti.FileTime = filedb.ToFileTimeUTC(*maxUpdate)
 		}
-		out[torrentKey(sn, so)] = ti
+		out[key] = ti
 	}
 	return out, rows.Err()
 }
@@ -136,7 +136,7 @@ func (db *DB) OrderedMasterEntries() []filedb.MasterEntry {
 func (db *DB) FastDB() map[string][]string {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	rows, err := db.pool.Query(ctx, `SELECT DISTINCT search_name, search_orig_name FROM jacorange_torrents`)
+	rows, err := db.pool.Query(ctx, `SELECT DISTINCT bucket_key FROM torrents`)
 	if err != nil {
 		log.Printf("pgdb: FastDB: %v", err)
 		return map[string][]string{}
@@ -145,11 +145,11 @@ func (db *DB) FastDB() map[string][]string {
 	out := map[string][]string{}
 	seen := map[string]struct{}{}
 	for rows.Next() {
-		var sn, so string
-		if err := rows.Scan(&sn, &so); err != nil {
+		var key string
+		if err := rows.Scan(&key); err != nil {
 			continue
 		}
-		key := torrentKey(sn, so)
+		sn, so := bucketKeyParts(key)
 		for _, alias := range []string{sn, so} {
 			if alias == "" {
 				continue
@@ -174,7 +174,7 @@ func (db *DB) LastUpdateDB() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var max *time.Time
-	if err := db.pool.QueryRow(ctx, `SELECT max(updated_at) FROM jacorange_torrents`).Scan(&max); err != nil || max == nil {
+	if err := db.pool.QueryRow(ctx, `SELECT max(update_time) FROM torrents`).Scan(&max); err != nil || max == nil {
 		return "01.01.2000 01:01"
 	}
 	return max.UTC().Format("02.01.2006 15:04")
@@ -205,9 +205,11 @@ func (db *DB) RebuildIndexes() error {
 // set. Same policy as the file backend (filedb.searchkeys.go): exact hits must
 // never lose the read budget to fuzzy ones.
 //
-// The substring passes are plain LIKE, which pg_trgm's GIN indexes serve
-// directly; the partial index on (search_name, search_orig_name) covers the
-// exact pass.
+// A bucket key is "searchName:searchOriginal" and a search alias never
+// contains a colon (core.SearchName strips punctuation), so the two halves are
+// matched by their position around it: an exact alias is "term:%" or "%:term",
+// a prefix on the main alias is "term%". The patterns are handed to LIKE as an
+// array, which the pg_trgm GIN index on bucket_key serves directly.
 func (db *DB) MatchingKeys(terms []string, partial bool, limit int) map[string]struct{} {
 	out := map[string]struct{}{}
 	clean := make([]string, 0, len(terms))
@@ -219,52 +221,55 @@ func (db *DB) MatchingKeys(terms []string, partial bool, limit int) map[string]s
 	if len(clean) == 0 {
 		return out
 	}
-	collect := func(sql string, args ...any) {
-		if limit > 0 && len(out) >= limit {
+	collect := func(patterns []string) {
+		if len(patterns) == 0 || (limit > 0 && len(out) >= limit) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		rows, err := db.pool.Query(ctx, sql, args...)
+		q := `SELECT DISTINCT bucket_key FROM torrents WHERE bucket_key LIKE ANY($1)`
+		if limit > 0 {
+			q += ` LIMIT ` + strconv.Itoa(limit)
+		}
+		rows, err := db.pool.Query(ctx, q, patterns)
 		if err != nil {
 			log.Printf("pgdb: MatchingKeys: %v", err)
 			return
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var sn, so string
-			if err := rows.Scan(&sn, &so); err != nil {
+			var key string
+			if err := rows.Scan(&key); err != nil {
 				continue
 			}
 			if limit > 0 && len(out) >= limit {
 				return
 			}
-			out[torrentKey(sn, so)] = struct{}{}
+			out[key] = struct{}{}
 		}
 	}
-	const selectKeys = `SELECT DISTINCT search_name, search_orig_name FROM jacorange_torrents
-	                     WHERE search_name LIKE $1 OR search_orig_name LIKE $1`
 
-	// Exact aliases.
-	collect(`SELECT DISTINCT search_name, search_orig_name FROM jacorange_torrents
-	         WHERE search_name = ANY($1) OR search_orig_name = ANY($1)`, clean)
+	// Exact aliases: the term is the whole first or the whole second half.
+	exact := make([]string, 0, len(clean)*2)
+	for _, term := range clean {
+		esc := escapeLike(term)
+		exact = append(exact, esc+":%", "%:"+esc)
+	}
+	collect(exact)
 	if !partial {
 		return out
 	}
-	limitClause := ""
-	if limit > 0 {
-		limitClause = " LIMIT " + strconv.Itoa(limit)
-	}
-	// Prefixes before interior substrings.
+	// Prefixes of the main alias, then interior substrings (which also covers a
+	// prefix of the original-name half, since it follows the colon).
+	prefixes := make([]string, 0, len(clean))
+	substrings := make([]string, 0, len(clean))
 	for _, term := range clean {
-		collect(selectKeys+limitClause, escapeLike(term)+"%")
+		esc := escapeLike(term)
+		prefixes = append(prefixes, esc+"%")
+		substrings = append(substrings, "%"+esc+"%")
 	}
-	for _, term := range clean {
-		if limit > 0 && len(out) >= limit {
-			break
-		}
-		collect(selectKeys+limitClause, "%"+escapeLike(term)+"%")
-	}
+	collect(prefixes)
+	collect(substrings)
 	return out
 }
 

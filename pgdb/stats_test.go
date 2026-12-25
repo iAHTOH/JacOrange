@@ -54,7 +54,7 @@ func TestStorageStats(t *testing.T) {
 	// at the wrong number when planning disk.
 	var hasTorrents bool
 	for _, tbl := range got.Tables {
-		if tbl.Name == "jacorange_torrents" {
+		if tbl.Name == "torrents" {
 			hasTorrents = true
 			if tbl.Rows != 2 {
 				t.Errorf("torrents table rows = %d, want 2", tbl.Rows)

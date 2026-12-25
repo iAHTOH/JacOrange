@@ -68,11 +68,8 @@ func (db *DB) StorageStats(ctx context.Context) (filedb.StorageStats, error) {
 			return filedb.StorageStats{}, err
 		}
 		tables[i].Rows = n
-		switch tables[i].Name {
-		case "jacorange_torrents":
+		if tables[i].Name == "torrents" {
 			out.Torrents = n
-		case "jacorange_torrent_sources":
-			out.Sources = n
 		}
 	}
 	out.Tables = tables
@@ -81,8 +78,15 @@ func (db *DB) StorageStats(ctx context.Context) (filedb.StorageStats, error) {
 		out.IndexBytes += t.IndexBytes
 	}
 
+	// Sources: how many distinct torrents (info-hashes) the rows describe. The
+	// flat table has no separate source table — every row is one posting.
+	if err := db.pool.QueryRow(ctx,
+		`SELECT count(DISTINCT btih) FROM torrents WHERE btih IS NOT NULL`).Scan(&out.Sources); err != nil {
+		return filedb.StorageStats{}, fmt.Errorf("pgdb: stats: sources: %w", err)
+	}
+
 	var oldest, newest *time.Time
-	if err := db.pool.QueryRow(ctx, `SELECT min(updated_at), max(updated_at) FROM jacorange_torrents`).
+	if err := db.pool.QueryRow(ctx, `SELECT min(create_time), max(update_time) FROM torrents`).
 		Scan(&oldest, &newest); err != nil {
 		return filedb.StorageStats{}, fmt.Errorf("pgdb: stats: freshness: %w", err)
 	}
@@ -96,8 +100,9 @@ func (db *DB) StorageStats(ctx context.Context) (filedb.StorageStats, error) {
 	// How many releases each tracker contributed. A release carried by two
 	// trackers counts under both, which is what the tracker list is for.
 	trows, err := db.pool.Query(ctx, `
-		SELECT tracker, count(*) FROM jacorange_torrent_sources
-		GROUP BY tracker ORDER BY count(*) DESC, tracker`)
+		SELECT tracker, count(*) FROM torrents
+		 WHERE tracker <> ''
+		 GROUP BY tracker ORDER BY count(*) DESC, tracker`)
 	if err != nil {
 		return filedb.StorageStats{}, fmt.Errorf("pgdb: stats: trackers: %w", err)
 	}

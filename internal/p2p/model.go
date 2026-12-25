@@ -3,7 +3,7 @@
 // and a BEP 44 federation that exchanges those records with other jacorange
 // nodes.
 //
-// It is only available on the btih-keyed PostgreSQL schema: a torrent nobody
+// It is only available on the PostgreSQL backend: a torrent nobody
 // ever indexed on a tracker has no bucket to live in, so the record model here
 // is what pgdb stores and what the search API reads back.
 package p2p
@@ -72,7 +72,7 @@ type Peer struct {
 	TrustLevel int
 }
 
-// Record is one torrent in the btih-keyed store. Everything the search API
+// Record is one torrent as the P2P subsystem knows it. Everything the search API
 // needs is a field; the leftovers a parser produced (the tracker's topic id,
 // its download id, the raw date string) travel in RawMeta.
 type Record struct {

@@ -74,7 +74,7 @@ func (s *Server) p2pDisabledReason() string {
 	case !cfg.P2P.Enable:
 		return "p2p.enable is false"
 	case !cfg.Postgres.Enable:
-		return "p2p requires postgres.enable: the btih-keyed schema is what makes a DHT-only torrent storable"
+		return "p2p requires postgres.enable: only the PostgreSQL store can hold a torrent no tracker knows (internal/p2p)"
 	default:
 		s.p2pMu.RLock()
 		msg := s.p2pErr

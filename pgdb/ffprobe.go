@@ -12,12 +12,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"jacorange/core"
-	"jacorange/internal/p2p"
 )
 
-// FindTorrentKeyByMagnet locates the bucket a torrent is filed under. With the
-// btih-keyed schema this is a single indexed lookup: the magnet's info-hash is
-// the primary key.
+// FindTorrentKeyByMagnet locates the bucket a torrent is filed under. The
+// magnet's info-hash is indexed (`torrents.btih`), so this is a single lookup;
+// a magnet that decodes to nothing (or a store that has never seen the hash)
+// falls back to an exact match on the stored magnet.
 func (db *DB) FindTorrentKeyByMagnet(magnet string) string {
 	magnet = strings.TrimSpace(magnet)
 	if magnet == "" {
@@ -26,35 +26,29 @@ func (db *DB) FindTorrentKeyByMagnet(magnet string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if btih, ok := core.MagnetBTIH(magnet); ok {
-		var sn, so string
+		var key string
 		err := db.pool.QueryRow(ctx,
-			`SELECT search_name, search_orig_name FROM jacorange_torrents WHERE btih = $1`,
-			btih[:]).Scan(&sn, &so)
+			`SELECT bucket_key FROM torrents WHERE btih = $1 LIMIT 1`, btih[:]).Scan(&key)
 		if err == nil {
-			return torrentKey(sn, so)
+			return key
 		}
 	}
-	// A magnet without a decodable info-hash (or one the store has never seen)
-	// still deserves a chance: the analyzer may hold the exact link a parser
-	// wrote, which is what the source rows keep.
-	var sn, so string
-	err := db.pool.QueryRow(ctx, `
-		SELECT t.search_name, t.search_orig_name
-		  FROM jacorange_torrent_sources s
-		  JOIN jacorange_torrents t ON t.btih = s.btih
-		 WHERE lower(s.magnet) = lower($1)
-		 LIMIT 1`, magnet).Scan(&sn, &so)
+	var key string
+	err := db.pool.QueryRow(ctx,
+		`SELECT bucket_key FROM torrents WHERE lower(magnet) = lower($1) LIMIT 1`, magnet).Scan(&key)
 	if err != nil {
 		return ""
 	}
-	return torrentKey(sn, so)
+	return key
 }
 
 // UpdateTorrentFfprobeInfo stores the tracks analyzer's verdict on a torrent:
-// the attempt counter, the ffprobe summary and the languages it heard. These
-// three fields belong to the analyzer — they are written directly by info-hash,
-// not through the bucket round trip, so a parser re-parsing the bucket cannot
-// undo a probe (see mergeMeta).
+// the attempt counter, the ffprobe summary and the languages it heard.
+//
+// The three fields have no columns of their own — they live in raw_meta — and
+// the update is keyed by the info-hash rather than by the bucket, so it lands
+// on every posting of the torrent and a parser re-parsing the bucket cannot
+// undo a probe (the record it saves carries the probe it read back).
 func (db *DB) UpdateTorrentFfprobeInfo(torrentKey, magnet string, ffprobeTryingData int, ffprobe any, languages []string) error {
 	if strings.TrimSpace(magnet) == "" {
 		return errors.New("magnet is required")
@@ -72,55 +66,56 @@ func (db *DB) UpdateTorrentFfprobeInfo(torrentKey, magnet string, ffprobeTryingD
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if err := lockHashes(ctx, tx, [][20]byte{btih}); err != nil {
-		return err
-	}
-	rec, err := loadOne(ctx, tx, btih)
+	rows, err := rowsByBtih(ctx, tx, btih)
 	if err != nil {
 		return err
 	}
-	if rec == nil {
+	if len(rows) == 0 {
 		return fmt.Errorf("torrent %s not found", core.EncodeBTIH(btih))
 	}
-
-	meta := rec.RawMeta
-	if meta == nil {
-		meta = map[string]any{}
-	}
-	updated := false
-	if existing, ok := meta["ffprobe_tryingdata"]; !ok || asInt(existing) != ffprobeTryingData {
-		meta["ffprobe_tryingdata"] = ffprobeTryingData
-		updated = true
-	}
-	if ffprobe != nil {
-		meta["ffprobe"] = ffprobe
-		updated = true
-	}
-	languages = normalizeLanguages(languages)
-	if languages != nil {
-		if !equalStrings(rec.Languages, languages) {
-			rec.Languages = languages
+	langs := normalizeLanguages(languages)
+	now := time.Now().UTC()
+	changed := false
+	for _, r := range rows {
+		meta := map[string]any{}
+		if len(r.RawMeta) > 0 {
+			_ = json.Unmarshal(r.RawMeta, &meta)
+		}
+		updated := false
+		if existing, ok := meta["ffprobe_tryingdata"]; !ok || asInt(existing) != ffprobeTryingData {
+			meta["ffprobe_tryingdata"] = ffprobeTryingData
 			updated = true
 		}
+		if ffprobe != nil {
+			meta["ffprobe"] = ffprobe
+			updated = true
+		}
+		if langs != nil && !equalStrings(asStringSlice(meta["languages"]), langs) {
+			meta["languages"] = langs
+			updated = true
+		}
+		if !updated {
+			continue
+		}
+		rawMeta, err := json.Marshal(meta)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE torrents
+			   SET raw_meta = $2, update_time = $3,
+			       seq_id = nextval('torrents_seq_id_seq')
+			 WHERE url = $1`, r.URL, rawMeta, now); err != nil {
+			return err
+		}
+		changed = true
 	}
-	if !updated {
+	if !changed {
 		return nil
-	}
-	rawMeta, err := json.Marshal(meta)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE jacorange_torrents
-		   SET raw_meta = $2, languages = $3,
-		       updated_at = now(), seq_id = nextval('jacorange_torrents_seq_id_seq')
-		 WHERE btih = $1`, btih[:], rawMeta, emptyIfNil(rec.Languages)); err != nil {
-		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	db.invalidateMaster()
 	return nil
 }
 
@@ -148,15 +143,6 @@ func normalizeLanguages(in []string) []string {
 	return out
 }
 
-// loadOne reads a single torrent row inside a transaction.
-func loadOne(ctx context.Context, tx pgx.Tx, btih [20]byte) (*p2p.Record, error) {
-	recs, err := loadRecords(ctx, tx, [][20]byte{btih})
-	if err != nil {
-		return nil, err
-	}
-	rec, ok := recs[btih]
-	if !ok {
-		return nil, nil
-	}
-	return &rec, nil
-}
+// ensure pgx stays referenced when the file is compiled with build tags that
+// drop the transaction helpers above.
+var _ = pgx.ErrNoRows
