@@ -57,6 +57,38 @@
     }
   }
 
+  /* -------------------------------------------------------------- rail --
+   * The desktop panel is a rail: 68px of icons, widened to 236px by the toggle
+   * in its top corner. The class lives on <html> and is restored before first
+   * paint by the inline snippet in each page's <head> (the same one that picks
+   * the theme), so a page never paints the wrong width and then jumps.
+   */
+  var NAV_KEY = 'nav';
+
+  function navOpen() {
+    return document.documentElement.classList.contains('nav-open');
+  }
+
+  function applyNav(open) {
+    document.documentElement.classList.toggle('nav-open', open);
+    var btn = document.querySelector('#appHeader [data-action="toggle-nav"]');
+    if (!btn) return;
+    var label = open ? 'Свернуть меню' : 'Развернуть меню';
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    btn.setAttribute('aria-label', label);
+    btn.setAttribute('title', label);
+  }
+
+  function toggleNav() {
+    var open = !navOpen();
+    applyNav(open);
+    try {
+      localStorage.setItem(NAV_KEY, open ? 'expanded' : 'collapsed');
+    } catch (e) {
+      // Nothing to do — the choice just will not survive the reload.
+    }
+  }
+
   /* ------------------------------------------------------------- shell --
    * One definition of the navigation, rendered into
    * <header id="appHeader" data-page="..."> on every page. It is a side panel on
@@ -73,6 +105,7 @@
     stats: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"></path>',
     schedule: '<circle cx="12" cy="13" r="8"></circle><path d="M12 9v4l2.5 1.5M9 2h6"></path>',
     docs: '<path d="M4 5a2 2 0 012-2h13v18H6a2 2 0 01-2-2z"></path><path d="M8 7h7M8 11h5"></path>',
+    panel: '<rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M9 4v16"></path>',
     settings: '<circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 00.3 1.9l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.9-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1A1.7 1.7 0 008 19.4a1.7 1.7 0 00-1.9.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.9 1.7 1.7 0 00-1.5-1H2a2 2 0 110-4h.1A1.7 1.7 0 004.6 8a1.7 1.7 0 00-.3-1.9l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.9.3H9a1.7 1.7 0 001-1.5V2a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.9-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.9V9a1.7 1.7 0 001.5 1H22a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"></path>'
   };
 
@@ -122,14 +155,19 @@
 
     host.innerHTML =
       '<div class="app-shell">' +
-        '<a class="app-brand" href="/" aria-label="JacOrange — на главную">' +
-          '<span class="app-brand-mark">' + BRAND_ICON + '</span>' +
-          '<span class="app-brand-text">' +
-            '<span class="app-brand-name">JacOrange</span>' +
-            '<span class="app-brand-version" data-version></span>' +
-          '</span>' +
-        '</a>' +
-        '<nav class="app-nav" aria-label="Разделы">' + navHTML(host.getAttribute('data-page') || '') + '</nav>' +
+        '<div class="app-top">' +
+          '<a class="app-brand" href="/" aria-label="JacOrange — на главную">' +
+            '<span class="app-brand-mark">' + BRAND_ICON + '</span>' +
+            '<span class="app-brand-text">' +
+              '<span class="app-brand-name">JacOrange</span>' +
+              '<span class="app-brand-version" data-version></span>' +
+            '</span>' +
+          '</a>' +
+          '<button type="button" class="app-icon-btn app-nav-toggle" data-action="toggle-nav" ' +
+            'aria-controls="appNav" aria-expanded="false" aria-label="Развернуть меню" ' +
+            'title="Развернуть меню">' + svg(ICON.panel, 18) + '</button>' +
+        '</div>' +
+        '<nav class="app-nav" id="appNav" aria-label="Разделы">' + navHTML(host.getAttribute('data-page') || '') + '</nav>' +
         '<div class="app-spacer"></div>' +
         '<div class="app-foot">' +
           '<span class="app-dot" data-health></span>' +
@@ -146,7 +184,12 @@
 
     host.addEventListener('click', function (ev) {
       if (ev.target.closest('[data-action="toggle-theme"]')) toggleTheme();
+      if (ev.target.closest('[data-action="toggle-nav"]')) toggleNav();
     });
+
+    // The class was already restored before first paint; this only fills in the
+    // button's label and aria-expanded to match.
+    applyNav(navOpen());
   }
 
   /* Everything below is best-effort: the shell must render and navigate whether
@@ -172,7 +215,12 @@
     fillOne('/health', function (d) {
       var ok = String(d.status || '').toUpperCase() === 'OK';
       var dot = document.querySelector('#appHeader [data-health]');
-      if (dot) dot.classList.toggle('app-dot--down', !ok);
+      if (dot) {
+        dot.classList.toggle('app-dot--down', !ok);
+        // In the collapsed rail the label next to the dot is out of the flow, so
+        // the dot has to say what it means on its own.
+        dot.title = ok ? 'Служба работает' : 'Служба не отвечает';
+      }
       set('data-health-text', ok ? 'Служба работает' : 'Служба не отвечает');
     });
     // The one number worth carrying onto every page: how many parsers need a
@@ -212,6 +260,8 @@
     toggleTheme: toggleTheme,
     isDark: isDark,
     prefersDark: prefersDark,
-    storedTheme: stored
+    storedTheme: stored,
+    toggleNav: toggleNav,
+    navOpen: navOpen
   };
 })();

@@ -264,8 +264,15 @@ a:focus-visible {
  * are the same DOM, rendered once by assets/app.js — the pages themselves know
  * nothing about it beyond the empty element, which is why the shell could change
  * shape without touching a line of page markup.
+ *
+ * On a desktop the panel is a rail: 68px of icons, and the toggle in its top
+ * corner widens it to 236px with the labels (the `nav-open` class on <html>, put
+ * there before first paint by the same inline snippet that picks the theme, and
+ * remembered in localStorage). The navigation is read once and then clicked by
+ * muscle memory, so it does not get to keep 236px of every screen.
  */
-:root { --shell-w: 236px; }
+:root { --shell-w: 68px; }
+:root.nav-open { --shell-w: 236px; }
 
 #appHeader {
   position: fixed;
@@ -276,11 +283,12 @@ a:focus-visible {
   z-index: 40;
   background: var(--nav-bg);
   border-right: 1px solid var(--surface-border);
+  transition: width 180ms ease;
 }
 
 /* The panel is fixed, so the page has to be inset by hand. Set on <html> by
  * app.js rather than in a page's own stylesheet, so a new page inherits it. */
-:root.has-shell body { padding-left: var(--shell-w); }
+:root.has-shell body { padding-left: var(--shell-w); transition: padding-left 180ms ease; }
 
 .app-shell {
   display: flex;
@@ -290,14 +298,26 @@ a:focus-visible {
   overflow-y: auto;
 }
 
+/* Brand and the rail toggle share the top row; in the rail they stack. */
+.app-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 0 20px 0;
+  flex-shrink: 0;
+}
+
 .app-brand {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 4px 8px 20px 8px;
   text-decoration: none;
   flex-shrink: 0;
+  flex-grow: 1;
+  min-width: 0;
 }
+
+.app-nav-toggle { flex-shrink: 0; }
 
 .app-brand-mark {
   display: flex;
@@ -400,6 +420,49 @@ a:focus-visible {
 
 .app-icon-btn:hover { color: var(--text-body); border-color: var(--text-muted); }
 
+/* -------------------------------------------------------------- rail ---
+ * The collapsed panel: icons centred in a 48px column, labels and the service
+ * status out of the flow, the two group headings turned into hairlines so the
+ * sections stay legible, and the attention count shrunk to a dot on the icon
+ * (its title still carries the number). Hovering an icon shows its label from
+ * the link's own title.
+ */
+@media (min-width: 901px) {
+  :root:not(.nav-open) .app-shell { padding: 16px 10px; }
+  :root:not(.nav-open) .app-top { flex-direction: column; gap: 10px; padding-bottom: 14px; }
+  :root:not(.nav-open) .app-brand { flex-grow: 0; justify-content: center; }
+
+  :root:not(.nav-open) .app-brand-text,
+  :root:not(.nav-open) .app-nav-label,
+  :root:not(.nav-open) .app-foot-text { display: none; }
+
+  :root:not(.nav-open) .app-nav-title {
+    height: 1px;
+    margin: 10px 8px;
+    padding: 0;
+    overflow: hidden;
+    font-size: 0;
+    line-height: 0;
+    background: var(--surface-border);
+  }
+
+  :root:not(.nav-open) .app-nav a { position: relative; justify-content: center; padding: 9px 0; }
+
+  :root:not(.nav-open) .app-badge {
+    position: absolute;
+    top: 5px;
+    right: 8px;
+    width: 8px;
+    height: 8px;
+    padding: 0;
+    overflow: hidden;
+    font-size: 0;
+    line-height: 0;
+  }
+
+  :root:not(.nav-open) .app-foot { flex-direction: column; gap: 10px; padding: 12px 0 4px 0; }
+}
+
 /* ------------------------------------------------------------- phone ---
  * Below the breakpoint the same panel becomes a bottom bar: a 236px column
  * would eat more than half a phone screen. The brand, the group headings and
@@ -422,7 +485,7 @@ a:focus-visible {
 
   .app-shell { flex-direction: row; align-items: center; padding: 6px 8px; overflow: visible; }
   /* The status dot only means something next to its label. */
-  .app-brand, .app-nav-title, .app-spacer, .app-foot-text, .app-dot { display: none; }
+  .app-top, .app-nav-title, .app-spacer, .app-foot-text, .app-dot { display: none; }
   .app-foot { border-top: none; padding: 0; }
 
   .app-nav {

@@ -19,14 +19,16 @@
   <link rel="search" type="application/opensearchdescription+xml" title="JacOrange" href="/opensearch.xml" />
 
   <script>
-    // Runs before first paint, so the page never flashes the wrong theme. It has
-    // to be inline for that reason — assets/app.js owns everything else about
-    // the theme. Keep these three copies identical.
+    // Runs before first paint, so the page never flashes the wrong theme and the
+    // sidebar never paints wide before collapsing (or the other way round). It
+    // has to be inline for that reason — assets/app.js owns everything else
+    // about the shell. Keep the copies on every page identical.
     (function () {
       try {
         var storedTheme = localStorage.getItem('theme');
         var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
         document.documentElement.classList.toggle('dark', storedTheme === 'dark' || (storedTheme === null && prefersDark));
+        document.documentElement.classList.toggle('nav-open', localStorage.getItem('nav') === 'expanded');
       } catch (e) {
         if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
           document.documentElement.classList.add('dark');

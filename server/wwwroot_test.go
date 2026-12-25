@@ -89,16 +89,41 @@ func TestPagesMountSharedHeader(t *testing.T) {
 // The snippet has to run before the first paint, so it cannot move into
 // assets/app.js and is duplicated by necessity. index.html shipped without it
 // and hardcoded class="dark" on <html>, so a theme chosen on the settings page
-// was ignored there — this pins all three to the same behaviour.
+// was ignored there — this pins every page to one snippet, byte for byte.
+// Checking only the marker line was not enough: the comment above it had already
+// drifted on schedule.html ("three copies" vs "copies"), which is how a copy
+// starts to diverge in behaviour next.
 func TestThemeBootstrapIsIdenticalOnEveryPage(t *testing.T) {
 	const marker = `document.documentElement.classList.toggle('dark', storedTheme === 'dark' || (storedTheme === null && prefersDark));`
+	const open = "<script>\n    // Runs before first paint"
+	const close = "})();\n  </script>"
+	var first, firstPage string
 	for _, p := range pages {
 		body := readWWW(t, p)
 		if strings.Count(body, marker) != 1 {
 			t.Errorf("%s: theme bootstrap missing or duplicated", p)
 		}
+		if strings.Count(body, `classList.toggle('nav-open'`) != 1 {
+			t.Errorf("%s: the sidebar state is not restored before first paint", p)
+		}
 		if strings.Contains(body, `<html lang="ru" class="dark">`) {
 			t.Errorf("%s hardcodes the dark class, overriding the stored choice", p)
+		}
+		i := strings.Index(body, open)
+		if i < 0 {
+			t.Errorf("%s: bootstrap snippet not found", p)
+			continue
+		}
+		j := strings.Index(body[i:], close)
+		if j < 0 {
+			t.Errorf("%s: bootstrap snippet is not closed", p)
+			continue
+		}
+		block := body[i : i+j+len(close)]
+		if first == "" {
+			first, firstPage = block, p
+		} else if block != first {
+			t.Errorf("%s: bootstrap snippet differs from the one in %s", p, firstPage)
 		}
 	}
 }
@@ -111,6 +136,7 @@ func TestGeneratedStylesheetCoversTheSharedHeader(t *testing.T) {
 	for _, sel := range []string{
 		".app-shell", ".app-brand-mark", ".app-nav", ".app-nav-label",
 		".app-nav-title", ".app-badge", ".app-foot", ".app-icon-btn",
+		".app-top", ".app-nav-toggle", ":root.nav-open",
 		"#appHeader", "--surface-border", "@font-face",
 		// settings.html defined these inline until trackers.html needed them too
 		".field-input", ".field-label", ".checkbox-row",
