@@ -256,3 +256,22 @@ func TestLoadDockerEnvRequiresBindMount(t *testing.T) {
 		t.Fatalf("ожидалась ошибка про bind mount, получили %v", err)
 	}
 }
+
+// Тест: метка config_files с несколькими файлами через запятую разбирается в
+// список путей (иначе helper передал бы «a.yml,b.yml» одним -f, и compose
+// отказался бы работать).
+func TestSplitComposeFiles(t *testing.T) {
+	got := splitComposeFiles("/srv/c/compose.yml, /srv/c/compose.override.yml,")
+	want := []string{"/srv/c/compose.yml", "/srv/c/compose.override.yml"}
+	if len(got) != len(want) {
+		t.Fatalf("получили %q, ожидали %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("[%d] = %q, ожидали %q", i, got[i], want[i])
+		}
+	}
+	if len(splitComposeFiles("  ")) != 0 {
+		t.Error("пустая метка должна давать пустой список")
+	}
+}

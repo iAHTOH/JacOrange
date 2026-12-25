@@ -166,13 +166,13 @@ func TestHelperScript(t *testing.T) {
 	env := &dockerEnv{
 		Project:       "jacorange",
 		Service:       "jacorange",
-		ComposeFile:   "/srv/compose/jacorange/jacorange.yml",
+		ComposeFiles:  []string{"/srv/compose/jacorange/jacorange.yml"},
 		WorkingDir:    "/srv/compose/jacorange",
 		ConfigHostDir: "/docker/jacorange",
 		ContainerID:   "abc123",
 		Image:         "ghcr.io/iahtoh/jacorange:latest",
 	}
-	script := env.helperScript(env.ComposeFile, "/docker/jacorange/.ota-status", "/docker/jacorange/.ota-helper.log", true)
+	script := env.helperScript(env.ComposeFiles, "/docker/jacorange/.ota-status", "/docker/jacorange/.ota-helper.log", true)
 
 	for _, want := range []string{
 		"docker compose -f '/srv/compose/jacorange/jacorange.yml' pull 'jacorange'",
@@ -195,13 +195,25 @@ func TestHelperScript(t *testing.T) {
 	}
 
 	// Без pull-шага (образ уже локально) — скрипт не тянет образ.
-	scriptNoPull := env.helperScript(env.ComposeFile, "/docker/jacorange/.ota-status", "/docker/jacorange/.ota-helper.log", false)
+	scriptNoPull := env.helperScript(env.ComposeFiles, "/docker/jacorange/.ota-status", "/docker/jacorange/.ota-helper.log", false)
 	if strings.Contains(scriptNoPull, "pull") {
 		t.Errorf("без pull-шага скрипт не должен тянуть образ:\n%s", scriptNoPull)
 	}
 
+	// Проект из двух файлов (compose.yml + compose.override.yml): метка compose
+	// перечисляет их через запятую, но `-f a,b` compose не понимает — каждому
+	// файлу свой -f.
+	two := env.helperScript([]string{"/srv/c/compose.yml", "/srv/c/compose.override.yml"}, "/tmp/s", "/tmp/l", true)
+	want := "docker compose -f '/srv/c/compose.yml' -f '/srv/c/compose.override.yml' up -d --no-deps 'jacorange'"
+	if !strings.Contains(two, want) {
+		t.Errorf("для двух compose-файлов нужен отдельный -f каждому:\n%s", two)
+	}
+	if strings.Contains(two, "compose.yml,compose.override.yml") {
+		t.Errorf("список через запятую попал в один -f:\n%s", two)
+	}
+
 	// Одинарная кавычка в пути не должна ломать shell.
-	quoted := env.helperScript("/tmp/it's.yml", "/tmp/s", "/tmp/l", false)
+	quoted := env.helperScript([]string{"/tmp/it's.yml"}, "/tmp/s", "/tmp/l", false)
 	if !strings.Contains(quoted, `'/tmp/it'\''s.yml'`) {
 		t.Errorf("путь с кавычкой экранирован неверно:\n%s", quoted)
 	}

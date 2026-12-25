@@ -48,8 +48,12 @@ type dockerEnv struct {
 	Project string
 	// Service — имя сервиса в compose (com.docker.compose.service).
 	Service string
-	// ComposeFile — абсолютный путь к compose-файлу (как его видит хост).
-	ComposeFile string
+	// ComposeFiles — абсолютные пути compose-файлов (как их видит хост).
+	// Метка com.docker.compose.project.config_files перечисляет их через
+	// запятую, когда проект собирается из нескольких файлов (compose.yml +
+	// compose.override.yml), а `docker compose -f a,b` не понимает списка в
+	// одном флаге — каждый файл должен идти своим -f.
+	ComposeFiles []string
 	// WorkingDir — каталог проекта на хосте (bind-mount для helper'а).
 	WorkingDir string
 	// ConfigHostDir — хостовый каталог, смонтированный в контейнер как /data.
@@ -353,20 +357,18 @@ func loadDockerEnv(ctx context.Context, c *dockerClient) (*dockerEnv, error) {
 	labels := info.Config.Labels
 	key := func(k string) string { return strings.TrimSpace(labels[k]) }
 	env := &dockerEnv{
-		Project:     key("com.docker.compose.project"),
-		Service:     key("com.docker.compose.service"),
-		ComposeFile: key("com.docker.compose.project.config_files"),
-		WorkingDir:  key("com.docker.compose.project.working_dir"),
-		ContainerID: info.ID,
-		Image:       info.Config.Image,
+		Project:      key("com.docker.compose.project"),
+		Service:      key("com.docker.compose.service"),
+		ComposeFiles: splitComposeFiles(key("com.docker.compose.project.config_files")),
+		WorkingDir:   key("com.docker.compose.project.working_dir"),
+		ContainerID:  info.ID,
+		Image:        info.Config.Image,
 	}
-	if env.Project == "" || env.Service == "" || env.ComposeFile == "" {
+	if env.Project == "" || env.Service == "" || len(env.ComposeFiles) == 0 {
 		return nil, errors.New("admin: container is not managed by docker compose")
 	}
 	if env.WorkingDir == "" {
-		if i := strings.LastIndex(env.ComposeFile, "/"); i > 0 {
-			env.WorkingDir = env.ComposeFile[:i]
-		}
+		env.WorkingDir = filepath.Dir(env.ComposeFiles[0])
 	}
 	// Хостовый каталог, соответствующий /data, — из списка монтирований.
 	for _, m := range info.Mounts {
@@ -379,6 +381,18 @@ func loadDockerEnv(ctx context.Context, c *dockerClient) (*dockerEnv, error) {
 		return nil, errors.New("admin: /data is not a bind mount; cannot share status with helper")
 	}
 	return env, nil
+}
+
+// splitComposeFiles разбирает значение метки config_files: пути через
+// запятую, пустые элементы отбрасываются.
+func splitComposeFiles(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // dataDirInContainer — каталог данных внутри контейнера (WORKDIR и том /data).
@@ -410,10 +424,23 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// composeFlags собирает «-f 'путь'» для каждого compose-файла проекта.
+func composeFlags(files []string) string {
+	var b strings.Builder
+	for _, f := range files {
+		if b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString("-f " + shellQuote(f))
+	}
+	return b.String()
+}
+
 // helperScript — скрипт для helper-контейнера: pull (если нужно) и пересоздание
 // сервиса. Пути к Compose, статусу и журналу — хостовые, они смонтированы в
 // helper как есть.
-func (e *dockerEnv) helperScript(composeFile, statusPath, logPath string, pull bool) string {
+func (e *dockerEnv) helperScript(composeFiles []string, statusPath, logPath string, pull bool) string {
+	flags := composeFlags(composeFiles)
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
 	b.WriteString("set -u\n")
@@ -426,13 +453,13 @@ func (e *dockerEnv) helperScript(composeFile, statusPath, logPath string, pull b
 	b.WriteString("  cd " + shellQuote(e.WorkingDir) + " || { write_status failed; exit 1; }\n")
 	if pull {
 		b.WriteString("  write_status pulling || exit 1\n")
-		b.WriteString("  COMPOSE_PROGRESS=json COMPOSE_ANSI=never docker compose -f " + shellQuote(composeFile) + " pull " + shellQuote(e.Service) + "\n")
+		b.WriteString("  COMPOSE_PROGRESS=json COMPOSE_ANSI=never docker compose " + flags + " pull " + shellQuote(e.Service) + "\n")
 		b.WriteString("  rc=$?\n")
 		b.WriteString("  if [ $rc -ne 0 ]; then echo \"compose pull failed (rc=$rc)\"; write_status failed; exit 1; fi\n")
 	}
 	// prepared отмечает переход от загрузки образа к пересозданию контейнера.
 	b.WriteString("  write_status prepared || exit 1\n")
-	b.WriteString("  docker compose -f " + shellQuote(composeFile) + " up -d --no-deps " + shellQuote(e.Service) + "\n")
+	b.WriteString("  docker compose " + flags + " up -d --no-deps " + shellQuote(e.Service) + "\n")
 	b.WriteString("  rc=$?\n")
 	b.WriteString("  if [ $rc -ne 0 ]; then echo \"compose up failed (rc=$rc)\"; write_status failed; exit 1; fi\n")
 	b.WriteString("} > " + shellQuote(logPath) + " 2>&1\n")
@@ -606,9 +633,9 @@ func (s *Server) startDockerOTA(ctx context.Context, pull bool) (*dockerEnv, err
 	}
 	// Helper видит файлы статуса по хостовым путям каталога данных.
 	statusPath, logPath := env.otaHelperPaths()
-	// Каталог проекта монтируется по своему хостовому пути, поэтому
-	// env.ComposeFile, полученный из метки compose, доступен как есть.
-	script := env.helperScript(env.ComposeFile, statusPath, logPath, pull)
+	// Каталог проекта монтируется по своему хостовому пути, поэтому пути
+	// compose-файлов из метки compose доступны как есть.
+	script := env.helperScript(env.ComposeFiles, statusPath, logPath, pull)
 
 	if err := writeOTAStatus("starting", ""); err != nil {
 		s.otaMu.Unlock()
@@ -625,7 +652,7 @@ func (s *Server) startDockerOTA(ctx context.Context, pull bool) (*dockerEnv, err
 		AttachStderr: true,
 		HostConfig: dockerHostConfig{
 			// Каталог проекта — для compose (по хостовому пути, чтобы
-			// env.ComposeFile существовал); каталог данных — файлы статуса по
+			// compose-файлы существовали); каталог данных — файлы статуса по
 			// тем же хостовым путям, что видим мы; сокет — управление Docker.
 			Binds: []string{
 				env.WorkingDir + ":" + env.WorkingDir,
