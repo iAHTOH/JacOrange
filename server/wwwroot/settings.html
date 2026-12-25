@@ -1020,8 +1020,19 @@
       };
       let updPollTimer = null;
       let updApplying = false;
+      let updApplyMode = '';
       let updStartVersion = '';
       let updCurVersion = '';
+
+      // Фаза операции. Файл статуса в /data общий на все запуски контейнера, и
+      // запись в нём помечена процессом-владельцем: «failed» или «prepared»
+      // от прошлого процесса — это не состояние текущей операции, а след
+      // прошлой попытки, и показывать его (или крутить по нему прогресс) нельзя.
+      function updPhase(js) {
+        const ota = (js && js.ota) || {};
+        if (ota.mine === false) return 'idle';
+        return ota.phase || 'idle';
+      }
 
       function updFmtTime(iso) {
         const d = new Date(iso);
@@ -1048,7 +1059,7 @@
         updLine.innerHTML = line;
 
         const ota = js.ota || {};
-        const phase = ota.phase || 'idle';
+        const phase = updPhase(js);
         // «done» от прежнего запуска — это уже установленная версия, а не
         // идущая операция: показываем прогресс только для активных фаз и для
         // той установки, которую запустили мы сами.
@@ -1098,6 +1109,38 @@
         updPollTimer = setTimeout(loadUpdate, 2500);
       }
 
+      // Операция закончилась, а версия та же: helper отработал, но контейнер
+      // не пересоздали (образа в реестре ещё нет — релиз появляется раньше,
+      // чем CI его соберёт). Раньше панель в этом случае молча ждала смены
+      // версии с заблокированной кнопкой, и обновление приходилось запускать
+      // второй раз. Спрашиваем /version для вердикта и отпускаем кнопки.
+      async function updAfterNoChange(js) {
+        updApplying = false;
+        updCheckBtn.disabled = false;
+        // Вердикт — по версии процесса, а не по фазе: пересоздание контейнера
+        // могло ещё не закончиться, поэтому спрашиваем несколько раз.
+        let running = '';
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const r = await fetch('/version');
+            running = (await r.json()).version || '';
+          } catch (e) {
+            running = ''; // сервер перезапускается — попробуем ещё раз
+          }
+          if (running && updStartVersion && running !== updStartVersion) {
+            showToast('Обновление установлено: ' + running, 'success');
+            setTimeout(() => window.location.reload(), 800);
+            return;
+          }
+          if (attempt < 2) await new Promise((done) => setTimeout(done, 1500));
+        }
+        renderUpdate(js);
+        updProgress.textContent = 'обновление завершено, но версия не изменилась — повторите попытку через минуту';
+        updProgress.className = 'text-sm text-red-500';
+        updProgress.classList.remove('hidden');
+        showToast('Версия не изменилась', 'error');
+      }
+
       async function loadUpdate() {
         clearTimeout(updPollTimer);
         try {
@@ -1114,12 +1157,21 @@
             return;
           }
           renderUpdate(js);
-          const phase = (js.ota || {}).phase || 'idle';
+          const phase = updPhase(js);
           if (updApplying) {
             if (phase === 'failed') {
+              // Ошибку (в том числе «образа в реестре ещё нет») уже показал
+              // renderUpdate; кнопки надо вернуть, иначе панель так и остаётся
+              // с недоступным «Обновить» до перезагрузки страницы.
               updApplying = false;
               updCheckBtn.disabled = false;
+              renderUpdate(js);
               showToast('Обновление не удалось', 'error');
+            } else if (phase === 'done' || (phase === 'idle' && updApplyMode === 'docker')) {
+              // У Docker OTA фаза после пересоздания читается как idle (её
+              // писал прошлый процесс). У подмены бинарника фазы нет вовсе —
+              // там признак конца только смена версии, поэтому idle не вывод.
+              updAfterNoChange(js);
             } else {
               updPoll();
             }
@@ -1163,6 +1215,7 @@
           : 'Скачать и установить обновление?\n\nПроцесс перезапустится на новой версии.';
         if (!confirm(question)) return;
         updApplying = true;
+        updApplyMode = mode;
         updStartVersion = updCurVersion;
         updApplyBtn.disabled = true;
         updCheckBtn.disabled = true;

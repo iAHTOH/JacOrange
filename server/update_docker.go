@@ -436,6 +436,10 @@ func composeFlags(files []string) string {
 	return b.String()
 }
 
+// otaNoNewImage — текст отказа, когда pull не принёс нового образа: до панели
+// он доходит как сообщение фазы failed.
+const otaNoNewImage = "образ не обновился: в реестре всё ещё прежняя версия — релиз мог ещё не успеть собраться, повторите через минуту"
+
 // helperScript — скрипт для helper-контейнера: pull (если нужно) и пересоздание
 // сервиса. Пути к Compose, статусу и журналу — хостовые, они смонтированы в
 // helper как есть.
@@ -446,16 +450,40 @@ func (e *dockerEnv) helperScript(composeFiles []string, statusPath, logPath stri
 	b.WriteString("set -u\n")
 	b.WriteString("umask 022\n")
 	b.WriteString("status=" + shellQuote(statusPath) + "\n")
+	// write_status <фаза> [сообщение]. Фазу помечаем владельцем (id процесса,
+	// запустившего операцию): «done» от чужого запуска означает, что нас уже
+	// пересоздали на новом образе, а не что операция только что закончилась.
 	b.WriteString("write_status() {\n")
-	b.WriteString("  printf '%s\\n' \"$1\" " + shellQuote(instanceID) + " > \"$status.$$\" && mv -f \"$status.$$\" \"$status\"\n")
+	b.WriteString("  printf '%s\\n%s\\n%s\\n' \"$1\" " + shellQuote(instanceID) + " \"${2:-}\" > \"$status.$$\" && mv -f \"$status.$$\" \"$status\"\n")
 	b.WriteString("}\n")
+	if pull {
+		// Идентификаторы образов проекта до и после pull. Релиз на GitHub
+		// появляется раньше, чем CI успеет собрать и опубликовать образ, и тогда
+		// `compose pull` выходит с нулём и словом «Pulled» в журнале, не скачав
+		// ничего нового, а `up -d` пересоздаёт контейнер на прежнем образе:
+		// панель видит «контейнер пересоздан», версия не меняется, и обновление
+		// приходится запускать второй раз. Сравнение до/после отличает этот
+		// случай от настоящего обновления, и до `up -d` дело не доходит.
+		b.WriteString("image_ids() {\n")
+		b.WriteString("  for i in $1; do docker image inspect --format '{{.Id}}' \"$i\" 2>/dev/null || echo \"нет:$i\"; done\n")
+		b.WriteString("}\n")
+	}
 	b.WriteString("{\n")
 	b.WriteString("  cd " + shellQuote(e.WorkingDir) + " || { write_status failed; exit 1; }\n")
 	if pull {
 		b.WriteString("  write_status pulling || exit 1\n")
+		b.WriteString("  images=$(docker compose " + flags + " config --images 2>/dev/null || true)\n")
+		b.WriteString("  [ -n \"$images\" ] || images=" + shellQuote(e.Image) + "\n")
+		b.WriteString("  before=$(image_ids \"$images\")\n")
 		b.WriteString("  COMPOSE_PROGRESS=json COMPOSE_ANSI=never docker compose " + flags + " pull " + shellQuote(e.Service) + "\n")
 		b.WriteString("  rc=$?\n")
 		b.WriteString("  if [ $rc -ne 0 ]; then echo \"compose pull failed (rc=$rc)\"; write_status failed; exit 1; fi\n")
+		b.WriteString("  after=$(image_ids \"$images\")\n")
+		b.WriteString("  if [ \"$before\" = \"$after\" ]; then\n")
+		b.WriteString("    echo \"образ не обновился: в реестре всё ещё прежний — $after\"\n")
+		b.WriteString("    write_status failed " + shellQuote(otaNoNewImage) + "\n")
+		b.WriteString("    exit 1\n")
+		b.WriteString("  fi\n")
 	}
 	// prepared отмечает переход от загрузки образа к пересозданию контейнера.
 	b.WriteString("  write_status prepared || exit 1\n")
@@ -471,6 +499,11 @@ type otaStatus struct {
 	Phase   string `json:"phase"`
 	Origin  string `json:"origin_instance,omitempty"`
 	Message string `json:"message,omitempty"`
+	// Mine — фазу записал этот же процесс. Файл статуса общий на все запуски
+	// контейнера, поэтому «failed» или «prepared» от прошлого процесса — не
+	// состояние текущей операции, а забытый след: панель не должна показывать
+	// чужую ошибку и крутить прогресс после пересоздания контейнера.
+	Mine bool `json:"mine"`
 }
 
 // active сообщает, что операция ещё идёт (контейнер вот-вот пересоздадут).
@@ -514,6 +547,7 @@ func readOTAStatus() otaStatus {
 	default:
 		return otaStatus{Phase: "idle"}
 	}
+	st.Mine = st.Origin == instanceID
 	return st
 }
 
@@ -686,6 +720,10 @@ func (s *Server) startDockerOTA(ctx context.Context, pull bool) (*dockerEnv, err
 	return env, nil
 }
 
+// otaWatchInterval — как часто watchOTA перечитывает файл статуса. Переменная,
+// а не константа, чтобы тесты не ждали секундами.
+var otaWatchInterval = 2 * time.Second
+
 // watchOTA опрашивает статус-файл операции.
 //   - prepared — helper вот-вот выполнит up -d: нас пересоздадут, процесс
 //     завершится по SIGTERM от Docker. Сами ничего не закрываем и helper не
@@ -696,7 +734,7 @@ func (s *Server) startDockerOTA(ctx context.Context, pull bool) (*dockerEnv, err
 //   - failed — ошибка, показываем журнал helper'а.
 func (s *Server) watchOTA(c *dockerClient, helperID string) {
 	defer s.otaMu.Unlock()
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := time.NewTicker(otaWatchInterval)
 	defer ticker.Stop()
 	deadline := time.Now().Add(10 * time.Minute)
 	preparedLogged := false
@@ -712,7 +750,17 @@ func (s *Server) watchOTA(c *dockerClient, helperID string) {
 				preparedLogged = true
 			}
 			continue
-		case "done", "failed":
+		case "done":
+			// Helper закончил, а мы всё ещё живы — значит контейнер не
+			// пересоздали и версия не сменилась. Если промолчать, панель так и
+			// будет ждать смены версии с недоступной кнопкой; пишем отказ с
+			// объяснением (пересоздание контейнера убило бы этот процесс, и
+			// тогда до этой ветки дело бы не дошло).
+			log.Printf("OTA: helper завершён, но контейнер не пересоздан — версия не изменилась")
+			_ = writeOTAStatus("failed", "контейнер не пересоздан: версия не изменилась — повторите попытку")
+			c.removeBestEffort(context.Background(), helperID)
+			return
+		case "failed":
 			log.Printf("OTA: helper завершён (фаза %s)", st.Phase)
 			c.removeBestEffort(context.Background(), helperID)
 			return

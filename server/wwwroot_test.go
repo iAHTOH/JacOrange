@@ -284,6 +284,39 @@ func TestSettingsExposesTheSchedulerControls(t *testing.T) {
 	}
 }
 
+// Панель самообновления не должна застревать. Проверено на живом сценарии:
+// релиз на GitHub появляется раньше, чем CI опубликует образ, helper в этом
+// окне отрабатывает впустую (контейнер пересоздан на прежнем образе), версия не
+// меняется — и старая панель вечно крутила опрос, оставляя «Обновить»
+// недоступной до перезагрузки страницы, так что обновление проходило только со
+// второго раза. Поэтому у панели обязаны быть: нормализация чужой фазы
+// (ota.mine === false), отдельная ветка «операция закончилась, версия та же» и
+// возврат кнопок в терминальных ветках.
+func TestSettingsUpdatePanelDoesNotHang(t *testing.T) {
+	settings := readWWW(t, "settings.html")
+	for _, want := range []string{
+		"function updPhase(js)",
+		"if (ota.mine === false) return 'idle';",
+		"async function updAfterNoChange(js)",
+		"const phase = updPhase(js);",
+		"updAfterNoChange(js);",
+		// Вердикт по версии, а не по фазе: пересоздание могло ещё идти.
+		"const r = await fetch('/version');",
+		// Кнопки возвращаются и после отказа (в т.ч. «образа в реестре ещё нет»).
+		"showToast('Обновление не удалось', 'error');",
+	} {
+		if !strings.Contains(settings, want) {
+			t.Errorf("settings.html: пропал кусок панели обновления %q — она снова может застрять", want)
+		}
+	}
+	// В ветке отказа renderUpdate вызывается повторно (уже с updApplying=false),
+	// иначе «Обновить» остаётся недоступной до перезагрузки страницы.
+	idx := strings.Index(settings, "showToast('Обновление не удалось', 'error');")
+	if idx < 0 || !strings.Contains(settings[idx-400:idx], "renderUpdate(js);") {
+		t.Error("после отказа панель должна перерисоваться с активными кнопками")
+	}
+}
+
 // The settings page keeps its own list of trackers in a JS literal, which is a
 // hand-maintained duplicate of the roster in app.Config. It drifted: rudub and
 // subsplease were wired into the config, the routes and /trackers, but never
