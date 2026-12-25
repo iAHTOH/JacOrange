@@ -1,6 +1,8 @@
 package server
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -25,7 +27,7 @@ func (s *Server) handleDocsPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDocsList(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
-		writeDocsJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "GET only"})
+		writeDocsJSON(w, r, http.StatusMethodNotAllowed, map[string]any{"error": "GET only"})
 		return
 	}
 	type item struct {
@@ -37,7 +39,7 @@ func (s *Server) handleDocsList(w http.ResponseWriter, r *http.Request) {
 	for _, d := range list {
 		docs = append(docs, item{Slug: d.Slug, Title: d.Title})
 	}
-	writeDocsJSON(w, http.StatusOK, map[string]any{"docs": docs})
+	writeDocsJSON(w, r, http.StatusOK, map[string]any{"docs": docs})
 }
 
 // handleDocsDoc returns one document: the rendered HTML, the headings it can
@@ -45,7 +47,7 @@ func (s *Server) handleDocsList(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDocsDoc(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
-		writeDocsJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "GET only"})
+		writeDocsJSON(w, r, http.StatusMethodNotAllowed, map[string]any{"error": "GET only"})
 		return
 	}
 	slug := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1.0/docs/"), "/")
@@ -56,10 +58,10 @@ func (s *Server) handleDocsDoc(w http.ResponseWriter, r *http.Request) {
 	}
 	rendered, err := doc.Render(slug)
 	if err != nil {
-		writeDocsJSON(w, http.StatusNotFound, map[string]any{"error": "no such document"})
+		writeDocsJSON(w, r, http.StatusNotFound, map[string]any{"error": "no such document"})
 		return
 	}
-	writeDocsJSON(w, http.StatusOK, rendered)
+	writeDocsJSON(w, r, http.StatusOK, rendered)
 }
 
 // writeDocsJSON answers with plain JSON: a document is tens of kilobytes of
@@ -67,10 +69,51 @@ func (s *Server) handleDocsDoc(w http.ResponseWriter, r *http.Request) {
 // as \u003c, which would grow the payload by a fifth for no benefit. The docs
 // endpoint is not part of any checksummed exchange, so it does not need the
 // canonical form.
-func writeDocsJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	enc := json.NewEncoder(w)
+//
+// A document is mostly text, so it is gzipped when the client asks: 65 КБ of
+// markup travel as 12 КБ. The response is built in memory to make that
+// possible — no other endpoint in the server needs it.
+func writeDocsJSON(w http.ResponseWriter, r *http.Request, status int, v any) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(v)
+
+	h := w.Header()
+	h.Set("Content-Type", "application/json; charset=utf-8")
+	h.Set("Vary", "Accept-Encoding")
+	h.Set("Cache-Control", "public, max-age=300")
+
+	body := buf.Bytes()
+	if len(body) > 1024 && acceptsGzip(r) {
+		h.Set("Content-Encoding", "gzip")
+		w.WriteHeader(status)
+		zw := gzip.NewWriter(w)
+		_, _ = zw.Write(body)
+		_ = zw.Close()
+		return
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
+// acceptsGzip reports whether the client said it can take a gzip body. The
+// header is a list of codings with q-values (`gzip;q=0` means "no"), so the
+// only correct question is whether gzip survived the parsing — a plain
+// substring search would read q=0 as consent.
+func acceptsGzip(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		coding, params, _ := strings.Cut(strings.TrimSpace(part), ";")
+		if !strings.EqualFold(strings.TrimSpace(coding), "gzip") {
+			continue
+		}
+		if q, ok := strings.CutPrefix(strings.TrimSpace(params), "q="); ok && strings.TrimSpace(q) == "0" {
+			return false
+		}
+		return true
+	}
+	return false
 }

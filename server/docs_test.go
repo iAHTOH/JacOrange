@@ -1,7 +1,9 @@
 package server
 
 import (
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -157,5 +159,82 @@ func TestDocsNavEntryResolves(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), `data-page="docs"`) {
 		t.Error("/docs did not serve the documentation page")
+	}
+}
+
+// A document is tens of kilobytes of markup: the server gzips it when the
+// client asks, and the compressed body has to decode to exactly what the plain
+// answer carries.
+func TestDocsDocumentIsGzippedWhenAsked(t *testing.T) {
+	srv := &Server{}
+	plain := httptest.NewRecorder()
+	srv.handleDocsDoc(plain, httptest.NewRequest(http.MethodGet, "/api/v1.0/docs/database", nil))
+	if plain.Header().Get("Content-Encoding") != "" {
+		t.Fatal("a client that did not ask for gzip got a compressed body")
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1.0/docs/database", nil)
+	req.Header.Set("Accept-Encoding", "gzip, deflate, br")
+	rec := httptest.NewRecorder()
+	srv.handleDocsDoc(rec, req)
+	if rec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("Content-Encoding = %q, want gzip", rec.Header().Get("Content-Encoding"))
+	}
+	if rec.Header().Get("Vary") != "Accept-Encoding" {
+		t.Errorf("Vary = %q: a shared cache would store one coding for all clients", rec.Header().Get("Vary"))
+	}
+	zr, err := gzip.NewReader(rec.Body)
+	if err != nil {
+		t.Fatalf("gzip.NewReader: %v", err)
+	}
+	body, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatalf("gunzip: %v", err)
+	}
+	if string(body) != plain.Body.String() {
+		t.Error("the gzipped answer differs from the plain one")
+	}
+	if rec.Body.Len() >= plain.Body.Len()/2 {
+		t.Errorf("compressed %d bytes vs %d plain — the document is text, it should shrink",
+			rec.Body.Len(), plain.Body.Len())
+	}
+}
+
+// q=0 is a refusal: sending gzip to a client that said it cannot take it makes
+// the body unreadable.
+func TestAcceptsGzip(t *testing.T) {
+	cases := []struct {
+		header string
+		want   bool
+	}{
+		{"", false},
+		{"gzip", true},
+		{"gzip, deflate, br", true},
+		{"deflate, gzip;q=1.0", true},
+		{"gzip;q=0", false},
+		{"gzip;q=0, deflate", false},
+		{"br, deflate", false},
+	}
+	for _, c := range cases {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		if c.header != "" {
+			r.Header.Set("Accept-Encoding", c.header)
+		}
+		if got := acceptsGzip(r); got != c.want {
+			t.Errorf("Accept-Encoding %q → %v, want %v", c.header, got, c.want)
+		}
+	}
+}
+
+// A small answer is not worth the gzip header: the list of documents is a few
+// dozen bytes.
+func TestDocsListIsNotCompressed(t *testing.T) {
+	srv := &Server{}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1.0/docs", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	srv.handleDocsList(rec, req)
+	if rec.Header().Get("Content-Encoding") == "gzip" {
+		t.Error("a 60-byte answer was gzipped")
 	}
 }
