@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="description"
     content="JacOrange — торрент-агрегатор. Поиск торрентов по нескольким трекерам в BDRip и HDRip качестве" />
-  <meta name="theme-color" content="#0a0a0f" />
+  <meta name="theme-color" content="#0d0503" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>Поиск торрентов | JacOrange</title>
@@ -49,12 +49,12 @@
     }
 
     *:focus-visible {
-      outline: 2px solid #3b82f6;
+      outline: 2px solid var(--accent);
       outline-offset: 2px;
     }
 
     body {
-      background-color: #0a0a0f;
+      background-color: var(--bg);
       padding-top: env(safe-area-inset-top, 0px);
       padding-left: env(safe-area-inset-left, 0px);
       padding-right: env(safe-area-inset-right, 0px);
@@ -62,10 +62,6 @@
       transition-property: background-color;
       transition-timing-function: cubic-bezier(0.25, 0.1, 0.25, 1);
       transition-duration: 100ms;
-    }
-
-    :root:not(.dark) body {
-      background-color: #f9fafb;
     }
 
     .collapse-content {
@@ -190,7 +186,7 @@
 
     #resultsDiv .webResult .h2 .magneto:hover {
       border-color: rgba(255, 255, 255, 0.4);
-      box-shadow: 0 2px 6px rgba(59, 130, 246, 0.35);
+      box-shadow: 0 2px 6px var(--accent-glow);
     }
 
     #resultsDiv .webResult .h2 .magneto:active {
@@ -233,13 +229,9 @@
     }
 
     #resultsDiv .webResult .h2 .btn-send-to-tor.is-sent {
-      background-color: rgb(16 185 129) !important;
+      background-color: var(--st-ok) !important;
       border-color: transparent;
       color: #fff;
-    }
-
-    .dark #resultsDiv .webResult .h2 .btn-send-to-tor.is-sent {
-      background-color: rgb(16 185 129) !important;
     }
 
     #backToTop {

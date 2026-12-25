@@ -38,7 +38,7 @@
   function apply(dark) {
     document.documentElement.classList.toggle('dark', dark);
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', dark ? '#0a0a0f' : '#f9fafb');
+    if (meta) meta.setAttribute('content', dark ? '#0d0503' : '#f9fafb');
     document.querySelectorAll('[data-theme-icon="moon"]').forEach(function (el) {
       el.classList.toggle('hidden', !dark);
     });

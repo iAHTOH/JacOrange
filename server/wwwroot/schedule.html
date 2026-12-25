@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="description" content="Расписание задач JacOrange" />
-  <meta name="theme-color" content="#0a0a0f" />
+  <meta name="theme-color" content="#0d0503" />
   <title>Расписание | JacOrange</title>
   <link rel="icon" type="image/svg+xml" href="./img/favicon.svg" />
   <link rel="icon" type="image/x-icon" href="./img/favicon.ico" />
@@ -40,23 +40,19 @@
       gap: 12px;
       align-items: center;
       padding: 8px 18px;
-      border-top: 1px solid var(--surface-border, #e5e7eb);
+      border-top: 1px solid var(--surface-border);
     }
-
-    .dark .sc-row { border-top-color: #1f2937; }
 
     .sc-head {
       font-size: 12px;
       font-weight: 500;
       text-transform: uppercase;
       letter-spacing: 0.04em;
-      color: #6b7280;
+      color: var(--text-muted);
       border-top: none;
       padding-top: 14px;
       padding-bottom: 10px;
     }
-
-    .dark .sc-head { color: #9ca3af; }
 
     /* A comment line from the file, shown in place. The prose is what explains
        why a tracker is polled the way it is, so hiding it would leave the page
@@ -66,13 +62,11 @@
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 12px;
       line-height: 1.55;
-      color: #6b7280;
+      color: var(--text-muted);
       white-space: pre-wrap;
       word-break: break-word;
       border-top: 1px solid transparent;
     }
-
-    .dark .sc-note { color: #7c8797; }
 
     .sc-blank { height: 8px; }
 
@@ -82,21 +76,19 @@
       font-size: 12.5px;
       padding: 6px 8px;
       border-radius: 7px;
-      border: 1px solid #e5e7eb;
-      background: #ffffff;
-      color: #111827;
+      border: 1px solid var(--field-border);
+      background: var(--field-bg);
+      color: var(--text);
       transition: border-color 120ms;
     }
 
-    .dark .sc-input { background: #0b1220; border-color: #1f2937; color: #e5e7eb; }
-    .sc-input:focus { outline: none; border-color: #6366f1; }
-    .sc-input.bad { border-color: #ef4444; }
+    .sc-input:focus { outline: none; border-color: var(--accent); }
+    .sc-input.bad { border-color: var(--st-err); }
 
     .sc-off .sc-input { opacity: 0.5; }
     .sc-off .sc-meta { opacity: 0.45; }
 
-    .sc-meta { font-size: 12px; color: #6b7280; }
-    .dark .sc-meta { color: #9ca3af; }
+    .sc-meta { font-size: 12px; color: var(--text-muted); }
 
     .sc-btn {
       display: inline-flex;
@@ -108,21 +100,18 @@
       border-radius: 8px;
       font-size: 12.5px;
       font-weight: 500;
-      border: 1px solid #e5e7eb;
-      background: #ffffff;
-      color: #374151;
+      border: 1px solid var(--field-border);
+      background: var(--surface);
+      color: var(--text-body);
       cursor: pointer;
       transition: background 120ms, border-color 120ms;
     }
 
-    .dark .sc-btn { background: #111827; border-color: #1f2937; color: #d1d5db; }
-    .sc-btn:hover:not(:disabled) { border-color: #6366f1; color: #4f46e5; }
-    .dark .sc-btn:hover:not(:disabled) { color: #a5b4fc; }
+    .sc-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-hover); }
     .sc-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
-    .sc-primary { background: #4f46e5; border-color: #4f46e5; color: #ffffff; }
-    .sc-primary:hover:not(:disabled) { background: #4338ca; border-color: #4338ca; color: #ffffff; }
-    .dark .sc-primary { background: #4f46e5; border-color: #4f46e5; color: #ffffff; }
+    .sc-primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+    .sc-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: #ffffff; }
 
     .sc-bar {
       position: sticky;
@@ -134,11 +123,9 @@
       gap: 10px;
       padding: 12px 18px;
       backdrop-filter: blur(8px);
-      background: rgba(255, 255, 255, 0.86);
-      border-bottom: 1px solid #e5e7eb;
+      background: var(--bar-bg);
+      border-bottom: 1px solid var(--surface-border);
     }
-
-    .dark .sc-bar { background: rgba(17, 24, 39, 0.86); border-bottom-color: #1f2937; }
 
     .sc-pill {
       display: inline-flex;
@@ -158,8 +145,8 @@
       max-width: min(92vw, 640px);
       padding: 10px 16px;
       border-radius: 10px;
-      background: #111827;
-      color: #f9fafb;
+      background: var(--toast-bg);
+      color: var(--toast-fg);
       font-size: 13px;
       opacity: 0;
       pointer-events: none;
@@ -190,7 +177,7 @@
   </style>
 </head>
 
-<body class="bg-gray-50 dark:bg-[#0a0a0f] text-gray-900 dark:text-gray-100 min-h-screen">
+<body class="bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100 min-h-screen">
   <header id="appHeader" data-page="schedule"></header>
 
   <div class="max-w-6xl mx-auto px-3 sm:px-4 md:px-6 py-4 sm:py-6">

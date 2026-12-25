@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="robots" content="noindex, nofollow" />
-  <meta name="theme-color" content="#0a0a0f" />
+  <meta name="theme-color" content="#0d0503" />
   <title>Вход | JacOrange</title>
   <link rel="icon" type="image/svg+xml" href="/img/favicon.svg" />
   <link rel="icon" type="image/x-icon" href="/img/favicon.ico" />
@@ -29,35 +29,42 @@
       font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
       background: #f9fafb; color: #111827; padding: 1rem;
     }
-    .dark body { background: #0a0a0f; color: #f3f4f6; }
+    /* Dark palette mirrors :root.dark in web/app.src.css (EOPDS's warm scheme):
+       page #0d0503, card #191b1c, border #3a2417, text #bda789, muted #8a7a63. */
+    .dark body { background: #0d0503; color: #bda789; }
     .card {
       width: 100%; max-width: 24rem; background: #ffffff; border: 1px solid #e5e7eb;
       border-radius: 1rem; padding: 1.75rem; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.06);
     }
-    .dark .card { background: #111827; border-color: #1f2937; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4); }
+    .dark .card { background: #191b1c; border-color: #3a2417; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55); }
     .brand { display: flex; align-items: center; gap: 0.6rem; margin-bottom: 1.25rem; }
     .brand img { width: 2rem; height: 2rem; border-radius: 0.5rem; }
     .brand span { font-weight: 700; font-size: 1.1rem; }
     h1 { font-size: 1.05rem; margin: 0 0 0.35rem; }
     p.hint { margin: 0 0 1rem; font-size: 0.85rem; color: #6b7280; }
-    .dark p.hint { color: #9ca3af; }
+    .dark p.hint { color: #8a7a63; }
     label { display: block; font-size: 0.8rem; font-weight: 600; margin: 0.75rem 0 0.3rem; color: #374151; }
-    .dark label { color: #d1d5db; }
+    .dark label { color: #bda789; }
     input {
       width: 100%; padding: 0.6rem 0.75rem; font-size: 0.95rem; border-radius: 0.6rem;
       border: 1px solid #d1d5db; background: #ffffff; color: inherit; outline: none;
     }
-    .dark input { border-color: #374151; background: #0f172a; }
+    .dark input { border-color: #3a2417; background: #191b1c; }
     input:focus { border-color: #fb923c; box-shadow: 0 0 0 3px rgba(251, 146, 60, 0.2); }
+    .dark input:focus { border-color: #f15a23; box-shadow: 0 0 0 3px rgba(241, 90, 35, 0.3); }
     button {
       width: 100%; margin-top: 1.25rem; padding: 0.65rem 1rem; font-size: 0.95rem; font-weight: 600;
       border: 0; border-radius: 0.6rem; background: #f97316; color: #fff; cursor: pointer;
     }
     button:hover { background: #ea580c; }
+    .dark button { background: #f15a23; }
+    .dark button:hover { background: #df460e; }
     button[disabled] { opacity: 0.6; cursor: default; }
     .msg { margin-top: 1rem; font-size: 0.85rem; min-height: 1.2rem; }
     .msg.err { color: #dc2626; }
     .msg.ok { color: #16a34a; }
+    .dark .msg.err { color: #ffb59a; }
+    .dark .msg.ok { color: #7fce85; }
     .hidden { display: none; }
   </style>
 </head>

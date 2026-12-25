@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="description" content="Состояние парсеров JacOrange" />
-  <meta name="theme-color" content="#0a0a0f" />
+  <meta name="theme-color" content="#0d0503" />
   <title>Трекеры | JacOrange</title>
   <link rel="icon" type="image/svg+xml" href="./img/favicon.svg" />
   <link rel="icon" type="image/x-icon" href="./img/favicon.ico" />
@@ -51,7 +51,7 @@
     }
 
     .tk-row { border-top: 1px solid var(--surface-border); }
-    .tk-row--attention { background: rgba(245, 158, 11, 0.05); box-shadow: inset 2px 0 0 #f59e0b; }
+    .tk-row--attention { background: var(--st-warn-row); box-shadow: inset 2px 0 0 var(--st-warn-dot); }
     .tk-row--muted { opacity: 0.55; }
 
     .tk-pill {
@@ -196,23 +196,25 @@
       // assets/app.js for the sidebar badge, and the two had already drifted —
       // the badge counted `failed > 0` as needing a human while this did not.
       // Keep presentation here; never re-derive the decision.
+      // colours are the stylesheet's status tokens, so the pills follow the
+      // theme instead of pinning Tailwind's light-theme hexes
       var HEALTH_STYLE = {
-        disabled:       { label: 'выключен',      fg: '#9ca3af', bg: 'rgba(107,114,128,0.14)', dot: '#6b7280' },
-        unknown:        { label: 'нет данных',    fg: '#9ca3af', bg: 'rgba(107,114,128,0.14)', dot: '#6b7280' },
-        auth:           { label: 'нет входа',     fg: '#fbbf24', bg: 'rgba(245,158,11,0.14)', dot: '#f59e0b' },
-        cf:             { label: 'CF challenge',  fg: '#fbbf24', bg: 'rgba(245,158,11,0.14)', dot: '#f59e0b' },
-        error:          { label: 'ошибка',        fg: '#f87171', bg: 'rgba(239,68,68,0.14)',  dot: '#ef4444' },
-        partial:        { label: 'частично',      fg: '#fbbf24', bg: 'rgba(245,158,11,0.14)', dot: '#f59e0b' },
+        disabled:       { label: 'выключен',      fg: 'var(--st-muted-fg)', bg: 'var(--st-muted-bg)', dot: 'var(--st-muted-dot)' },
+        unknown:        { label: 'нет данных',    fg: 'var(--st-muted-fg)', bg: 'var(--st-muted-bg)', dot: 'var(--st-muted-dot)' },
+        auth:           { label: 'нет входа',     fg: 'var(--st-warn-fg)',  bg: 'var(--st-warn-bg)',  dot: 'var(--st-warn-dot)' },
+        cf:             { label: 'CF challenge',  fg: 'var(--st-warn-fg)',  bg: 'var(--st-warn-bg)',  dot: 'var(--st-warn-dot)' },
+        error:          { label: 'ошибка',        fg: 'var(--st-err-fg)',   bg: 'var(--st-err-bg)',   dot: 'var(--st-err-dot)' },
+        partial:        { label: 'частично',      fg: 'var(--st-warn-fg)',  bg: 'var(--st-warn-bg)',  dot: 'var(--st-warn-dot)' },
         // The last run failed to authorise, but the tracker has logged in
         // since. Deliberately not shown as "работает": no run has been seen
         // after that login, and asserting a success nobody measured is how the
         // old silent zeroes read as healthy.
-        'authed-since': { label: 'вошёл позже',   fg: '#93c5fd', bg: 'rgba(59,130,246,0.14)', dot: '#60a5fa' },
+        'authed-since': { label: 'вошёл позже',   fg: 'var(--st-info-fg)',  bg: 'var(--st-info-bg)',  dot: 'var(--st-info-dot)' },
         // A sweep is running and still settling pages. The strongest evidence
         // the page has, and it had none of it before: rutracker sat at
         // 572/10862 pages, moving, while the row read "нет входа".
-        running:        { label: 'идёт обход',    fg: '#93c5fd', bg: 'rgba(59,130,246,0.14)', dot: '#60a5fa' },
-        ok:             { label: 'работает',      fg: '#34d399', bg: 'rgba(16,185,129,0.14)', dot: '#10b981' }
+        running:        { label: 'идёт обход',    fg: 'var(--st-info-fg)',  bg: 'var(--st-info-bg)',  dot: 'var(--st-info-dot)' },
+        ok:             { label: 'работает',      fg: 'var(--st-ok-fg)',    bg: 'var(--st-ok-bg)',    dot: 'var(--st-ok-dot)' }
       };
 
       function health(t) {
@@ -233,9 +235,9 @@
           var pct = (j.percent === 0 || j.percent) ? j.percent : null;
           var bar = pct === null ? '' :
             '<div class="mt-1 h-1 w-full rounded bg-gray-200 dark:bg-gray-800 overflow-hidden" style="max-width:220px">' +
-              '<div class="h-full rounded" style="width:' + Math.max(1, Math.min(100, pct)) + '%;background:#60a5fa"></div></div>';
+              '<div class="h-full rounded" style="width:' + Math.max(1, Math.min(100, pct)) + '%;background:var(--st-info-dot)"></div></div>';
           return '<div class="min-w-0">' +
-            '<div class="text-sm" style="color:#93c5fd">' + esc(j.summary || j.job) + '</div>' + bar +
+            '<div class="text-sm" style="color:var(--st-info-fg)">' + esc(j.summary || j.job) + '</div>' + bar +
             '<div class="tk-num text-gray-500 dark:text-gray-400">' + esc(j.job) +
               (j.idleSeconds ? ' · без новой страницы ' + j.idleSeconds + ' с' : ' · идёт') +
               (r ? ' · прошлый: ' + esc(r.op) + ' ' + ago(r.at) : '') + '</div>' +
@@ -249,16 +251,16 @@
           // logged in five minutes later and was parsing.
           var why = health(t).why;
           return '<div class="min-w-0">' +
-            '<div class="text-sm" style="color:' + (why ? '#9ca3af' : '#fbbf24') + '">' + esc(r.error) + '</div>' +
-            (why ? '<div class="text-sm" style="color:#93c5fd">' + esc(why) + '</div>' : '') +
+            '<div class="text-sm" style="color:' + (why ? 'var(--st-muted-fg)' : 'var(--st-warn-fg)') + '">' + esc(r.error) + '</div>' +
+            (why ? '<div class="text-sm" style="color:var(--st-info-fg)">' + esc(why) + '</div>' : '') +
             '<div class="tk-num text-gray-500 dark:text-gray-400">' + esc(r.op) + ' · ' + ago(r.at) + ' · HTTP ' + r.http + '</div>' +
             '</div>';
         }
         var parts = '<span class="tk-num text-gray-700 dark:text-gray-300">' + r.fetched + '</span>';
-        if (r.added) parts += ' <span class="tk-num" style="color:#34d399">+' + r.added + '</span>';
+        if (r.added) parts += ' <span class="tk-num" style="color:var(--st-ok-fg)">+' + r.added + '</span>';
         if (r.updated) parts += ' <span class="tk-num text-gray-500 dark:text-gray-400">~' + r.updated + '</span>';
         if (r.skipped) parts += ' <span class="tk-num text-gray-500 dark:text-gray-400">=' + r.skipped + '</span>';
-        if (r.failed) parts += ' <span class="tk-num" style="color:#f87171">!' + r.failed + '</span>';
+        if (r.failed) parts += ' <span class="tk-num" style="color:var(--st-err-fg)">!' + r.failed + '</span>';
         return '<div class="min-w-0"><div class="flex items-baseline gap-2 flex-wrap">' + parts + '</div>' +
           '<div class="tk-num text-gray-500 dark:text-gray-400">' + esc(r.op) + ' · ' + ago(r.at) + ' · ' + duration(r.seconds) + '</div></div>';
       }
@@ -266,12 +268,12 @@
       function routeCell(t) {
         var out = '';
         if (t.route === 'flare') {
-          out += '<span class="tk-tag" style="color:#93c5fd;background:rgba(59,130,246,0.14)">flare</span>';
+          out += '<span class="tk-tag" style="color:var(--st-info-fg);background:var(--st-info-bg)">flare</span>';
           if (t.cfSince) out += ' <span class="tk-tag text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-gray-800">CF</span>';
         } else {
           out += '<span class="tk-tag text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-gray-800">standard</span>';
         }
-        if (t.auth === 'session') out += ' <span class="tk-tag" style="color:#34d399;background:rgba(16,185,129,0.14)">auth</span>';
+        if (t.auth === 'session') out += ' <span class="tk-tag" style="color:var(--st-ok-fg);background:var(--st-ok-bg)">auth</span>';
         else if (t.auth !== 'none') out += ' <span class="tk-tag text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-gray-800">' + esc(t.auth) + '</span>';
         return out;
       }
@@ -318,10 +320,10 @@
             '<div class="tk-num mt-1" style="font-size:24px;font-weight:600;line-height:1;color:' + color + '">' + value + '</div></div>';
         }
         return tile('Всего', list.length, 'var(--text)') +
-          tile('Работают', n.ok, '#10b981') +
-          tile('Требуют внимания', n.attention, n.attention ? '#f59e0b' : 'var(--text-muted)',
+          tile('Работают', n.ok, 'var(--st-ok-dot)') +
+          tile('Требуют внимания', n.attention, n.attention ? 'var(--st-warn-dot)' : 'var(--text-muted)',
             n.attention ? 'border-amber-300 dark:border-amber-900/50' : '') +
-          tile('Через браузер', n.flare, '#3b82f6');
+          tile('Через браузер', n.flare, 'var(--accent)');
       }
 
       function render() {

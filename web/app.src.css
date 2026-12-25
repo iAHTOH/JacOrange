@@ -40,42 +40,138 @@
 @tailwind components;
 @tailwind utilities;
 
-/* --------------------------------------------------------------- tokens --
- * The palette was already consistent across the three pages; it was just
- * written out as literal hex in three places. Naming it once is what lets a
- * later page (and variant B's shell) extend the design instead of re-deriving
- * it. Values are lifted verbatim from the pages they replace.
+/* -------------------------------------------------------------- palette --
+ * Every Tailwind colour utility in the pages compiles to
+ * `rgb(var(--c-<family>-<shade>) / <alpha-value>)` (see web/tailwind.config.js),
+ * so the palette is data rather than markup. The light theme is the stock
+ * Tailwind palette the pages were written against — unchanged, value for value.
+ *
+ * The dark theme is EOPDS's warm scheme: brown-black surfaces, warm borders,
+ * beige text and the orange accent instead of Tailwind's slate + blue, whose
+ * cold greys and #3b82f6 read as a different product next to the orange brand.
+ * Status colours are muted to match (success #7fce85, stars #cf6a30, alerts
+ * #ffb59a on #2a1410) — Tailwind's acid 400s glare on a warm background.
+ *
+ * Swapping the ramp here re-themes every `dark:` utility in every page at once;
+ * the alternative was editing hundreds of class names. Families left on
+ * Tailwind's built-in hex (white, black) are the ones that do not change
+ * between themes.
  */
 :root {
+  --c-gray-50: 249 250 251; --c-gray-100: 243 244 246; --c-gray-200: 229 231 235; --c-gray-300: 209 213 219; --c-gray-400: 156 163 175; --c-gray-500: 107 114 128; --c-gray-600: 75 85 99; --c-gray-700: 55 65 81; --c-gray-800: 31 41 55; --c-gray-900: 17 24 39; --c-gray-950: 3 7 18;
+  --c-blue-50: 239 246 255; --c-blue-100: 219 234 254; --c-blue-200: 191 219 254; --c-blue-300: 147 197 253; --c-blue-400: 96 165 250; --c-blue-500: 59 130 246; --c-blue-600: 37 99 235; --c-blue-700: 29 78 216; --c-blue-800: 30 64 175; --c-blue-900: 30 58 138; --c-blue-950: 23 37 84;
+  --c-cyan-50: 236 254 255; --c-cyan-100: 207 250 254; --c-cyan-200: 165 243 252; --c-cyan-300: 103 232 249; --c-cyan-400: 34 211 238; --c-cyan-500: 6 182 212; --c-cyan-600: 8 145 178; --c-cyan-700: 14 116 144; --c-cyan-800: 21 94 117; --c-cyan-900: 22 78 99; --c-cyan-950: 8 51 68;
+  --c-indigo-50: 238 242 255; --c-indigo-100: 224 231 255; --c-indigo-200: 199 210 254; --c-indigo-300: 165 180 252; --c-indigo-400: 129 140 248; --c-indigo-500: 99 102 241; --c-indigo-600: 79 70 229; --c-indigo-700: 67 56 202; --c-indigo-800: 55 48 163; --c-indigo-900: 49 46 129; --c-indigo-950: 30 27 75;
+  --c-red-50: 254 242 242; --c-red-100: 254 226 226; --c-red-200: 254 202 202; --c-red-300: 252 165 165; --c-red-400: 248 113 113; --c-red-500: 239 68 68; --c-red-600: 220 38 38; --c-red-700: 185 28 28; --c-red-800: 153 27 27; --c-red-900: 127 29 29; --c-red-950: 69 10 10;
+  --c-green-50: 240 253 244; --c-green-100: 220 252 231; --c-green-200: 187 247 208; --c-green-300: 134 239 172; --c-green-400: 74 222 128; --c-green-500: 34 197 94; --c-green-600: 22 163 74; --c-green-700: 21 128 61; --c-green-800: 22 101 52; --c-green-900: 20 83 45; --c-green-950: 5 46 22;
+  --c-emerald-50: 236 253 245; --c-emerald-100: 209 250 229; --c-emerald-200: 167 243 208; --c-emerald-300: 110 231 183; --c-emerald-400: 52 211 153; --c-emerald-500: 16 185 129; --c-emerald-600: 5 150 105; --c-emerald-700: 4 120 87; --c-emerald-800: 6 95 70; --c-emerald-900: 6 78 59; --c-emerald-950: 2 44 34;
+  --c-amber-50: 255 251 235; --c-amber-100: 254 243 199; --c-amber-200: 253 230 138; --c-amber-300: 252 211 77; --c-amber-400: 251 191 36; --c-amber-500: 245 158 11; --c-amber-600: 217 119 6; --c-amber-700: 180 83 9; --c-amber-800: 146 64 14; --c-amber-900: 120 53 15; --c-amber-950: 69 26 3;
+  --c-yellow-50: 254 252 232; --c-yellow-100: 254 249 195; --c-yellow-200: 254 240 138; --c-yellow-300: 253 224 71; --c-yellow-400: 250 204 21; --c-yellow-500: 234 179 8; --c-yellow-600: 202 138 4; --c-yellow-700: 161 98 7; --c-yellow-800: 133 77 14; --c-yellow-900: 113 63 18; --c-yellow-950: 66 32 6;
+  --c-orange-50: 255 247 237; --c-orange-100: 255 237 213; --c-orange-200: 254 215 170; --c-orange-300: 253 186 116; --c-orange-400: 251 146 60; --c-orange-500: 249 115 22; --c-orange-600: 234 88 12; --c-orange-700: 194 65 12; --c-orange-800: 154 52 18; --c-orange-900: 124 45 18; --c-orange-950: 67 20 7;
+  --c-violet-50: 245 243 255; --c-violet-100: 237 233 254; --c-violet-200: 221 214 254; --c-violet-300: 196 181 253; --c-violet-400: 167 139 250; --c-violet-500: 139 92 246; --c-violet-600: 124 58 237; --c-violet-700: 109 40 217; --c-violet-800: 91 33 182; --c-violet-900: 76 29 149; --c-violet-950: 46 16 101;
+  --c-purple-50: 250 245 255; --c-purple-100: 243 232 255; --c-purple-200: 233 213 255; --c-purple-300: 216 180 254; --c-purple-400: 192 132 252; --c-purple-500: 168 85 247; --c-purple-600: 147 51 234; --c-purple-700: 126 34 206; --c-purple-800: 107 33 168; --c-purple-900: 88 28 135; --c-purple-950: 59 7 100;
+}
+
+:root.dark {
+  /* surfaces: #0d0503 page · #120805 panel · #191b1c card · #1d1410 hint */
+  --c-gray-50: 244 236 220; --c-gray-100: 223 206 180; --c-gray-200: 205 185 154; --c-gray-300: 189 167 137; --c-gray-400: 163 144 116; --c-gray-500: 138 122 99; --c-gray-600: 82 57 42; --c-gray-700: 58 36 23; --c-gray-800: 38 29 23; --c-gray-900: 25 27 28; --c-gray-950: 13 5 3;
+  /* blue is the interactive colour → the EOPDS accent #f15a23, hover #df460e */
+  --c-blue-50: 29 20 16; --c-blue-100: 255 217 201; --c-blue-200: 255 199 174; --c-blue-300: 255 181 154; --c-blue-400: 241 90 35; --c-blue-500: 241 90 35; --c-blue-600: 241 90 35; --c-blue-700: 223 70 14; --c-blue-800: 184 61 12; --c-blue-900: 58 28 16; --c-blue-950: 42 20 16;
+  /* second stop of the headings' blue→cyan gradient: orange → amber */
+  --c-cyan-50: 29 20 16; --c-cyan-100: 42 24 16; --c-cyan-200: 74 42 20; --c-cyan-300: 255 207 174; --c-cyan-400: 240 163 65; --c-cyan-500: 232 144 47; --c-cyan-600: 201 116 32; --c-cyan-700: 162 90 24; --c-cyan-800: 127 70 20; --c-cyan-900: 53 32 15; --c-cyan-950: 42 24 16;
+  --c-indigo-50: 29 20 16; --c-indigo-100: 42 20 16; --c-indigo-200: 74 35 21; --c-indigo-300: 255 181 154; --c-indigo-400: 245 131 90; --c-indigo-500: 241 90 35; --c-indigo-600: 241 90 35; --c-indigo-700: 223 70 14; --c-indigo-800: 184 61 12; --c-indigo-900: 58 28 16; --c-indigo-950: 42 20 16;
+  /* alerts: EOPDS alert-text #ffb59a on alert-bg #2a1410, border #7a2d16 */
+  --c-red-50: 29 15 12; --c-red-100: 42 20 16; --c-red-200: 58 26 18; --c-red-300: 255 181 154; --c-red-400: 245 154 128; --c-red-500: 239 122 90; --c-red-600: 212 86 58; --c-red-700: 168 68 42; --c-red-800: 122 45 22; --c-red-900: 74 28 20; --c-red-950: 42 20 16;
+  /* success: EOPDS #7fce85 */
+  --c-green-50: 19 32 21; --c-green-100: 23 37 26; --c-green-200: 31 58 37; --c-green-300: 168 221 172; --c-green-400: 127 206 133; --c-green-500: 98 185 108; --c-green-600: 79 158 87; --c-green-700: 61 125 69; --c-green-800: 44 94 52; --c-green-900: 26 44 28; --c-green-950: 20 32 20;
+  --c-emerald-50: 19 32 21; --c-emerald-100: 23 37 26; --c-emerald-200: 31 58 37; --c-emerald-300: 168 221 172; --c-emerald-400: 127 206 133; --c-emerald-500: 98 185 108; --c-emerald-600: 79 158 87; --c-emerald-700: 61 125 69; --c-emerald-800: 44 94 52; --c-emerald-900: 26 44 28; --c-emerald-950: 20 32 20;
+  /* warnings and stars: EOPDS star-fill #cf6a30 */
+  --c-amber-50: 29 20 16; --c-amber-100: 42 26 16; --c-amber-200: 58 37 20; --c-amber-300: 240 192 136; --c-amber-400: 232 162 92; --c-amber-500: 217 130 46; --c-amber-600: 207 106 48; --c-amber-700: 168 83 34; --c-amber-800: 122 61 26; --c-amber-900: 58 32 16; --c-amber-950: 36 20 8;
+  --c-yellow-50: 29 20 16; --c-yellow-100: 42 26 16; --c-yellow-200: 58 37 20; --c-yellow-300: 240 192 136; --c-yellow-400: 232 162 92; --c-yellow-500: 217 130 46; --c-yellow-600: 207 106 48; --c-yellow-700: 168 83 34; --c-yellow-800: 122 61 26; --c-yellow-900: 58 32 16; --c-yellow-950: 36 20 8;
+  --c-orange-50: 29 20 16; --c-orange-100: 42 20 16; --c-orange-200: 74 35 21; --c-orange-300: 255 181 154; --c-orange-400: 245 131 90; --c-orange-500: 241 90 35; --c-orange-600: 241 90 35; --c-orange-700: 223 70 14; --c-orange-800: 184 61 12; --c-orange-900: 58 28 16; --c-orange-950: 42 20 16;
+  --c-violet-50: 29 20 16; --c-violet-100: 42 20 16; --c-violet-200: 74 35 21; --c-violet-300: 255 181 154; --c-violet-400: 245 131 90; --c-violet-500: 241 90 35; --c-violet-600: 241 90 35; --c-violet-700: 223 70 14; --c-violet-800: 184 61 12; --c-violet-900: 58 28 16; --c-violet-950: 42 20 16;
+  --c-purple-50: 29 20 16; --c-purple-100: 42 26 16; --c-purple-200: 58 37 20; --c-purple-300: 240 192 136; --c-purple-400: 232 162 92; --c-purple-500: 217 130 46; --c-purple-600: 207 106 48; --c-purple-700: 168 83 34; --c-purple-800: 122 61 26; --c-purple-900: 58 32 16; --c-purple-950: 36 20 8;
+}
+
+/* --------------------------------------------------------------- tokens --
+ * Semantic names for the colours the pages write by hand (inline <style>
+ * blocks and the JS that builds health pills): surfaces, text, the accent and
+ * the status palette. The light values are the pages' own (a page that
+ * hard-coded a near-miss of a token, e.g. the indigo primary button on the
+ * schedule page, now follows the token); the dark ones are the same EOPDS
+ * scheme as the ramp above, so a literal hex in a page is a bug rather than a
+ * second theme.
+ */
+:root {
+  color-scheme: light;
   --bg: #f9fafb;
   --surface: #ffffff;
+  --nav-bg: #ffffff;
+  --surface-2: #f9fafb;
   --surface-border: #e5e7eb;
   --field-bg: #ffffff;
   --field-border: #e5e7eb;
+  --bar-bg: rgba(255, 255, 255, 0.86);
   --text: #111827;
   --text-body: #374151;
   --text-muted: #6b7280;
   --accent: #3b82f6;
+  --accent-hover: #1d4ed8;
   --accent-ring: rgba(59, 130, 246, 0.15);
+  --accent-soft: rgba(59, 130, 246, 0.1);
+  --accent-glow: rgba(59, 130, 246, 0.35);
+  --hover-bg: rgba(107, 114, 128, 0.1);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --toast-bg: #111827;
+  --toast-fg: #f9fafb;
+  /* status pills: -fg text, -bg fill, -dot the dot beside the label */
+  --st-muted-fg: #9ca3af; --st-muted-bg: rgba(107, 114, 128, 0.14); --st-muted-dot: #6b7280;
+  --st-warn-fg: #fbbf24;  --st-warn-bg: rgba(245, 158, 11, 0.14);   --st-warn-dot: #f59e0b;
+  --st-warn-row: rgba(245, 158, 11, 0.05);
+  --st-err-fg: #f87171;   --st-err-bg: rgba(239, 68, 68, 0.14);     --st-err-dot: #ef4444;
+  --st-info-fg: #93c5fd;  --st-info-bg: rgba(59, 130, 246, 0.14);   --st-info-dot: #60a5fa;
+  --st-ok-fg: #34d399;    --st-ok-bg: rgba(16, 185, 129, 0.14);     --st-ok-dot: #10b981;
+  /* solid fills that carry white text */
+  --st-ok: #10b981;
+  --st-err: #ef4444;
   --sb-track: #f3f4f6;
   --sb-thumb: #d1d5db;
   --sb-thumb-hover: #9ca3af;
 }
 
 :root.dark {
-  --bg: #0a0a0f;
-  --surface: #111827;
-  --surface-border: #1f2937;
-  --field-bg: #111827;
-  --field-border: #374151;
-  --text: #f3f4f6;
-  --text-body: #e5e7eb;
-  --text-muted: #9ca3af;
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.2);
-  --sb-track: #1f2937;
-  --sb-thumb: #4b5563;
-  --sb-thumb-hover: #6b7280;
+  color-scheme: dark;
+  --bg: #0d0503;
+  --surface: #191b1c;
+  --nav-bg: #120805;
+  --surface-2: #1d1410;
+  --surface-border: #3a2417;
+  --field-bg: #191b1c;
+  --field-border: #3a2417;
+  --bar-bg: rgba(18, 8, 5, 0.86);
+  --text: #d9c8ad;
+  --text-body: #bda789;
+  --text-muted: #8a7a63;
+  --accent: #f15a23;
+  --accent-hover: #df460e;
+  --accent-ring: rgba(241, 90, 35, 0.3);
+  --accent-soft: rgba(241, 90, 35, 0.12);
+  --accent-glow: rgba(241, 90, 35, 0.45);
+  --hover-bg: rgba(255, 255, 255, 0.05);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --toast-bg: #2a1c15;
+  --toast-fg: #e6d6bc;
+  --st-muted-fg: #8a7a63; --st-muted-bg: rgba(138, 122, 99, 0.16); --st-muted-dot: #6b5b48;
+  --st-warn-fg: #e8a25c;  --st-warn-bg: rgba(217, 130, 46, 0.16);  --st-warn-dot: #d9822e;
+  --st-warn-row: rgba(217, 130, 46, 0.07);
+  --st-err-fg: #f59a80;   --st-err-bg: rgba(212, 86, 58, 0.16);    --st-err-dot: #d4563a;
+  --st-info-fg: #f5835a;  --st-info-bg: rgba(241, 90, 35, 0.16);   --st-info-dot: #f15a23;
+  --st-ok-fg: #7fce85;    --st-ok-bg: rgba(127, 206, 133, 0.16);   --st-ok-dot: #62b96c;
+  --st-ok: #3f8f4b;
+  --st-err: #b8432a;
+  --sb-track: #191b1c;
+  --sb-thumb: #3a2417;
+  --sb-thumb-hover: #5a3823;
 }
 
 body {
@@ -173,7 +269,7 @@ a:focus-visible {
   bottom: 0;
   width: var(--shell-w);
   z-index: 40;
-  background: var(--surface);
+  background: var(--nav-bg);
   border-right: 1px solid var(--surface-border);
 }
 
@@ -238,15 +334,14 @@ a:focus-visible {
   transition: background-color 150ms, color 150ms;
 }
 
-.app-nav a:hover { color: var(--text-body); background: rgba(107, 114, 128, 0.1); }
+.app-nav a:hover { color: var(--text-body); background: var(--hover-bg); }
 
+/* The active item is the accent at full strength, EOPDS's `.active` item. */
 .app-nav a[aria-current='page'] {
   font-weight: 500;
-  color: #1d4ed8;
-  background: rgba(59, 130, 246, 0.1);
+  color: var(--accent-hover);
+  background: var(--accent-soft);
 }
-
-:root.dark .app-nav a[aria-current='page'] { color: #93c5fd; background: rgba(59, 130, 246, 0.12); }
 
 .app-nav-label { flex-grow: 1; }
 
@@ -263,7 +358,7 @@ a:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
-:root.dark .app-badge { color: #fbbf24; background: rgba(245, 158, 11, 0.15); }
+:root.dark .app-badge { color: #e8a25c; background: rgba(217, 130, 46, 0.16); }
 
 .app-spacer { flex-grow: 1; min-height: 16px; }
 
@@ -280,8 +375,8 @@ a:focus-visible {
 .app-foot-line { font-size: 12px; color: var(--text-body); }
 .app-foot-sub { font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 
-.app-dot { width: 7px; height: 7px; border-radius: 999px; background: #10b981; flex-shrink: 0; }
-.app-dot--down { background: #ef4444; }
+.app-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--st-ok-dot); flex-shrink: 0; }
+.app-dot--down { background: var(--st-err-dot); }
 
 .app-icon-btn {
   display: flex;
