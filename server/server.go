@@ -166,6 +166,10 @@ type Server struct {
 	// otaMu serializes Docker OTA operations: held from the start until the
 	// helper finishes (or, after `prepared`, until the process is replaced).
 	otaMu sync.Mutex
+
+	// auth — учётная запись администратора панели: ключ подписи сессий и
+	// счётчики неудачных входов (см. auth.go).
+	auth *authState
 }
 
 // jobLimitsFor is the watchdog policy this server applies to a cron op.
@@ -341,6 +345,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/backup/restore", s.handleAdminBackupRestore)
 	// Self-update (OTA): статус, проверка релиза, применение. Как и прочие
 	// /admin/*, локальные только — middleware режет их по IP (isLocalOnlyPath).
+	// Вход в панель: одна учётная запись, администратор (auth.go).
+	mux.HandleFunc("/login", s.handleLogin)
+	mux.HandleFunc("/logout", s.handleLogout)
+	mux.HandleFunc("/auth/status", s.handleAuthStatus)
+	mux.HandleFunc("/admin/auth/password", s.handleAuthPassword)
 	mux.HandleFunc("/admin/update", s.handleAdminUpdateStatus)
 	mux.HandleFunc("/admin/update/check", s.handleAdminUpdateCheck)
 	mux.HandleFunc("/admin/update/apply", s.handleAdminUpdateApply)
@@ -1498,7 +1507,7 @@ func (s *Server) SetScheduler(sched interface{ Jobs() []map[string]any }) {
 // before turning the scheduler on. When it *is* running, per-job counters are
 // merged in so the page can show what has actually fired.
 func (s *Server) handleAdminScheduler(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.isLocalOrAuthed(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -1872,10 +1881,16 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		if !fromLocal && isLocalOnlyPath(path) {
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
-			} else {
-				w.WriteHeader(http.StatusForbidden)
+				return
 			}
-			return
+			// /admin/* при включённом входе закрыт сессией, а не адресом —
+			// иначе панель нельзя было бы выставить в интернет. Без сессии
+			// запрос дойдёт до auth-гейта ниже и получит 401/редирект.
+			// cron, dev, debug и jsondb по-прежнему только с локальных адресов.
+			if !(strings.HasPrefix(lowerPath, "/admin/") && s.authEnabled()) {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 		}
 		cfg := s.GetConfig()
 		if fromLocal && cfg.DevKey != "" && isLocalOnlyPath(path) && !devKeyMatches(r, cfg.DevKey) {
@@ -1886,7 +1901,9 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 			}
 			return
 		}
-		if cfg.APIKey != "" && !isPathWhitelisted(path) {
+		// Сессия администратора панели заменяет apikey: вошедшему в панель
+		// ключ в интерфейсе вводить негде и незачем.
+		if cfg.APIKey != "" && !isPathWhitelisted(path) && !s.authSessionValid(r) {
 			key := getAPIKey(r)
 			if key == "" || subtle.ConstantTimeCompare([]byte(key), []byte(cfg.APIKey)) != 1 {
 				if r.Method == http.MethodOptions {
@@ -1900,6 +1917,29 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
+		}
+		// Вход в панель: одна учётная запись, администратор (auth.go).
+		// Протокол Lampa, Torznab, /health, /version, /sync, /cron и статика
+		// перечислены в authPublicPath — им логин не нужен.
+		if s.authProtected(path) {
+			if !s.authSessionValid(r) {
+				if authWantsHTML(r) {
+					http.Redirect(w, r, "/login?next="+urlQueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
+				} else {
+					writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+				}
+				return
+			}
+			// Пароль по умолчанию (admin/admin): пока его не сменили, пускаем
+			// только сам обработчик смены и выход.
+			if s.authCredsNow().MustChg && path != "/admin/auth/password" && path != "/logout" {
+				if authWantsHTML(r) {
+					http.Redirect(w, r, "/login?change=1", http.StatusSeeOther)
+				} else {
+					writeJSON(w, http.StatusForbidden, map[string]any{"error": "password_change_required"})
+				}
+				return
+			}
 		}
 		if cfg.LogRequests {
 			rec := &accessLogWriter{ResponseWriter: w}
@@ -2020,11 +2060,20 @@ func isPathWhitelisted(path string) bool {
 	switch path {
 	case "/", "/stats", "/stats/", "/settings", "/settings/", "/health", "/version", "/lastupdatedb", "/api/v1.0/conf":
 		return true
+	case "/login", "/logout", "/auth/status", "/admin/auth/password":
+		// Вход в панель и смена пароля: ключ здесь не спросишь — форма входа
+		// его не знает. Сами обработчики закрыты проверкой пароля/сессии.
+		return true
 	case "/docs", "/docs/":
 		// The documentation is static text embedded in the binary: it carries
 		// no torrents and no configuration, so it needs no key, and a reader
 		// who has not entered one yet has nowhere to read the address of the
 		// API from.
+		return true
+	}
+	// Статика (иконки, стили, manifest) нужна форме входа, которая открывается
+	// до ввода ключа.
+	if strings.HasPrefix(path, "/img/") || strings.HasPrefix(path, "/assets/") || path == "/manifest.json" {
 		return true
 	}
 	// The documentation page fetches its text from these two.

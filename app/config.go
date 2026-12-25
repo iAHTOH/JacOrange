@@ -278,6 +278,18 @@ func parseYAMLIntoConfig(text string, cfg *Config) {
 			}
 			continue
 		}
+		if section == "auth" && indent == 2 && strings.Contains(trimmed, ":") {
+			k, v := splitKV(trimmed)
+			switch k {
+			case "enable":
+				cfg.Auth.Enable = parseBoolAt("auth", k, v)
+			case "login":
+				cfg.Auth.Login = unquote(v)
+			case "password_hash":
+				cfg.Auth.PasswordHash = unquote(v)
+			}
+			continue
+		}
 		if section == "flaresolverr" && indent == 2 && strings.Contains(trimmed, ":") {
 			k, v := splitKV(trimmed)
 			switch k {
@@ -697,7 +709,7 @@ func SafeConfigJSON(cfg Config) string {
 		case map[string]any:
 			for k, vv := range x {
 				lk := strings.ToLower(k)
-				if lk == "apikey" || lk == "devkey" || lk == "cookie" || lk == "u" || lk == "p" || lk == "username" || lk == "password" || lk == "dsn" || lk == "github_token" {
+				if lk == "apikey" || lk == "devkey" || lk == "cookie" || lk == "u" || lk == "p" || lk == "username" || lk == "password" || lk == "password_hash" || lk == "dsn" || lk == "github_token" {
 					if s, ok := vv.(string); ok && s != "" {
 						x[k] = "***"
 					}

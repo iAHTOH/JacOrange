@@ -139,6 +139,54 @@ memlimit: 0                  # Hard cap on Go heap in MB (0 = no limit)
 gcpercent: 50                # GC frequency: lower = more GC, less peak RAM (default 50)
 ```
 
+### Panel Account (login)
+
+The panel (`/`, `/settings`, `/stats`, `/trackers`, `/docs`, `/schedule`) and
+`/admin/*` require a login. There is exactly one account — the administrator.
+The Lampa protocol (`/api/v1.0/torrents`, `/api/v1.0/qualitys`,
+`/api/v1.0/conf`), Torznab/Prowlarr (`/api/v2.0/*`, `/torznab/api`, `/api/v1/*`),
+`/health`, `/version`, `/lastupdatedb`, `/sync/*` and `/cron/*` are unchanged and
+need no login (they are guarded by `apikey` and the local-only rules).
+
+Where the login and password come from (first match wins):
+
+1. `JACORANGE_AUTH_USER` / `JACORANGE_AUTH_PASSWORD` environment variables — set
+   them in `docker-compose.yml`:
+
+   ```yaml
+   services:
+     jacorange:
+       image: ghcr.io/iahtoh/jacorange:latest
+       environment:
+         - JACORANGE_AUTH_USER=admin
+         - JACORANGE_AUTH_PASSWORD=your-password
+   ```
+
+   While `JACORANGE_AUTH_PASSWORD` is set the panel cannot change the password —
+   it says so ("set in docker-compose");
+2. `auth.password_hash` in `init.yaml` — a bcrypt hash written by the panel's
+   password change form;
+3. nothing set — `admin` / `admin`, and until the password is changed the panel
+   shows nothing but the change form (same rule when compose sets `admin`/`admin`).
+
+```yaml
+auth:
+  enable: true                 # false — login off (open panel, as before)
+  login: "admin"               # administrator name (env JACORANGE_AUTH_USER wins)
+  password_hash: ""            # bcrypt; filled by the panel's password change
+```
+
+Logging in issues a signed `jacorange_session` cookie (HttpOnly, SameSite=Lax,
+30 days; `Secure` over HTTPS or with `X-Forwarded-Proto: https`). The signing key
+lives next to `init.yaml` in `.auth-key` (0600), so sessions survive restarts.
+A password change rotates the signature and closes every other session. New
+passwords must be at least 8 characters; after 10 failed attempts from one
+address the login is throttled (30 seconds, growing up to 15 minutes).
+
+Changing the password or the login invalidates all old cookies. Forgot the
+password — delete `auth.password_hash` from `init.yaml` (or unset the environment
+variables) and log in as `admin`/`admin`.
+
 ### Memory Limits
 
 Control Go runtime memory usage. Essential on VPS with limited RAM.
@@ -1692,6 +1740,9 @@ When `web: true`, five pages are served. The UI assets (HTML, icons, manifest) a
 | `/trackers` | `trackers.html` — health of all 25 parsers: last run, route, authorization, run-now |
 | `/schedule` | `schedule.html` — editor for the `crontab` file, with a run button per rule (see [Cron Examples](#cron-examples)) |
 | `/opensearch.xml` | OpenSearch description, so the browser can search this instance from its address bar |
+| `/login` | `login.html` — the login and forced password change form (see [Panel Account](#panel-account-login)) |
+
+Every panel page and `/admin/*` requires the login (a single account, the administrator) while `auth.enable: true`, which is the default.
 
 The Settings page talks to `/admin/config` (GET to load, POST to save) and is local-only (`127.0.0.1` / RFC1918 / link-local / ULA). On save the server writes `init.yaml` atomically, re-parses it with the same loader used on startup, and calls `UpdateConfig` to apply new values to the running server, DB, and all 25 parsers — no restart needed.
 

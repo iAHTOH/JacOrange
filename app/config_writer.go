@@ -167,6 +167,13 @@ func MarshalYAML(cfg Config) string {
 	writeIndented(&b, 2, "auto", cfg.Update.Auto)
 	b.WriteString("\n")
 
+	// Учётная запись панели (администратор)
+	b.WriteString("auth:\n")
+	writeIndented(&b, 2, "enable", cfg.Auth.Enable)
+	writeIndented(&b, 2, "login", cfg.Auth.Login)
+	writeIndented(&b, 2, "password_hash", cfg.Auth.PasswordHash)
+	b.WriteString("\n")
+
 	// Trackers (same order as types.go)
 	writeTracker(&b, "Rutor", cfg.Rutor)
 	writeTracker(&b, "Megapeer", cfg.Megapeer)

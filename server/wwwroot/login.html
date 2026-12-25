@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="ru">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="theme-color" content="#0a0a0f" />
+  <title>Вход | JacOrange</title>
+  <link rel="icon" type="image/svg+xml" href="/img/favicon.svg" />
+  <link rel="icon" type="image/x-icon" href="/img/favicon.ico" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/img/icon-32.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/img/apple-touch-icon.png" />
+  <script>
+    // Тема ставится до первой отрисовки, как на остальных страницах.
+    (function () {
+      try {
+        var storedTheme = localStorage.getItem('theme');
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.classList.toggle('dark', storedTheme === 'dark' || (storedTheme === null && prefersDark));
+      } catch (e) { }
+    })();
+  </script>
+  <style>
+    :root { color-scheme: light dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: #f9fafb; color: #111827; padding: 1rem;
+    }
+    .dark body { background: #0a0a0f; color: #f3f4f6; }
+    .card {
+      width: 100%; max-width: 24rem; background: #ffffff; border: 1px solid #e5e7eb;
+      border-radius: 1rem; padding: 1.75rem; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.06);
+    }
+    .dark .card { background: #111827; border-color: #1f2937; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4); }
+    .brand { display: flex; align-items: center; gap: 0.6rem; margin-bottom: 1.25rem; }
+    .brand img { width: 2rem; height: 2rem; border-radius: 0.5rem; }
+    .brand span { font-weight: 700; font-size: 1.1rem; }
+    h1 { font-size: 1.05rem; margin: 0 0 0.35rem; }
+    p.hint { margin: 0 0 1rem; font-size: 0.85rem; color: #6b7280; }
+    .dark p.hint { color: #9ca3af; }
+    label { display: block; font-size: 0.8rem; font-weight: 600; margin: 0.75rem 0 0.3rem; color: #374151; }
+    .dark label { color: #d1d5db; }
+    input {
+      width: 100%; padding: 0.6rem 0.75rem; font-size: 0.95rem; border-radius: 0.6rem;
+      border: 1px solid #d1d5db; background: #ffffff; color: inherit; outline: none;
+    }
+    .dark input { border-color: #374151; background: #0f172a; }
+    input:focus { border-color: #fb923c; box-shadow: 0 0 0 3px rgba(251, 146, 60, 0.2); }
+    button {
+      width: 100%; margin-top: 1.25rem; padding: 0.65rem 1rem; font-size: 0.95rem; font-weight: 600;
+      border: 0; border-radius: 0.6rem; background: #f97316; color: #fff; cursor: pointer;
+    }
+    button:hover { background: #ea580c; }
+    button[disabled] { opacity: 0.6; cursor: default; }
+    .msg { margin-top: 1rem; font-size: 0.85rem; min-height: 1.2rem; }
+    .msg.err { color: #dc2626; }
+    .msg.ok { color: #16a34a; }
+    .hidden { display: none; }
+  </style>
+</head>
+
+<body>
+  <div class="card">
+    <div class="brand">
+      <img src="/img/jacorange.png" alt="" />
+      <span>JacOrange</span>
+    </div>
+
+    <!-- Вход -->
+    <form id="login-form" method="post" action="/login">
+      <h1>Вход в панель</h1>
+      <p class="hint">Одна учётная запись — администратор.</p>
+      <label for="login">Логин</label>
+      <input id="login" name="login" autocomplete="username" autocapitalize="none" required autofocus />
+      <label for="password">Пароль</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required />
+      <input type="hidden" name="next" id="next" />
+      <button type="submit">Войти</button>
+      <div id="login-msg" class="msg err"></div>
+    </form>
+
+    <!-- Смена пароля: обязательна при первом входе с admin/admin -->
+    <form id="change-form" class="hidden">
+      <h1>Новый пароль</h1>
+      <p class="hint" id="change-hint">Пароль по умолчанию нужно сменить, прежде чем работать в панели.</p>
+      <label for="cur">Текущий пароль</label>
+      <input id="cur" autocomplete="current-password" />
+      <label for="new1">Новый пароль</label>
+      <input id="new1" type="password" autocomplete="new-password" />
+      <label for="new2">Повторите новый пароль</label>
+      <input id="new2" type="password" autocomplete="new-password" />
+      <button type="submit" id="change-btn">Сохранить пароль</button>
+      <div id="change-msg" class="msg"></div>
+    </form>
+  </div>
+
+  <script>
+    (function () {
+      var params = new URLSearchParams(location.search);
+      var changeMode = params.get('change') === '1';
+      var next = params.get('next') || '/';
+      document.getElementById('next').value = next;
+
+      var loginForm = document.getElementById('login-form');
+      var changeForm = document.getElementById('change-form');
+      var loginMsg = document.getElementById('login-msg');
+      var changeMsg = document.getElementById('change-msg');
+
+      if (changeMode) {
+        loginForm.classList.add('hidden');
+        changeForm.classList.remove('hidden');
+        document.getElementById('cur').focus();
+      } else {
+        var err = params.get('err');
+        if (err === '1' || err === 'bad') loginMsg.textContent = 'Неверный логин или пароль.';
+        if (err === 'slow') loginMsg.textContent = 'Слишком много попыток. Подождите и попробуйте снова.';
+      }
+
+      var errors = {
+        password_from_env: 'Пароль задан в docker-compose (JACORANGE_AUTH_PASSWORD) — меняйте там.',
+        wrong_current: 'Текущий пароль неверен.',
+        password_empty: 'Пароль не может быть пустым.',
+        password_equals_login: 'Пароль не должен совпадать с логином.',
+        password_is_default: 'Пароль admin занят по умолчанию — выберите другой.',
+        password_too_long: 'Пароль длиннее 72 байт не поддерживается.',
+      };
+      function describe(code) {
+        if (code && code.indexOf('password_too_short:') === 0) {
+          return 'Пароль короче ' + code.split(':')[1] + ' символов.';
+        }
+        return errors[code] || code || 'Не удалось сохранить пароль.';
+      }
+
+      changeForm.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var cur = document.getElementById('cur').value;
+        var p1 = document.getElementById('new1').value;
+        var p2 = document.getElementById('new2').value;
+        changeMsg.className = 'msg err';
+        if (p1 !== p2) { changeMsg.textContent = 'Пароли не совпадают.'; return; }
+        var btn = document.getElementById('change-btn');
+        btn.disabled = true;
+        fetch('/admin/auth/password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ current: cur, new: p1 })
+        }).then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (body) {
+            if (r.ok && body.ok) {
+              changeMsg.className = 'msg ok';
+              changeMsg.textContent = 'Пароль сохранён. Переходим в панель…';
+              location.replace(next);
+              return;
+            }
+            btn.disabled = false;
+            changeMsg.textContent = describe(body.error);
+          });
+        }).catch(function () {
+          btn.disabled = false;
+          changeMsg.textContent = 'Сервер не ответил. Попробуйте ещё раз.';
+        });
+      });
+    })();
+  </script>
+</body>
+
+</html>

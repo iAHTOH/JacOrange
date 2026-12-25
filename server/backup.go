@@ -284,7 +284,7 @@ func writeBackupArchive(w io.Writer, files map[string][]byte) error {
 //
 // Local-only, like /admin/config.
 func (s *Server) handleAdminBackup(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.isLocalOrAuthed(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -396,7 +396,7 @@ type BackupRestoreReport struct {
 // stops running forever without anyone noticing. Writes are temp+rename, and
 // the file being replaced is kept beside it as `<name>.before-restore`.
 func (s *Server) handleAdminBackupRestore(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.isLocalOrAuthed(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}

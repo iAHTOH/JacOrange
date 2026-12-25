@@ -409,7 +409,7 @@ func (s *Server) updateStatusResponse(st selfupdater.Status) map[string]any {
 // handleAdminUpdateStatus — GET /admin/update: состояние апдейтера, режим
 // применения и текущая фаза Docker OTA.
 func (s *Server) handleAdminUpdateStatus(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.isLocalOrAuthed(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -422,7 +422,7 @@ func (s *Server) handleAdminUpdateStatus(w http.ResponseWriter, r *http.Request)
 // приходится склеивать два разных формата; ошибки — 409 (идёт другая
 // операция) или 502 (не достучались до GitHub) с полем error.
 func (s *Server) handleAdminUpdateCheck(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.isLocalOrAuthed(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -461,7 +461,7 @@ func (s *Server) handleAdminUpdateCheck(w http.ResponseWriter, r *http.Request) 
 // обновление. В контейнере с Docker OTA — пересоздание контейнера через
 // helper; иначе — подмена бинарника библиотекой.
 func (s *Server) handleAdminUpdateApply(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.isLocalOrAuthed(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}

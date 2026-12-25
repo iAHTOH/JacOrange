@@ -196,6 +196,18 @@ update:
   docker: true
   auto: false
 
+# ── Panel account ────────────────────────────────────────────────────────────
+# The panel pages and /admin/* require this login (one account: administrator).
+# The Lampa/Torznab API, /health, /version, /sync and /cron are not affected.
+# Login and password come from JACORANGE_AUTH_USER / JACORANGE_AUTH_PASSWORD
+# when set (docker compose); when they are not set, password_hash below is
+# used, and when that is empty too the login is admin/admin and the panel
+# forces a password change on first sign-in.
+auth:
+  enable: true
+  login: "admin"
+  password_hash: ""
+
 # ── PostgreSQL storage ───────────────────────────────────────────────────────
 # With enable: true torrents live in PostgreSQL instead of the bucket files
 # under Data/fdb. On startup jacorange creates the schema and indexes itself

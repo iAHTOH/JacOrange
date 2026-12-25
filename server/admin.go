@@ -20,7 +20,6 @@ import (
 
 	"regexp"
 
-	"jacorange/app"
 	"jacorange/core"
 	"jacorange/cron/bitruapi"
 	"jacorange/cron/knaben"
@@ -1725,7 +1724,7 @@ func (s *Server) handleDevMigrateViruseprojectUrls(w http.ResponseWriter, r *htt
 
 // handleAdminConfigGet returns the full parsed config as JSON.
 func (s *Server) handleAdminConfigGet(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.isLocalOrAuthed(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -1743,7 +1742,7 @@ func (s *Server) handleAdminConfigGet(w http.ResponseWriter, r *http.Request) {
 // handleAdminConfigSave accepts a full config JSON, writes init.yaml atomically,
 // then reloads it through the same parser used on startup so validation stays consistent.
 func (s *Server) handleAdminConfigSave(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.isLocalOrAuthed(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -1764,37 +1763,13 @@ func (s *Server) handleAdminConfigSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid JSON: " + err.Error()})
 		return
 	}
-	yaml := app.MarshalYAML(cur)
-
-	tmp, err := os.CreateTemp(".", "init.yaml.tmp-*")
-	if err != nil {
+	// Пароль администратора из панели не меняется: даже если клиент прислал
+	// password_hash, оставляем действующий (смена — только /admin/auth/password).
+	cur.Auth.PasswordHash = s.GetConfig().Auth.PasswordHash
+	if err := s.writeConfigFile(cur); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.WriteString(yaml); err != nil {
-		tmp.Close()
-		os.Remove(tmpPath)
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpPath)
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	if err := os.Rename(tmpPath, "init.yaml"); err != nil {
-		os.Remove(tmpPath)
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-
-	reloaded, err := app.LoadConfig("init.yaml")
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "saved but reload failed: " + err.Error()})
-		return
-	}
-	s.UpdateConfig(reloaded)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -2134,7 +2109,7 @@ func (s *Server) handleSyncTracksCheck(w http.ResponseWriter, r *http.Request) {
 //
 // LAN-only.
 func (s *Server) handleAdminCFDomains(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.isLocalOrAuthed(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}

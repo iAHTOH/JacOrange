@@ -466,6 +466,29 @@ type FlareSolverrGoConfig struct {
 	ChromeVersion       string `json:"chrome_version,omitempty"`        // pin Chrome for Testing to this version (e.g. "146")
 }
 
+// AuthSettings — единственная учётная запись панели: администратор.
+// Логин и пароль задаются переменными окружения JACORANGE_AUTH_USER /
+// JACORANGE_AUTH_PASSWORD (docker compose) либо здесь. Окружение главнее:
+// если пароль задан в compose, панель его не меняет. Если не задано ничего —
+// admin / admin с обязательной сменой пароля при первом входе.
+type AuthSettings struct {
+	// Enable закрывает панель и /admin/* входом по логину и паролю. API для
+	// Lampa, Torznab, health и version остаются открытыми.
+	Enable bool `json:"enable"`
+	// Login — имя администратора (JACORANGE_AUTH_USER перекрывает).
+	Login string `json:"login"`
+	// PasswordHash — bcrypt-хеш пароля. Заполняется сменой пароля в панели.
+	PasswordHash string `json:"password_hash"`
+}
+
+// AuthEnvUser / AuthEnvPassword — переменные окружения с учётными данными.
+const (
+	AuthEnvUser       = "JACORANGE_AUTH_USER"
+	AuthEnvPassword   = "JACORANGE_AUTH_PASSWORD"
+	AuthDefaultLogin  = "admin"
+	AuthDefaultPasswd = "admin"
+)
+
 type Config struct {
 	ListenIP   string `json:"listenip"`
 	ListenPort int    `json:"listenport"`
@@ -517,6 +540,7 @@ type Config struct {
 	FlareSolverr        FlareSolverrSettings `json:"flaresolverr"`    // External Byparr / FlareSolverr service
 	FlareSolverrGo      FlareSolverrGoConfig `json:"flaresolverr_go"` // Deprecated: embedded browser settings, ignored
 	Update              UpdateSettings       `json:"update"`          // Self-update (OTA) from GitHub releases
+	Auth                AuthSettings         `json:"auth"`            // Единственная учётная запись: администратор панели
 	Rutor               TrackerSettings      `json:"Rutor"`
 	Megapeer            TrackerSettings      `json:"Megapeer"`
 	TorrentBy           TrackerSettings      `json:"TorrentBy"`
@@ -578,6 +602,7 @@ func DefaultConfig() Config {
 		LiveSearch:          LiveSearchSettings{Enable: false, TimeoutMs: DefaultLiveSearchTimeoutMs, CacheSeconds: DefaultLiveSearchCacheSeconds},
 		FlareSolverr:        FlareSolverrSettings{Enable: true, URL: DefaultFlareSolverrURL, MaxTimeout: DefaultFlareSolverrMaxTimeout},
 		Update:              UpdateSettings{Enable: false, CheckInterval: DefaultUpdateCheckInterval.String(), Docker: true},
+		Auth:                AuthSettings{Enable: true, Login: AuthDefaultLogin},
 		Rutor:               TrackerSettings{Host: "https://rutor.is", ReqMinute: 8, ParseDelay: 7000},
 		Megapeer:            TrackerSettings{Host: "https://megapeer.vip", ReqMinute: 8, ParseDelay: 7000},
 		TorrentBy:           TrackerSettings{Host: "https://torrent.by", ReqMinute: 8, ParseDelay: 7000, InsecureSkipVerify: true},

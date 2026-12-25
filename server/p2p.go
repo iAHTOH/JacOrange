@@ -54,7 +54,7 @@ func (s *Server) p2pNode() *p2p.Node {
 // handleAdminP2PStatus reports the live state of the engine: known hashes, peer
 // cache size, inbound query counter, published bundles and subscriptions.
 func (s *Server) handleAdminP2PStatus(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.isLocalOrAuthed(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -91,7 +91,7 @@ func (s *Server) p2pDisabledReason() string {
 // too — the page may drive it with a plain link — but only POST is answered
 // when the check is expensive enough to be triggered by a button.
 func (s *Server) handleAdminP2PPortCheck(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.isLocalOrAuthed(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -114,7 +114,7 @@ func (s *Server) handleAdminP2PPortCheck(w http.ResponseWriter, r *http.Request)
 // the table, POST upserts one entry (add or change trust/active) and POST with
 // remove=true deletes it.
 func (s *Server) handleAdminP2PPeers(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.isLocalOrAuthed(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
