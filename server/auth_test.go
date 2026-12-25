@@ -156,8 +156,14 @@ func TestAuthEnvLoginFlow(t *testing.T) {
 		t.Errorf("со входом /admin/config: %d", rec.Code)
 	}
 
-	// Подделанная cookie не принимается.
-	tampered := &http.Cookie{Name: authCookieName, Value: cookie.Value[:len(cookie.Value)-1] + "0"}
+	// Подделанная cookie не принимается. Последний символ подписи — hex, и в
+	// одном случае из шестнадцати он уже равен нулю: тогда «подделка» совпала
+	// бы с настоящей cookie и тест падал бы на 200 через раз.
+	tamperedValue := cookie.Value[:len(cookie.Value)-1] + "0"
+	if tamperedValue == cookie.Value {
+		tamperedValue = cookie.Value[:len(cookie.Value)-1] + "1"
+	}
+	tampered := &http.Cookie{Name: authCookieName, Value: tamperedValue}
 	if rec = getWithCookie(h, "/settings", "application/json", tampered); rec.Code != http.StatusUnauthorized {
 		t.Errorf("подделанная cookie: %d, ждали 401", rec.Code)
 	}
