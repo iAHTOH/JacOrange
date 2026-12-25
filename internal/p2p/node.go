@@ -44,6 +44,7 @@ type Node struct {
 	logf func(string, ...any)
 
 	stateDir   string
+	starting   func() ([]dht.Addr, error) // public routers, resolved
 	conn       net.PacketConn
 	srv        *dht.Server
 	peers      *peerCache
@@ -170,6 +171,7 @@ func New(cfg Config) (*Node, error) {
 	if starting == nil {
 		starting = func() ([]dht.Addr, error) { return dht.GlobalBootstrapAddrs("udp4") }
 	}
+	n.starting = starting
 	n.peerStore = &dhtPeerStore{c: n.peers, priv: n.known.Private}
 	dhtCfg := dht.ServerConfig{
 		Conn:          conn,
@@ -344,12 +346,67 @@ func (n *Node) Run(ctx context.Context) {
 func (n *Node) bootstrap(ctx context.Context) {
 	bctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if _, err := n.srv.BootstrapContext(bctx); err != nil {
+
+	// The library's traversal seeds itself from the routing table and falls
+	// back to the configured starting nodes only when the table is empty —
+	// and its nodes never expire. A table restored from disk full of dead
+	// addresses therefore walls the node off: the traversal pings the dead
+	// ones, stalls, reports "context deadline exceeded", and the routers are
+	// never asked. Ping them here first, in parallel, so the traversal has
+	// live nodes to start from.
+	if err := n.bootstrapWith(bctx); err != nil {
 		n.logf("p2p: bootstrap: %v", err)
 		return
 	}
 	n.logf("p2p: bootstrap done, %d nodes in the table", len(n.srv.Nodes()))
 	n.learnObservedAddr(ctx)
+}
+
+// bootstrapWith pings the public routers and then lets the library's traversal
+// walk the table. Both the startup bootstrap and the periodic re-bootstrap go
+// through here: the dead-table trap described above is not a startup-only one.
+func (n *Node) bootstrapWith(ctx context.Context) error {
+	if live := n.pingRouters(ctx); live > 0 {
+		n.logf("p2p: %d public router(s) answered", live)
+	}
+	_, err := n.srv.BootstrapContext(ctx)
+	return err
+}
+
+// pingRouters sends a find_node to every configured starting node and waits
+// for the answers: a reply is what puts the router into the routing table, so
+// the traversal that follows sees it.
+func (n *Node) pingRouters(ctx context.Context) int {
+	if n.starting == nil {
+		return 0
+	}
+	addrs, err := n.starting()
+	if err != nil {
+		n.logf("p2p: resolve routers: %v", err)
+		return 0
+	}
+	var wg sync.WaitGroup
+	var live atomic.Int64
+	for _, a := range addrs {
+		ua, ok := a.Raw().(*net.UDPAddr)
+		if !ok || ua == nil {
+			continue
+		}
+		wg.Add(1)
+		go func(ua *net.UDPAddr) {
+			defer wg.Done()
+			if res := n.srv.Ping(ua); res.Err == nil {
+				live.Add(1)
+			}
+		}(ua)
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+	return int(live.Load())
 }
 
 // learnObservedAddr asks nodes that already hold us in their routing table how
@@ -412,7 +469,7 @@ func (n *Node) routingLoop(ctx context.Context) {
 			n.saveRouting()
 		case <-refresh.C:
 			rctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-			if _, err := n.srv.BootstrapContext(rctx); err != nil {
+			if err := n.bootstrapWith(rctx); err != nil {
 				n.logf("p2p: re-bootstrap: %v", err)
 			}
 			cancel()

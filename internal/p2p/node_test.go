@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -228,4 +229,83 @@ func TestRoutingFileSaveReportsBadPath(t *testing.T) {
 	if err := rf.save(nil); err == nil {
 		t.Fatal("save into a missing directory reported success")
 	}
+}
+
+// The library's traversal seeds itself from the routing table and only falls
+// back to the configured starting nodes when the table is empty, and its nodes
+// never expire. A table holding addresses that have since died therefore walls
+// the node off: the traversal pings the dead nodes, stalls with "context
+// deadline exceeded" and the public routers are never contacted (measured
+// live: 62 restored nodes, 0 good, 0 inbound queries).
+//
+// So bootstrap pings the routers itself first. Here the "router" and the dead
+// entry are two more nodes on loopback, which keeps the test hermetic.
+func TestBootstrapReachesRouterWithDeadTable(t *testing.T) {
+	// A node that answered once and then went away: its entry stays in the
+	// routing table forever, exactly like the ones restored from disk.
+	dead := newTestEngine(t, newFakeStore())
+	deadAddr := udpAddrOf(t, dead)
+
+	router := newTestEngine(t, newFakeStore())
+	defer router.Close()
+	routerAddr := udpAddrOf(t, router)
+
+	settings := app.P2PSettings{Enable: true, StateDir: t.TempDir(), ListenPort: freeUDPPort(t)}
+	var logs []string
+	var logsMu sync.Mutex
+	n, err := New(Config{
+		Settings: settings,
+		Store:    newFakeStore(),
+		Bootstrap: func() ([]dht.Addr, error) {
+			return []dht.Addr{dht.NewAddr(routerAddr)}, nil
+		},
+		Logf: func(format string, args ...any) {
+			logsMu.Lock()
+			logs = append(logs, format)
+			logsMu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer n.Close()
+
+	if err := n.srv.AddNode(krpc.NodeInfo{Addr: krpc.NodeAddr{IP: deadAddr.IP, Port: deadAddr.Port}}); err != nil {
+		t.Fatalf("AddNode: %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for len(n.srv.Nodes()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if len(n.srv.Nodes()) == 0 {
+		t.Fatal("dead node never entered the table: the scenario is not set up")
+	}
+	_ = dead.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	n.bootstrap(ctx)
+
+	for _, ni := range n.srv.Nodes() {
+		if int(ni.Addr.Port) == routerAddr.Port {
+			return
+		}
+	}
+	logsMu.Lock()
+	defer logsMu.Unlock()
+	t.Fatalf("router %d is not in the table after bootstrap; log: %v", routerAddr.Port, logs)
+}
+
+func udpAddrOf(t *testing.T, n *Node) *net.UDPAddr {
+	t.Helper()
+	host, portStr, err := net.SplitHostPort(n.listenAddr)
+	if err != nil {
+		t.Fatalf("addr %q: %v", n.listenAddr, err)
+	}
+	port, _ := strconv.Atoi(portStr)
+	ip := net.ParseIP(host)
+	if ip == nil || ip.IsUnspecified() {
+		ip = net.IPv4(127, 0, 0, 1)
+	}
+	return &net.UDPAddr{IP: ip, Port: port}
 }
