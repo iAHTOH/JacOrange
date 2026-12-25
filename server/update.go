@@ -177,10 +177,11 @@ func (s *Server) getUpdater() *selfupdater.Updater {
 }
 
 // updaterStatus — статус апдейтера с переносом кэша после пересборки.
-func (s *Server) updaterStatus() (selfupdater.Status, bool) {
+// Без апдейтера возвращается пустой статус с одной текущей версией.
+func (s *Server) updaterStatus() selfupdater.Status {
 	upd := s.getUpdater()
 	if upd == nil {
-		return selfupdater.Status{CurrentVersion: updaterVersion(Version)}, false
+		return selfupdater.Status{CurrentVersion: updaterVersion(Version)}
 	}
 	st := upd.Status()
 	s.updMu.Lock()
@@ -196,7 +197,7 @@ func (s *Server) updaterStatus() (selfupdater.Status, bool) {
 	}
 	s.updTransferred = selfupdater.Status{}
 	s.updMu.Unlock()
-	return st, true
+	return st
 }
 
 // RunUpdateLoop ведёт фоновую проверку релизов и автообновление до отмены ctx.
@@ -310,7 +311,7 @@ func (s *Server) autoUpdateStep(ctx context.Context, now time.Time) {
 	if !inAutoUpdateWindow(now) {
 		return
 	}
-	st, _ := s.updaterStatus()
+	st := s.updaterStatus()
 	mode := s.autoUpdateMode(st)
 	if mode == "" {
 		// Обновлять нечем: контейнер без docker-сокета (или бинарник защищён
@@ -392,6 +393,19 @@ func updateErrorCode(err error) string {
 	}
 }
 
+// updateStatusResponse — тело ответа обоих хендлеров (/admin/update и
+// /admin/update/check): статус апдейтера, режим применения, фаза Docker OTA
+// и флаги настроек, по которым панель решает, что показывать.
+func (s *Server) updateStatusResponse(st selfupdater.Status) map[string]any {
+	resp := updateStatusJSON(st, s.dockerOTAEnabled())
+	resp["enabled"] = s.getUpdater() != nil // апдейтер создан, а не «есть обновление»
+	// background — идёт ли фоновая проверка релизов; выключена по умолчанию,
+	// ручная кнопка «Проверить» работает независимо от неё.
+	resp["background"] = s.GetConfig().Update.Enable
+	resp["auto_update"] = s.GetConfig().Update.Auto
+	return resp
+}
+
 // handleAdminUpdateStatus — GET /admin/update: состояние апдейтера, режим
 // применения и текущая фаза Docker OTA.
 func (s *Server) handleAdminUpdateStatus(w http.ResponseWriter, r *http.Request) {
@@ -399,18 +413,14 @@ func (s *Server) handleAdminUpdateStatus(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
-	st, ok := s.updaterStatus()
-	resp := updateStatusJSON(st, s.dockerOTAEnabled())
-	resp["enabled"] = ok // апдейтер создан (не «есть обновление»)
-	// background — идёт ли фоновая проверка релизов; выключена по умолчанию,
-	// ручная кнопка «Проверить» работает независимо от неё.
-	resp["background"] = s.GetConfig().Update.Enable
-	resp["auto_update"] = s.GetConfig().Update.Auto
-	writeJSON(w, http.StatusOK, resp)
+	st := s.updaterStatus()
+	writeJSON(w, http.StatusOK, s.updateStatusResponse(st))
 }
 
 // handleAdminUpdateCheck — POST /admin/update/check: принудительная проверка
-// релиза. Ответ формирует сам апдейтер (200 со статусом либо 409/502).
+// релиза. Тело ответа — тот же статус, что отдаёт GET, поэтому панели не
+// приходится склеивать два разных формата; ошибки — 409 (идёт другая
+// операция) или 502 (не достучались до GitHub) с полем error.
 func (s *Server) handleAdminUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	if !isLocalRequest(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
@@ -428,13 +438,23 @@ func (s *Server) handleAdminUpdateCheck(w http.ResponseWriter, r *http.Request) 
 	}
 	// После ручной проверки плановая считается свежей: не дёргаем API дважды.
 	s.markChecked(time.Now())
-	rec := &statusRecorder{ResponseWriter: w}
-	upd.CheckHandler()(rec, r)
-	if rec.status == http.StatusOK {
-		if st, _ := s.updaterStatus(); st.UpdateAvailable {
-			log.Printf("update: проверено вручную, доступна версия %s", st.LatestVersion)
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	st, err := upd.CheckNow(ctx)
+	if err != nil {
+		code := http.StatusBadGateway
+		if errors.Is(err, selfupdater.ErrUpdateInProgress) {
+			code = http.StatusConflict
 		}
+		resp := s.updateStatusResponse(st)
+		resp["error"] = err.Error()
+		writeJSON(w, code, resp)
+		return
 	}
+	if st.UpdateAvailable {
+		log.Printf("update: проверено вручную, доступна версия %s", st.LatestVersion)
+	}
+	writeJSON(w, http.StatusOK, s.updateStatusResponse(st))
 }
 
 // handleAdminUpdateApply — POST /admin/update/apply: скачать и применить
@@ -462,7 +482,7 @@ func (s *Server) handleAdminUpdateApply(w http.ResponseWriter, r *http.Request) 
 			writeJSON(w, code, map[string]string{"error": updateErrorCode(err), "detail": err.Error()})
 			return
 		}
-		st, _ := s.updaterStatus()
+		st := s.updaterStatus()
 		log.Printf("update: запущен Docker OTA до версии %s", st.LatestVersion)
 		writeJSON(w, http.StatusAccepted, map[string]string{"status": "restarting", "mode": "docker"})
 		return
@@ -477,11 +497,21 @@ func (s *Server) handleAdminUpdateApply(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "no_update"})
 		return
 	}
-	rec := &statusRecorder{ResponseWriter: w}
-	upd.ApplyHandler()(rec, r)
-	if rec.status == http.StatusAccepted {
-		log.Printf("update: применена версия %s, процесс перезапускается", st.LatestVersion)
+	applyCtx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+	defer cancel()
+	if err := upd.Apply(applyCtx); err != nil {
+		code := http.StatusInternalServerError
+		switch {
+		case errors.Is(err, selfupdater.ErrNoUpdate), errors.Is(err, selfupdater.ErrUpdateInProgress):
+			code = http.StatusConflict
+		case errors.Is(err, selfupdater.ErrInContainer), errors.Is(err, selfupdater.ErrNotWritable):
+			code = http.StatusBadRequest
+		}
+		writeJSON(w, code, map[string]string{"error": updateErrorCode(err), "detail": err.Error()})
+		return
 	}
+	log.Printf("update: применена версия %s, процесс перезапускается", st.LatestVersion)
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "restarting", "mode": "binary"})
 }
 
 // updateStatusJSON собирает ответ панели обновлений: поля статуса апдейтера
@@ -514,26 +544,4 @@ func updateStatusJSON(st selfupdater.Status, otaEnabled bool) map[string]any {
 		resp["update_mode"] = "container"
 	}
 	return resp
-}
-
-// statusRecorder запоминает HTTP-код ответа обёрнутого хендлера.
-type statusRecorder struct {
-	http.ResponseWriter
-	status int
-}
-
-// WriteHeader запоминает код и передаёт его дальше.
-func (r *statusRecorder) WriteHeader(code int) {
-	if r.status == 0 {
-		r.status = code
-	}
-	r.ResponseWriter.WriteHeader(code)
-}
-
-// Write гарантирует, что статус 200 будет зафиксирован при первом Write.
-func (r *statusRecorder) Write(b []byte) (int, error) {
-	if r.status == 0 {
-		r.status = http.StatusOK
-	}
-	return r.ResponseWriter.Write(b)
 }

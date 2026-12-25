@@ -427,3 +427,35 @@ func TestUpdateErrorCode(t *testing.T) {
 		}
 	}
 }
+
+// Тест: /admin/update/check отвечает тем же набором полей, что и /admin/update.
+// Панель после нажатия «Проверить» показывает ответ как есть, и пропажа
+// update_mode/background превращала бы «Установить» в заблокированную кнопку
+// без причины.
+func TestUpdateStatusResponseShape(t *testing.T) {
+	s := &Server{Config: app.DefaultConfig()}
+	resp := s.updateStatusResponse(selfupdater.Status{
+		CurrentVersion:  "1.0.0",
+		LatestVersion:   "2.0.0",
+		UpdateAvailable: true,
+	})
+	for _, k := range []string{
+		"current_version", "latest_version", "update_available",
+		"update_mode", "enabled", "background", "auto_update",
+	} {
+		if _, ok := resp[k]; !ok {
+			t.Errorf("в ответе нет поля %q", k)
+		}
+	}
+	if resp["enabled"] != false {
+		t.Errorf("без апдейтера enabled=false, получили %v", resp["enabled"])
+	}
+	if resp["background"] != false || resp["auto_update"] != false {
+		t.Errorf("по умолчанию фон и автообновление выключены: %v / %v", resp["background"], resp["auto_update"])
+	}
+	// Без Docker OTA и без права на подмену бинарника режим пустой — панель
+	// покажет кнопку «Установить» заблокированной.
+	if resp["update_mode"] != "" {
+		t.Errorf("update_mode=%v, ожидалась пустая строка", resp["update_mode"])
+	}
+}
