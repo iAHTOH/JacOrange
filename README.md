@@ -119,7 +119,10 @@ Configuration file: `init.yaml` in working directory.
 listenip: "any"              # IP to bind; "any" or empty = every interface
 listenport: 9117             # Listening port
 apikey: ""                   # API key required for /api/v1.0/* (empty = no auth)
-devkey: ""                   # Key for dev endpoints (empty = local IP only)
+devkey: ""                   # Key for /dev, /debug, /cron, /jsondb (X-Dev-Key or ?devkey=)
+allow_unauthenticated_local: false # true — legacy: local IPs without a key (closed by default)
+trusted_proxies: []          # Reverse-proxy IP/CIDRs trusted for X-Forwarded-For/Proto
+allowed_origins: []          # Allowed CORS origins; empty = same-origin only
 log: true                    # Enable logging
 logParsers: false            # Global gate for per-tracker parser logs (both must be true)
 logFdb: false                # FDB audit log: JSON Lines per bucket change
@@ -145,8 +148,10 @@ The panel (`/`, `/settings`, `/stats`, `/trackers`, `/docs`, `/schedule`) and
 `/admin/*` require a login. There is exactly one account — the administrator.
 The Lampa protocol (`/api/v1.0/torrents`, `/api/v1.0/qualitys`,
 `/api/v1.0/conf`), Torznab/Prowlarr (`/api/v2.0/*`, `/torznab/api`, `/api/v1/*`),
-`/health`, `/version`, `/lastupdatedb`, `/sync/*` and `/cron/*` are unchanged and
-need no login (they are guarded by `apikey` and the local-only rules).
+`/health`, `/version`, `/lastupdatedb` and `/sync/*` are unchanged. `/cron/*`,
+`/dev/*`, `/debug/*` and `/jsondb/*` require an administrator session, `devkey` or
+`apikey` regardless of IP; being on a local/private address is not authentication
+(`allow_unauthenticated_local: true` restores the legacy local access).
 
 Where the login and password come from (first match wins):
 
@@ -177,7 +182,8 @@ auth:
 ```
 
 Logging in issues a signed `jacorange_session` cookie (HttpOnly, SameSite=Lax,
-30 days; `Secure` over HTTPS or with `X-Forwarded-Proto: https`). The signing key
+30 days; `Secure` over HTTPS or with `X-Forwarded-Proto: https` from a proxy listed
+in `trusted_proxies`). The signing key
 lives next to `init.yaml` in `.auth-key` (0600), so sessions survive restarts.
 A password change rotates the signature and closes every other session. New
 passwords must be at least 8 characters; after 10 failed attempts from one

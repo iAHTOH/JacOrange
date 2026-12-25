@@ -20,9 +20,27 @@ listenport: 9117
 # Leave empty to disable authentication.
 apikey: ""
 
-# Key for /dev/* and /cron/* endpoints when accessed from a LAN IP.
-# If empty, these endpoints are accessible from any local/private IP without a key.
+# Key for /dev/*, /debug/*, /cron/* and /jsondb/* endpoints (X-Dev-Key header
+# or ?devkey= query). These endpoints require a valid devkey, apikey or an
+# authenticated admin session regardless of the client IP.
 devkey: ""
+
+# Legacy opt-in: allow local/private IPs to call /cron, /dev, /debug and
+# /jsondb without any credentials. Default false — localhost is not auth.
+allow_unauthenticated_local: false
+
+# Reverse proxies whose X-Forwarded-For / X-Forwarded-Proto headers are trusted
+# (IP addresses or CIDR ranges, e.g. ["127.0.0.1", "172.16.0.0/12"]).
+# Empty = never trust forwarded headers.
+trusted_proxies: []
+
+# Origins allowed to make cross-origin API requests from a browser, e.g.
+# ["https://lampa.example"]. Empty = same-origin only; "*" is not supported.
+allowed_origins: []
+
+# Metadata API token (api.apbugall.org) for resolving tt/kp ids, if needed:
+# set the JACORANGE_KPIMDB_TOKEN environment variable. It is intentionally not
+# stored in init.yaml; empty means the resolver stays disabled.
 
 # ── Database ──────────────────────────────────────────────────────────────────
 

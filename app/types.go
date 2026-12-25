@@ -495,77 +495,87 @@ type Config struct {
 	// Scheduler runs the jobs in SchedulerFile from inside the process, so a
 	// deployment needs no system cron. Off by default: the deployed crontab
 	// keeps working, and enabling both would run every job twice.
-	Scheduler           bool                 `json:"scheduler"`
-	SchedulerFile       string               `json:"schedulerfile"`
-	APIKey              string               `json:"apikey,omitempty"`
-	DevKey              string               `json:"devkey,omitempty"`
-	MergeDuplicates     bool                 `json:"mergeduplicates"`
-	MergeNumDuplicates  bool                 `json:"mergenumduplicates"`
-	Log                 bool                 `json:"log"`
-	LogParsers          bool                 `json:"logParsers"`
-	LogRequests         bool                 `json:"logRequests"`
-	LogFdb              bool                 `json:"logFdb"`
-	LogFdbRetentionDays int                  `json:"logFdbRetentionDays"`
-	LogFdbMaxSizeMb     int                  `json:"logFdbMaxSizeMb"`
-	LogFdbMaxFiles      int                  `json:"logFdbMaxFiles"`
-	FDBPathLevels       int                  `json:"fdbPathLevels"`
-	OpenStats           bool                 `json:"openstats"`
-	OpenSync            bool                 `json:"opensync"`
-	OpenSyncV1          bool                 `json:"opensync_v1"`
-	Web                 bool                 `json:"web"`
-	SyncAPI             string               `json:"syncapi,omitempty"`
-	SyncTrackers        []string             `json:"synctrackers,omitempty"`
-	DisableTrackers     []string             `json:"disable_trackers,omitempty"`
-	SyncSport           bool                 `json:"syncsport"`
-	SyncSpidr           bool                 `json:"syncspidr"`
-	MaxReadFile         int                  `json:"maxreadfile"`
-	MemLimitMB          int                  `json:"memlimit"`
-	GCPercent           int                  `json:"gcpercent"`
-	Evercache           Evercache            `json:"evercache"`
-	Torznab             TorznabSettings      `json:"torznab"`
-	TimeStatsUpdate     int                  `json:"timeStatsUpdate"`
-	TimeSync            int                  `json:"timeSync"`
-	TimeSyncSpidr       int                  `json:"timeSyncSpidr"`
-	Tracks              bool                 `json:"tracks"`
-	TracksMod           int                  `json:"tracksmod"`
-	TracksDelay         int                  `json:"tracksdelay"`
-	TracksLog           bool                 `json:"trackslog"`
-	TracksAttempt       int                  `json:"tracksatempt"`
-	TracksCategory      string               `json:"trackscategory"` // Deprecated: TorrServer category, unused by native analyzer (kept for init.yaml back-compat)
-	TracksInterval      TracksIntervalConfig `json:"tracksinterval"`
-	TSURI               []string             `json:"tsuri"`           // Deprecated: TorrServer URLs, unused since native analyzer (kept for init.yaml back-compat)
-	Postgres            PostgresSettings     `json:"postgres"`        // PostgreSQL storage backend (Enable false → bucket files)
-	P2P                 P2PSettings          `json:"p2p"`             // DHT participant + metadata spider + BEP 44 federation
-	LiveSearch          LiveSearchSettings   `json:"livesearch"`      // On-demand tracker search for queries the index does not hold
-	FlareSolverr        FlareSolverrSettings `json:"flaresolverr"`    // External Byparr / FlareSolverr service
-	FlareSolverrGo      FlareSolverrGoConfig `json:"flaresolverr_go"` // Deprecated: embedded browser settings, ignored
-	Update              UpdateSettings       `json:"update"`          // Self-update (OTA) from GitHub releases
-	Auth                AuthSettings         `json:"auth"`            // Единственная учётная запись: администратор панели
-	Rutor               TrackerSettings      `json:"Rutor"`
-	Megapeer            TrackerSettings      `json:"Megapeer"`
-	TorrentBy           TrackerSettings      `json:"TorrentBy"`
-	Kinozal             TrackerSettings      `json:"Kinozal"`
-	NNMClub             TrackerSettings      `json:"NNMClub"`
-	Bitru               TrackerSettings      `json:"Bitru"`
-	Toloka              TrackerSettings      `json:"Toloka"`
-	Mazepa              TrackerSettings      `json:"Mazepa"`
-	Rutracker           TrackerSettings      `json:"Rutracker"`
-	Selezen             TrackerSettings      `json:"Selezen"`
-	Lostfilm            TrackerSettings      `json:"Lostfilm"`
-	Animelayer          TrackerSettings      `json:"Animelayer"`
-	Anidub              TrackerSettings      `json:"Anidub"`
-	Aniliberty          TrackerSettings      `json:"Aniliberty"`
-	Knaben              TrackerSettings      `json:"Knaben"`
-	Anistar             TrackerSettings      `json:"Anistar"`
-	Anifilm             TrackerSettings      `json:"Anifilm"`
-	Leproduction        TrackerSettings      `json:"Leproduction"`
-	Korsars             TrackerSettings      `json:"Korsars"`
-	Ultradox            TrackerSettings      `json:"Ultradox"`
-	Viruseproject       TrackerSettings      `json:"Viruseproject"`
-	Anibelka            TrackerSettings      `json:"Anibelka"`
-	SubsPlease          TrackerSettings      `json:"SubsPlease"`
-	Rudub               TrackerSettings      `json:"Rudub"`
-	GlobalProxy         []ProxySettings      `json:"globalproxy"`
+	Scheduler     bool   `json:"scheduler"`
+	SchedulerFile string `json:"schedulerfile"`
+	APIKey        string `json:"apikey,omitempty"`
+	DevKey        string `json:"devkey,omitempty"`
+	// TrustedProxies — IP/CIDR обратных прокси, чьи X-Forwarded-* заголовки
+	// можно считать достоверными. Пусто = forwarded-заголовки игнорируются.
+	TrustedProxies []string `json:"trusted_proxies,omitempty"`
+	// AllowedOrigins — источники, которым разрешены cross-origin запросы к
+	// API. Пусто = только same-origin; wildcard не поддерживается.
+	AllowedOrigins []string `json:"allowed_origins,omitempty"`
+	// AllowUnauthenticatedLocal — legacy-режим: локальные/private адреса
+	// могут вызывать /cron, /dev, /debug и /jsondb без входа/ключей.
+	// По умолчанию false: локальность IP не считается аутентификацией.
+	AllowUnauthenticatedLocal bool                 `json:"allow_unauthenticated_local"`
+	MergeDuplicates           bool                 `json:"mergeduplicates"`
+	MergeNumDuplicates        bool                 `json:"mergenumduplicates"`
+	Log                       bool                 `json:"log"`
+	LogParsers                bool                 `json:"logParsers"`
+	LogRequests               bool                 `json:"logRequests"`
+	LogFdb                    bool                 `json:"logFdb"`
+	LogFdbRetentionDays       int                  `json:"logFdbRetentionDays"`
+	LogFdbMaxSizeMb           int                  `json:"logFdbMaxSizeMb"`
+	LogFdbMaxFiles            int                  `json:"logFdbMaxFiles"`
+	FDBPathLevels             int                  `json:"fdbPathLevels"`
+	OpenStats                 bool                 `json:"openstats"`
+	OpenSync                  bool                 `json:"opensync"`
+	OpenSyncV1                bool                 `json:"opensync_v1"`
+	Web                       bool                 `json:"web"`
+	SyncAPI                   string               `json:"syncapi,omitempty"`
+	SyncTrackers              []string             `json:"synctrackers,omitempty"`
+	DisableTrackers           []string             `json:"disable_trackers,omitempty"`
+	SyncSport                 bool                 `json:"syncsport"`
+	SyncSpidr                 bool                 `json:"syncspidr"`
+	MaxReadFile               int                  `json:"maxreadfile"`
+	MemLimitMB                int                  `json:"memlimit"`
+	GCPercent                 int                  `json:"gcpercent"`
+	Evercache                 Evercache            `json:"evercache"`
+	Torznab                   TorznabSettings      `json:"torznab"`
+	TimeStatsUpdate           int                  `json:"timeStatsUpdate"`
+	TimeSync                  int                  `json:"timeSync"`
+	TimeSyncSpidr             int                  `json:"timeSyncSpidr"`
+	Tracks                    bool                 `json:"tracks"`
+	TracksMod                 int                  `json:"tracksmod"`
+	TracksDelay               int                  `json:"tracksdelay"`
+	TracksLog                 bool                 `json:"trackslog"`
+	TracksAttempt             int                  `json:"tracksatempt"`
+	TracksCategory            string               `json:"trackscategory"` // Deprecated: TorrServer category, unused by native analyzer (kept for init.yaml back-compat)
+	TracksInterval            TracksIntervalConfig `json:"tracksinterval"`
+	TSURI                     []string             `json:"tsuri"`           // Deprecated: TorrServer URLs, unused since native analyzer (kept for init.yaml back-compat)
+	Postgres                  PostgresSettings     `json:"postgres"`        // PostgreSQL storage backend (Enable false → bucket files)
+	P2P                       P2PSettings          `json:"p2p"`             // DHT participant + metadata spider + BEP 44 federation
+	LiveSearch                LiveSearchSettings   `json:"livesearch"`      // On-demand tracker search for queries the index does not hold
+	FlareSolverr              FlareSolverrSettings `json:"flaresolverr"`    // External Byparr / FlareSolverr service
+	FlareSolverrGo            FlareSolverrGoConfig `json:"flaresolverr_go"` // Deprecated: embedded browser settings, ignored
+	Update                    UpdateSettings       `json:"update"`          // Self-update (OTA) from GitHub releases
+	Auth                      AuthSettings         `json:"auth"`            // Единственная учётная запись: администратор панели
+	Rutor                     TrackerSettings      `json:"Rutor"`
+	Megapeer                  TrackerSettings      `json:"Megapeer"`
+	TorrentBy                 TrackerSettings      `json:"TorrentBy"`
+	Kinozal                   TrackerSettings      `json:"Kinozal"`
+	NNMClub                   TrackerSettings      `json:"NNMClub"`
+	Bitru                     TrackerSettings      `json:"Bitru"`
+	Toloka                    TrackerSettings      `json:"Toloka"`
+	Mazepa                    TrackerSettings      `json:"Mazepa"`
+	Rutracker                 TrackerSettings      `json:"Rutracker"`
+	Selezen                   TrackerSettings      `json:"Selezen"`
+	Lostfilm                  TrackerSettings      `json:"Lostfilm"`
+	Animelayer                TrackerSettings      `json:"Animelayer"`
+	Anidub                    TrackerSettings      `json:"Anidub"`
+	Aniliberty                TrackerSettings      `json:"Aniliberty"`
+	Knaben                    TrackerSettings      `json:"Knaben"`
+	Anistar                   TrackerSettings      `json:"Anistar"`
+	Anifilm                   TrackerSettings      `json:"Anifilm"`
+	Leproduction              TrackerSettings      `json:"Leproduction"`
+	Korsars                   TrackerSettings      `json:"Korsars"`
+	Ultradox                  TrackerSettings      `json:"Ultradox"`
+	Viruseproject             TrackerSettings      `json:"Viruseproject"`
+	Anibelka                  TrackerSettings      `json:"Anibelka"`
+	SubsPlease                TrackerSettings      `json:"SubsPlease"`
+	Rudub                     TrackerSettings      `json:"Rudub"`
+	GlobalProxy               []ProxySettings      `json:"globalproxy"`
 }
 
 func DefaultConfig() Config {

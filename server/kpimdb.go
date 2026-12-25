@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -31,9 +32,12 @@ const (
 	kpImdbCacheMax  = 5000
 	kpImdbCacheDrop = 500
 	kpImdbAPIURL    = "https://api.apbugall.org/"
-	kpImdbAPIToken  = "04941a9a3ca3ac16e2b4327347bbc1"
 	kpImdbTimeout   = 8 * time.Second
 )
+
+// KPImdbTokenEnv — переменная окружения с токеном API метаданных.
+// Значение по умолчанию пустое: без токена резолвер tt/kp-id не активен.
+const KPImdbTokenEnv = "JACORANGE_KPIMDB_TOKEN"
 
 type kpImdbCacheEntry struct {
 	res     kpImdbResolved
@@ -57,6 +61,9 @@ var kpImdbHTTPClient = &http.Client{Timeout: kpImdbTimeout}
 func resolveKPImdb(ctx context.Context, raw string) (search, altname string, ok bool) {
 	id := strings.TrimSpace(raw)
 	if id == "" || !kpImdbPattern.MatchString(id) {
+		return "", "", false
+	}
+	if strings.TrimSpace(os.Getenv(KPImdbTokenEnv)) == "" {
 		return "", "", false
 	}
 
@@ -134,7 +141,7 @@ func kpImdbCacheSet(id string, res kpImdbResolved) {
 // the same endpoint and token (jacred-cs/Controllers/ApiController.cs:694);
 // keeping them identical means existing API quotas/expectations apply.
 func fetchKPImdb(ctx context.Context, id string) (kpImdbResolved, error) {
-	q := url.Values{"token": {kpImdbAPIToken}}
+	q := url.Values{"token": {strings.TrimSpace(os.Getenv(KPImdbTokenEnv))}}
 	if strings.HasPrefix(id, "kp") {
 		q.Set("kp", strings.TrimPrefix(id, "kp"))
 	} else {

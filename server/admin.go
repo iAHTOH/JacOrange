@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -414,7 +413,7 @@ func (s *Server) handleJSONDBSave(w http.ResponseWriter, r *http.Request) {
 // stopped, and an endpoint cannot replace the tree it is reading from — see
 // CLAUDE.md for that procedure.
 func (s *Server) handleDevRestoreBucket(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.canAccessLocalEndpoint(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -858,31 +857,16 @@ func toStringSliceAny(v any) []string {
 	}
 }
 
+// isLocalRequest — legacy-проверка по непосредственному RemoteAddr без учёта
+// trusted_proxies. Оставлена для тестов; обработчики используют метод сервера.
 func isLocalRequest(r *http.Request) bool {
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err != nil {
-		host = strings.TrimSpace(r.RemoteAddr)
-	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return false
-	}
-	// Unwrap IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1)
-	if v4 := ip.To4(); v4 != nil {
-		ip = v4
-	}
-	if ip.IsLoopback() {
-		return true
-	}
-	// fe80::/10 link-local
-	if ip.IsLinkLocalUnicast() {
-		return true
-	}
-	// RFC1918 (10/8, 172.16/12, 192.168/16) + RFC4193 (fc00::/7)
-	if ip.IsPrivate() {
-		return true
-	}
-	return false
+	return isLocalOrPrivate(parseRemoteIP(r.RemoteAddr))
+}
+
+// isLocalRequest учитывает trusted_proxies: за доверенным reverse-proxy
+// локальность определяется по реальному клиентскому адресу из XFF.
+func (s *Server) isLocalRequest(r *http.Request) bool {
+	return isLocalOrPrivate(s.clientIP(r))
 }
 
 func recomputeSizeBytes(sizeName string) int64 {
@@ -911,7 +895,7 @@ func recomputeSizeBytes(sizeName string) int64 {
 }
 
 func (s *Server) handleDevUpdateSize(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.canAccessLocalEndpoint(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -946,7 +930,7 @@ func (s *Server) handleDevUpdateSize(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDevUpdateSearchName(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.canAccessLocalEndpoint(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -1022,7 +1006,7 @@ func firstNonEmpty(vals ...string) string {
 }
 
 func (s *Server) handleDevResetCheckTime(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.canAccessLocalEndpoint(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -1052,7 +1036,7 @@ func (s *Server) handleDevResetCheckTime(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleDevUpdateDetails(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.canAccessLocalEndpoint(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -1084,7 +1068,7 @@ func (s *Server) handleDevUpdateDetails(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleDevFixKnabenNames(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.canAccessLocalEndpoint(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -1159,7 +1143,7 @@ func (s *Server) handleDevFixKnabenNames(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleDevFixBitruNames(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.canAccessLocalEndpoint(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -1229,7 +1213,7 @@ func (s *Server) handleDevFixBitruNames(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleDevRemoveBucket(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.canAccessLocalEndpoint(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -1278,7 +1262,7 @@ func (s *Server) handleDevRemoveBucket(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDevFixEmptySearchFields(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.canAccessLocalEndpoint(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -1343,7 +1327,7 @@ func (s *Server) handleDevFixEmptySearchFields(w http.ResponseWriter, r *http.Re
 var reBtih = regexp.MustCompile(`(?i)urn:btih:([a-fA-F0-9]{40})`)
 
 func (s *Server) handleDevMigrateAnilibertyUrls(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.canAccessLocalEndpoint(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -1403,7 +1387,7 @@ func (s *Server) handleDevMigrateAnilibertyUrls(w http.ResponseWriter, r *http.R
 }
 
 func (s *Server) handleDevRemoveDuplicateAniliberty(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.canAccessLocalEndpoint(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -1463,7 +1447,7 @@ func (s *Server) handleDevRemoveDuplicateAniliberty(w http.ResponseWriter, r *ht
 var reAnimelayerID = regexp.MustCompile(`(?i)/([a-fA-F0-9]+)(?:[/?]|$)`)
 
 func (s *Server) handleDevFixAnimelayerDuplicates(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.canAccessLocalEndpoint(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -1531,7 +1515,7 @@ var (
 )
 
 func (s *Server) handleDevFixKinozalUrls(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.canAccessLocalEndpoint(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -1600,7 +1584,7 @@ func (s *Server) handleDevFixKinozalUrls(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleDevFixSelezenUrls(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.canAccessLocalEndpoint(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
@@ -1684,7 +1668,7 @@ func (s *Server) handleDevFixSelezenUrls(w http.ResponseWriter, r *http.Request)
 // the DB. If a record with the target URL already exists in the bucket the
 // legacy copy is dropped instead of overwriting the newer one.
 func (s *Server) handleDevMigrateViruseprojectUrls(w http.ResponseWriter, r *http.Request) {
-	if !isLocalRequest(r) {
+	if !s.canAccessLocalEndpoint(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}

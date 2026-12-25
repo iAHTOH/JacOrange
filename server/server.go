@@ -1875,49 +1875,38 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 			r.URL.Path = lowerPath
 		}
 
-		remote := parseRemoteIP(r.RemoteAddr)
-		fromLocal := isLocalOrPrivate(remote)
-		path := r.URL.Path
-		setCommonCORSHeaders(w, fromLocal || !isLocalOnlyPath(path))
-		if !fromLocal && isLocalOnlyPath(path) {
-			if r.Method == http.MethodOptions {
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
-			// /admin/* при включённом входе закрыт сессией, а не адресом —
-			// иначе панель нельзя было бы выставить в интернет. Без сессии
-			// запрос дойдёт до auth-гейта ниже и получит 401/редирект.
-			// cron, dev, debug и jsondb по-прежнему только с локальных адресов.
-			if !(strings.HasPrefix(lowerPath, "/admin/") && s.authEnabled()) {
-				w.WriteHeader(http.StatusForbidden)
-				return
-			}
-		}
+		setSecurityHeaders(w)
 		cfg := s.GetConfig()
-		if fromLocal && cfg.DevKey != "" && isLocalOnlyPath(path) && !devKeyMatches(r, cfg.DevKey) {
-			if r.Method == http.MethodOptions {
-				w.WriteHeader(http.StatusNoContent)
-			} else {
-				w.WriteHeader(http.StatusUnauthorized)
-			}
+		clientIP := s.clientIP(r)
+		fromLocal := isLocalOrPrivate(clientIP)
+		path := r.URL.Path
+		s.setCommonCORSHeaders(w, r, cfg)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		// /cron/*, /dev/*, /debug/*, /jsondb/*: только по сессии, devkey или
+		// apikey — локальность IP аутентификацией не считается. Явный
+		// allow_unauthenticated_local возвращает legacy-доступ из private сетей
+		// (например, crontab на самом хосте без ключей).
+		if isLocalSurfacePath(path) && !s.authorizedForLocalSurface(r, cfg, fromLocal) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+			return
+		}
+		// /admin/* при выключенном входе остаётся локальным, как раньше.
+		if isAdminPath(path) && !s.authEnabled() && !fromLocal {
+			writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 			return
 		}
 		// Сессия администратора панели заменяет apikey: вошедшему в панель
 		// ключ в интерфейсе вводить негде и незачем.
-		if cfg.APIKey != "" && !isPathWhitelisted(path) && !s.authSessionValid(r) {
+		if cfg.APIKey != "" && !isPathWhitelisted(path) && !isLocalSurfacePath(path) && !s.authSessionValid(r) {
 			key := getAPIKey(r)
 			if key == "" || subtle.ConstantTimeCompare([]byte(key), []byte(cfg.APIKey)) != 1 {
-				if r.Method == http.MethodOptions {
-					w.WriteHeader(http.StatusNoContent)
-				} else {
-					w.WriteHeader(http.StatusUnauthorized)
-				}
+				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-		}
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
 		}
 		// Вход в панель: одна учётная запись, администратор (auth.go).
 		// Протокол Lampa, Torznab, /health, /version, /sync, /cron и статика
@@ -1945,8 +1934,12 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		if cfg.LogRequests {
 			rec := &accessLogWriter{ResponseWriter: w}
 			start := time.Now()
+			logRemote := strings.TrimSpace(r.RemoteAddr)
+			if clientIP != nil {
+				logRemote = clientIP.String()
+			}
 			next.ServeHTTP(rec, r)
-			log.Printf("access: %s \"%s %s?%s\" %d %s", remote, r.Method, r.URL.Path,
+			log.Printf("access: %s \"%s %s?%s\" %d %s", logRemote, r.Method, r.URL.Path,
 				truncateQuery(r.URL.RawQuery), rec.status(), time.Since(start).Round(time.Millisecond))
 			return
 		}
@@ -2044,18 +2037,86 @@ func headerWritten(w http.ResponseWriter) bool {
 	// Если Content-Type уже установлен, скорее всего заголовок был записан
 	return w.Header().Get("Content-Type") != ""
 }
-func setCommonCORSHeaders(w http.ResponseWriter, allowPrivate bool) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Api-Key, x-api-key")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-	if allowPrivate {
-		w.Header().Set("Access-Control-Allow-Private-Network", "true")
+
+// setSecurityHeaders добавляет базовые браузерные ограничения ко всем ответам.
+func setSecurityHeaders(w http.ResponseWriter) {
+	h := w.Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "SAMEORIGIN")
+	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+}
+
+// setCommonCORSHeaders разрешает cross-origin только явно перечисленным
+// источнику из allowed_origins. Пустой список = same-origin only; wildcard и
+// Access-Control-Allow-Private-Network не выдаются никогда.
+func (s *Server) setCommonCORSHeaders(w http.ResponseWriter, r *http.Request, cfg app.Config) {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return
 	}
+	allowed := false
+	for _, o := range cfg.AllowedOrigins {
+		o = strings.TrimSpace(o)
+		if o != "" && strings.EqualFold(o, origin) {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return
+	}
+	h := w.Header()
+	h.Set("Access-Control-Allow-Origin", origin)
+	h.Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Api-Key, x-api-key")
+	h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	h.Add("Vary", "Origin")
 }
 
 func isLocalOnlyPath(path string) bool {
 	lp := strings.ToLower(path)
-	return strings.HasPrefix(lp, "/cron/") || path == "/jsondb" || strings.HasPrefix(lp, "/jsondb/") || strings.HasPrefix(lp, "/dev/") || strings.HasPrefix(lp, "/admin/") || strings.HasPrefix(lp, "/debug/")
+	return isLocalSurfacePath(lp) || isAdminPath(lp)
+}
+
+func isAdminPath(path string) bool {
+	lp := strings.ToLower(path)
+	return lp == "/admin" || strings.HasPrefix(lp, "/admin/")
+}
+
+// isLocalSurfacePath — служебные/отладочные маршруты, которые не должны
+// открываться одной лишь «локальностью» IP.
+func isLocalSurfacePath(path string) bool {
+	lp := strings.ToLower(path)
+	return strings.HasPrefix(lp, "/cron/") || lp == "/jsondb" || strings.HasPrefix(lp, "/jsondb/") ||
+		strings.HasPrefix(lp, "/dev/") || strings.HasPrefix(lp, "/debug/")
+}
+
+// authorizedForLocalSurface: сессия администратора, devkey или apikey; либо
+// явный legacy-флаг allow_unauthenticated_local для локального клиента.
+func (s *Server) authorizedForLocalSurface(r *http.Request, cfg app.Config, fromLocal bool) bool {
+	if cfg.AllowUnauthenticatedLocal && fromLocal {
+		return true
+	}
+	if s.authSessionValid(r) {
+		return true
+	}
+	if cfg.DevKey != "" && devKeyMatches(r, cfg.DevKey) {
+		return true
+	}
+	return cfg.APIKey != "" && apiKeyMatches(r, cfg.APIKey)
+}
+
+func apiKeyMatches(r *http.Request, key string) bool {
+	got := getAPIKey(r)
+	return got != "" && subtle.ConstantTimeCompare([]byte(got), []byte(key)) == 1
+}
+
+// canAccessLocalEndpoint — проверка для обработчиков /dev/*: middleware уже
+// отсекает неавторизованных, а прямой вызов должен принимать те же
+// credentials (сессия/devkey/apikey) либо явный allow_unauthenticated_local
+// для локального адреса.
+func (s *Server) canAccessLocalEndpoint(r *http.Request) bool {
+	cfg := s.GetConfig()
+	return s.authorizedForLocalSurface(r, cfg, s.isLocalRequest(r))
 }
 func isPathWhitelisted(path string) bool {
 	switch path {
@@ -2121,13 +2182,99 @@ func isLocalOrPrivate(ip net.IP) bool {
 	if ip == nil {
 		return false
 	}
-	if ip.IsLoopback() || ip.IsPrivate() {
-		return true
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
 	}
-	if ip.To4() == nil {
-		return strings.HasPrefix(strings.ToLower(ip.String()), "fe80:")
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+}
+
+// normalizeIP сводит IPv4-mapped IPv6 к IPv4, чтобы сравнения с CIDR работали.
+func normalizeIP(ip net.IP) net.IP {
+	if ip == nil {
+		return nil
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return v4
+	}
+	return ip
+}
+
+// isTrustedProxy — входит ли адрес непосредственного пира (RemoteAddr) в
+// настроенный trusted_proxies (IP или CIDR).
+func (s *Server) isTrustedProxy(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	return ipInTrustedProxies(normalizeIP(ip), s.GetConfig().TrustedProxies)
+}
+
+func ipInTrustedProxies(ip net.IP, entries []string) bool {
+	if ip == nil {
+		return false
+	}
+	for _, raw := range entries {
+		entry := strings.TrimSpace(raw)
+		if entry == "" {
+			continue
+		}
+		if _, network, err := net.ParseCIDR(entry); err == nil {
+			if network.Contains(ip) {
+				return true
+			}
+			continue
+		}
+		if p := net.ParseIP(entry); p != nil && normalizeIP(p).Equal(ip) {
+			return true
+		}
 	}
 	return false
+}
+
+func parseForwardedIP(raw string) net.IP {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return nil
+	}
+	if ip := net.ParseIP(v); ip != nil {
+		return normalizeIP(ip)
+	}
+	if host, _, err := net.SplitHostPort(v); err == nil {
+		if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
+			return normalizeIP(ip)
+		}
+	}
+	return nil
+}
+
+// clientIP возвращает адрес реального клиента. X-Forwarded-For/X-Real-IP
+// учитываются только когда непосредственный пир — доверенный прокси; в
+// цепочке пропускаются справа доверенные прокси, первым недоверенным и есть
+// клиент.
+func (s *Server) clientIP(r *http.Request) net.IP {
+	peer := parseRemoteIP(r.RemoteAddr)
+	if !s.isTrustedProxy(peer) {
+		return normalizeIP(peer)
+	}
+	var hops []net.IP
+	for _, header := range r.Header.Values("X-Forwarded-For") {
+		for _, part := range strings.Split(header, ",") {
+			if ip := parseForwardedIP(part); ip != nil {
+				hops = append(hops, ip)
+			}
+		}
+	}
+	for i := len(hops) - 1; i >= 0; i-- {
+		if !s.isTrustedProxy(hops[i]) {
+			return hops[i]
+		}
+	}
+	if len(hops) > 0 {
+		return hops[0]
+	}
+	if ip := parseForwardedIP(r.Header.Get("X-Real-IP")); ip != nil {
+		return ip
+	}
+	return normalizeIP(peer)
 }
 func atoi(v string) int { n, _ := strconv.Atoi(strings.TrimSpace(v)); return n }
 func parseBool(v string) bool {

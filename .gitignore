@@ -15,3 +15,6 @@ node_modules
 
 # Task prompt for the P2P hybrid phase (local only)
 jacorange-p2p-prompt.md
+
+# Local audit report
+AUDIT_REPORT.md

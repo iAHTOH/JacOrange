@@ -19,7 +19,7 @@ func LoadConfig(path string) (Config, error) {
 	if err != nil {
 		if os.IsNotExist(err) {
 			text := MarshalYAML(cfg)
-			if werr := os.WriteFile(path, []byte(text), 0o644); werr != nil {
+			if werr := os.WriteFile(path, []byte(text), 0o600); werr != nil {
 				return cfg, fmt.Errorf("create default %s: %w", path, werr)
 			}
 			log.Printf("config: %s not found — wrote default config", path)
@@ -27,8 +27,21 @@ func LoadConfig(path string) (Config, error) {
 		}
 		return cfg, err
 	}
+	warnConfigPermissions(path)
 	parseYAMLIntoConfig(string(b), &cfg)
 	return cfg, nil
+}
+
+// warnConfigPermissions предупреждает, если init.yaml читают другие
+// пользователи хоста: в нём лежат пароли трекеров, cookies и токены.
+func warnConfigPermissions(path string) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return
+	}
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		log.Printf("config: WARNING %s has mode %04o and is readable by other users; chmod 0600 is recommended", path, perm)
+	}
 }
 
 func parseYAMLIntoConfig(text string, cfg *Config) {
@@ -376,6 +389,10 @@ func parseYAMLIntoConfig(text string, cfg *Config) {
 				cfg.SyncTrackers = append(cfg.SyncTrackers, val)
 			case "disable_trackers":
 				cfg.DisableTrackers = append(cfg.DisableTrackers, val)
+			case "trusted_proxies":
+				cfg.TrustedProxies = append(cfg.TrustedProxies, val)
+			case "allowed_origins":
+				cfg.AllowedOrigins = append(cfg.AllowedOrigins, val)
 			case "tsuri":
 				cfg.TSURI = append(cfg.TSURI, val)
 			}
@@ -409,7 +426,7 @@ func parseInlineList(v string) []string {
 
 func isListKey(k string) bool {
 	switch k {
-	case "synctrackers", "disable_trackers", "tsuri":
+	case "synctrackers", "disable_trackers", "trusted_proxies", "allowed_origins", "tsuri":
 		return true
 	default:
 		return false
@@ -629,6 +646,12 @@ func setConfigKV(cfg *Config, k, v string) {
 		cfg.APIKey = unquote(v)
 	case "devkey":
 		cfg.DevKey = unquote(v)
+	case "trusted_proxies":
+		cfg.TrustedProxies = parseInlineList(v)
+	case "allowed_origins":
+		cfg.AllowedOrigins = parseInlineList(v)
+	case "allow_unauthenticated_local":
+		cfg.AllowUnauthenticatedLocal = flag()
 	case "mergeduplicates":
 		cfg.MergeDuplicates = flag()
 	case "mergenumduplicates":

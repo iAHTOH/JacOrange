@@ -17,6 +17,9 @@ func MarshalYAML(cfg Config) string {
 	writeScalar(&b, "listenport", cfg.ListenPort)
 	writeScalar(&b, "apikey", cfg.APIKey)
 	writeScalar(&b, "devkey", cfg.DevKey)
+	writeScalar(&b, "allow_unauthenticated_local", cfg.AllowUnauthenticatedLocal)
+	writeList(&b, "trusted_proxies", cfg.TrustedProxies)
+	writeList(&b, "allowed_origins", cfg.AllowedOrigins)
 	b.WriteString("\n")
 
 	// DB / merge

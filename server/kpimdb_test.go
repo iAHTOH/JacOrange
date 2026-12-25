@@ -19,6 +19,7 @@ func resetKPImdbCache() {
 // original config on cleanup.
 func withMockAPI(t *testing.T, fn func(http.ResponseWriter, *http.Request)) func() {
 	t.Helper()
+	t.Setenv(KPImdbTokenEnv, "test-token")
 	srv := httptest.NewServer(http.HandlerFunc(fn))
 	origURL := kpImdbAPIURL
 	origClient := kpImdbHTTPClient
@@ -73,7 +74,7 @@ func TestResolveKPImdbHappyPath(t *testing.T) {
 	var imdbHits, kpHits atomic.Int32
 	cleanup := withMockAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if q.Get("token") != kpImdbAPIToken {
+		if q.Get("token") != "test-token" {
 			t.Errorf("missing/wrong token: %q", q.Get("token"))
 		}
 		if q.Get("imdb") != "" {
@@ -109,6 +110,29 @@ func TestResolveKPImdbHappyPath(t *testing.T) {
 		t.Fatalf("cache miss on repeat: imdb hits = %d", imdbHits.Load())
 	}
 }
+
+func TestResolveKPImdbNoTokenIsInert(t *testing.T) {
+	resetKPImdbCache()
+	t.Setenv(KPImdbTokenEnv, "")
+	called := false
+	origClient := kpImdbHTTPClient
+	kpImdbHTTPClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		called = true
+		return nil, http.ErrHandlerTimeout
+	})}
+	defer func() { kpImdbHTTPClient = origClient }()
+
+	if _, _, ok := resolveKPImdb(context.Background(), "tt0111161"); ok {
+		t.Error("без токена резолвер не должен активироваться")
+	}
+	if called {
+		t.Error("без токена внешний API не должен вызываться")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestResolveKPImdbStripsKpPrefix(t *testing.T) {
 	var lastKp string

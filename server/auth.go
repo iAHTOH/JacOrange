@@ -246,17 +246,33 @@ func (s *Server) authNewCookie(r *http.Request, cred authCreds) *http.Cookie {
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   requestIsHTTPS(r),
+		Secure:   s.requestIsHTTPS(r),
 		Expires:  time.Unix(exp, 0),
 		MaxAge:   int(authSessionTTL / time.Second),
 	}
 }
 
-func requestIsHTTPS(r *http.Request) bool {
+// requestIsHTTPS — является ли запрос HTTPS. X-Forwarded-Proto принимается
+// только от доверенного прокси (trusted_proxies); иначе заголовок может
+// подделать любой клиент и, например, выставить Secure-cookie не тому.
+func (s *Server) requestIsHTTPS(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
-	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+	peer := parseRemoteIP(r.RemoteAddr)
+	if !s.isTrustedProxy(peer) {
+		return false
+	}
+	proto := r.Header.Get("X-Forwarded-Proto")
+	if parts := strings.Split(proto, ","); len(parts) > 0 {
+		proto = parts[len(parts)-1]
+	}
+	return strings.EqualFold(strings.TrimSpace(proto), "https")
+}
+
+// requestIsHTTPS без конфига сервера forwarded-заголовкам не доверяет.
+func requestIsHTTPS(r *http.Request) bool {
+	return r != nil && r.TLS != nil
 }
 
 // authSessionValid проверяет cookie: подпись, срок, совпадение с текущими
@@ -289,7 +305,7 @@ func (s *Server) authSessionValid(r *http.Request) bool {
 // вошедший администратор. Так панель работает из интернета после входа и
 // по-прежнему не требует пароля с самой машины.
 func (s *Server) isLocalOrAuthed(r *http.Request) bool {
-	return isLocalRequest(r) || s.authSessionValid(r)
+	return s.isLocalRequest(r) || s.authSessionValid(r)
 }
 
 // authWantsHTML — ждёт ли клиент страницу (тогда редирект на форму входа),
@@ -349,7 +365,7 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := sanitizeNext(r.PostFormValue("next"))
-	ip := loginClientIP(r)
+	ip := s.loginClientIP(r)
 	if wait := s.authLockRemaining(ip); wait > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 		http.Redirect(w, r, "/login?err=slow&next="+urlQueryEscape(next), http.StatusSeeOther)
@@ -387,7 +403,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   requestIsHTTPS(r),
+		Secure:   s.requestIsHTTPS(r),
 		MaxAge:   -1,
 		Expires:  time.Unix(0, 0),
 	})
@@ -515,8 +531,8 @@ func (s *Server) writeConfigFile(cfg app.Config) error {
 
 // --- защита от перебора ---
 
-func loginClientIP(r *http.Request) string {
-	if ip := parseRemoteIP(r.RemoteAddr); ip != nil {
+func (s *Server) loginClientIP(r *http.Request) string {
+	if ip := s.clientIP(r); ip != nil {
 		return ip.String()
 	}
 	return strings.TrimSpace(r.RemoteAddr)

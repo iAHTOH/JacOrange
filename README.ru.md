@@ -118,7 +118,10 @@ jacorange-{version}-{gitSHA}.tar.gz   ← бинарники + init.yaml.example
 listenip: "any"              # IP для привязки; "any" или пусто = все интерфейсы
 listenport: 9117             # Порт прослушивания
 apikey: ""                   # API-ключ для /api/v1.0/* (пусто = без авторизации)
-devkey: ""                   # Ключ для dev-эндпоинтов (пусто = только локальный IP)
+devkey: ""                   # Ключ для /dev, /debug, /cron, /jsondb (X-Dev-Key или ?devkey=)
+allow_unauthenticated_local: false # true — legacy: локальные IP без ключа (по умолчанию закрыто)
+trusted_proxies: []          # IP/CIDR reverse-proxy, доверенные для X-Forwarded-For/Proto
+allowed_origins: []          # Разрешённые CORS origin; пусто = только same-origin
 log: true                    # Включить логирование
 logParsers: false            # Глобальный гейт для логирования парсеров (оба флага должны быть true)
 logFdb: false                # FDB аудит-лог: JSON Lines при каждом изменении bucket
@@ -144,8 +147,10 @@ gcpercent: 50                # Частота GC: ниже = чаще GC, мен
 `/admin/*` закрыты входом по логину и паролю. Учётная запись одна —
 администратор. Протокол Lampa (`/api/v1.0/torrents`, `/api/v1.0/qualitys`,
 `/api/v1.0/conf`), Torznab/Prowlarr (`/api/v2.0/*`, `/torznab/api`, `/api/v1/*`),
-`/health`, `/version`, `/lastupdatedb`, `/sync/*` и `/cron/*` остаются как были —
-им вход не нужен (их прикрывают `apikey` и локальный доступ).
+`/health`, `/version`, `/lastupdatedb`, `/sync/*` остаются как были. `/cron/*`,
+`/dev/*`, `/debug/*` и `/jsondb/*` требуют сессию администратора, `devkey` или
+`apikey` независимо от IP; локальность IP не считается аутентификацией
+(`allow_unauthenticated_local: true` возвращает прежний legacy-доступ).
 
 Откуда берутся логин и пароль (первое найденное главнее):
 
@@ -177,7 +182,8 @@ auth:
 ```
 
 Вход выдаёт подписанную cookie `jacorange_session` (HttpOnly, SameSite=Lax,
-30 дней; `Secure`, если запрос пришёл по HTTPS или с `X-Forwarded-Proto: https`).
+30 дней; `Secure` при HTTPS или `X-Forwarded-Proto: https` только от доверенного
+прокси из `trusted_proxies`).
 Ключ подписи лежит рядом с `init.yaml` в `.auth-key` (0600): после перезапуска
 сессии продолжают работать. Смена пароля меняет подпись — остальные сессии
 закрываются. Новый пароль — от 8 символов; после 10 неудачных попыток с одного
@@ -1414,7 +1420,10 @@ curl "http://127.0.0.1:9117/jsondb/save"
 
 ## Dev/Maintenance эндпоинты
 
-Доступны только с **локального IP** (127.0.0.1, ::1, fe80::/10 link-local, fc00::/7 ULA, IPv4-mapped IPv6).
+Доступны по сессии администратора, `devkey` или `apikey` независимо от IP (или с
+локального/private IP при `allow_unauthenticated_local: true`). Локальность IP
+сама по себе доступ не даёт; за `trusted_proxies` реальный клиент берётся из
+`X-Forwarded-For`.
 
 ### Целостность данных
 
@@ -1463,7 +1472,7 @@ curl "http://127.0.0.1:9117/dev/findcorrupt?sampleSize=50"
 
 Восстанавливает нечитаемые buckets из ежедневных снапшотов на жёстких ссылках
 в `Data/backup/fdb-DD-MM-YYYY` (см. [Структура базы данных](#структура-базы-данных)).
-Только с локальных адресов, как все `/dev/*`.
+Доступно с теми же credentials, как все `/dev/*`.
 
 | Параметр | По умолчанию | Описание |
 |----------|--------------|----------|
