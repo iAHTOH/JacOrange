@@ -129,8 +129,8 @@ func TestPGDBLegacySchemaMigration(t *testing.T) {
 	// The new table owns the indexes whose names the legacy table was using.
 	for _, idx := range []string{
 		"torrents_kp_id_idx", "torrents_imdb_id_idx", "torrents_search_alias_idx",
-		"torrents_seq_id_idx", "torrents_updated_at_idx", "torrents_trackers_idx",
-		"torrents_title_trgm_idx",
+		"torrents_seq_id_idx", "torrents_updated_at_idx",
+		"torrents_search_name_trgm_idx", "torrents_search_orig_name_trgm_idx",
 	} {
 		var table string
 		err := db.pool.QueryRow(ctx, `SELECT tablename FROM pg_indexes WHERE indexname = $1`, idx).Scan(&table)
@@ -139,6 +139,19 @@ func TestPGDBLegacySchemaMigration(t *testing.T) {
 		}
 		if table != "torrents" {
 			t.Fatalf("index %s belongs to %q, want the new torrents table", idx, table)
+		}
+	}
+	// And the indexes nothing queries must not come back — neither from the old
+	// table's names nor from a fresh migration of the btih schema.
+	for _, idx := range []string{
+		"torrents_title_trgm_idx", "torrents_name_trgm_idx",
+		"torrents_original_name_trgm_idx", "torrents_trackers_idx",
+		"torrent_sources_topic_url_idx", "legacy_torrents_title_trgm_idx",
+	} {
+		var table string
+		err := db.pool.QueryRow(ctx, `SELECT tablename FROM pg_indexes WHERE indexname = $1`, idx).Scan(&table)
+		if err == nil {
+			t.Fatalf("obsolete index %s still exists on %q", idx, table)
 		}
 	}
 }

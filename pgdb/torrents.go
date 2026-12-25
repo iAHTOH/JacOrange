@@ -15,9 +15,14 @@ import (
 
 // torrentColumns is the SELECT/INSERT column order used everywhere in this
 // package. Keep it in sync with insertTorrentSQL's parameters.
+// There is no magnet column: the string is derived from the info-hash, the
+// display name and the announce list, and every tracker's own copy of it lives
+// in torrent_sources.magnet, where the parser put it. Storing it on the torrent
+// as well duplicated 125 characters on every source row for 51 MB of heap that
+// nothing read back.
 const torrentColumns = `btih, title, name, original_name, search_name, search_orig_name,
 	release_year, size_bytes, size_name, quality, video_type, voices, languages, seasons,
-	types, files, trackers, seeders, leechers, is_private, magnet, kp_id, imdb_id, origin,
+	types, files, trackers, seeders, leechers, is_private, kp_id, imdb_id, origin,
 	raw_meta, created_at, updated_at, seq_id`
 
 // insertTorrentSQL writes one merged record. The row is already merged: this
@@ -27,7 +32,7 @@ const torrentColumns = `btih, title, name, original_name, search_name, search_or
 // the federation delta and /stats honest.
 const insertTorrentSQL = `
 INSERT INTO torrents (` + torrentColumns + `)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
         nextval('torrents_seq_id_seq'))
 ON CONFLICT (btih) DO UPDATE SET
 	title            = EXCLUDED.title,
@@ -49,13 +54,12 @@ ON CONFLICT (btih) DO UPDATE SET
 	seeders          = EXCLUDED.seeders,
 	leechers         = EXCLUDED.leechers,
 	is_private       = EXCLUDED.is_private,
-	magnet           = EXCLUDED.magnet,
 	kp_id            = EXCLUDED.kp_id,
 	imdb_id          = EXCLUDED.imdb_id,
 	origin           = EXCLUDED.origin,
 	raw_meta         = EXCLUDED.raw_meta,
-	updated_at       = CASE WHEN $28 THEN EXCLUDED.updated_at ELSE torrents.updated_at END,
-	seq_id           = CASE WHEN $28 THEN nextval('torrents_seq_id_seq') ELSE torrents.seq_id END`
+	updated_at       = CASE WHEN $27 THEN EXCLUDED.updated_at ELSE torrents.updated_at END,
+	seq_id           = CASE WHEN $27 THEN nextval('torrents_seq_id_seq') ELSE torrents.seq_id END`
 
 // insertSourceSQL records that a tracker carries the torrent. The topic url and
 // the magnet belong to the source, not to the torrent: when a second tracker
@@ -91,7 +95,7 @@ func scanRecord(row rowScanner) (p2p.Record, error) {
 	err := row.Scan(&btih, &rec.Title, &rec.Name, &rec.OriginalName, &rec.SearchName,
 		&rec.SearchOrigName, &rec.ReleaseYear, &rec.SizeBytes, &rec.SizeName, &rec.Quality,
 		&rec.VideoType, &rec.Voices, &rec.Languages, &rec.Seasons, &rec.Types, &files,
-		&rec.Trackers, &rec.Seeders, &rec.Leechers, &rec.IsPrivate, &rec.Magnet, &rec.KpID,
+		&rec.Trackers, &rec.Seeders, &rec.Leechers, &rec.IsPrivate, &rec.KpID,
 		&rec.ImdbID, &origin, &rawMeta, &created, &updated, &rec.SeqID)
 	if err != nil {
 		return rec, err
@@ -149,7 +153,7 @@ func recordValues(rec p2p.Record, changed bool) []any {
 		rec.ReleaseYear, rec.SizeBytes, rec.SizeName, rec.Quality, rec.VideoType,
 		emptyIfNil(rec.Voices), emptyIfNil(rec.Languages), emptyIfNilInt(rec.Seasons),
 		emptyIfNil(rec.Types), files, emptyIfNil(rec.Trackers), rec.Seeders, rec.Leechers,
-		rec.IsPrivate, rec.Magnet, rec.KpID, rec.ImdbID, string(origin), rawMeta,
+		rec.IsPrivate, rec.KpID, rec.ImdbID, string(origin), rawMeta,
 		created.UTC(), updated.UTC(), changed,
 	}
 }
@@ -412,7 +416,9 @@ func mergeRecord(cur, incoming p2p.Record, now time.Time) p2p.Record {
 	out.VideoType = pickText(cur.VideoType, incoming.VideoType)
 	out.KpID = pickText(cur.KpID, incoming.KpID)
 	out.ImdbID = pickText(cur.ImdbID, incoming.ImdbID)
-	out.Magnet = pickText(cur.Magnet, incoming.Magnet)
+	// rec.Magnet is not merged: it is derived from the info-hash, the name and
+	// the announce list, rebuild on the way out (convert.go), and the tracker's
+	// own string lives in torrent_sources.
 	out.Origin = p2p.BetterOrigin(cur.Origin, incoming.Origin)
 	out.IsPrivate = cur.IsPrivate || incoming.IsPrivate
 	out.Voices = unionStrings(cur.Voices, incoming.Voices)
@@ -456,7 +462,13 @@ func mergeMeta(cur, incoming map[string]any) map[string]any {
 		return nil
 	}
 	out := make(map[string]any, len(cur)+len(incoming))
+	// _sn/_so are columns (search_name, search_orig_name): recordKeys keeps
+	// new writes from putting them into raw_meta, and a merge must not carry an
+	// old row's copy forward either.
 	for k, v := range cur {
+		if k == "_sn" || k == "_so" {
+			continue
+		}
 		out[k] = v
 	}
 	owned := []string{"ffprobe", "ffprobe_tryingdata"}
@@ -467,6 +479,9 @@ func mergeMeta(cur, incoming map[string]any) map[string]any {
 		}
 	}
 	for k, v := range incoming {
+		if k == "_sn" || k == "_so" {
+			continue
+		}
 		out[k] = v
 	}
 	for k, v := range keep {

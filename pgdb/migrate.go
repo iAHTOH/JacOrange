@@ -39,7 +39,6 @@ CREATE TABLE IF NOT EXISTS torrents (
     seeders          integer     NOT NULL DEFAULT 0,
     leechers         integer     NOT NULL DEFAULT 0,
     is_private       boolean     NOT NULL DEFAULT false,
-    magnet           text        NOT NULL DEFAULT '',
     kp_id            text        NOT NULL DEFAULT '',
     imdb_id          text        NOT NULL DEFAULT '',
     origin           text        NOT NULL DEFAULT 'tracker',
@@ -77,30 +76,51 @@ CREATE TABLE IF NOT EXISTS p2p_peers (
 // has the table, so without these an upgraded node keeps the old shape and the
 // first write that names a new column fails.
 const fixupSQL = `
-ALTER TABLE p2p_peers ADD COLUMN IF NOT EXISTS trust_level integer NOT NULL DEFAULT 1`
+ALTER TABLE p2p_peers ADD COLUMN IF NOT EXISTS trust_level integer NOT NULL DEFAULT 1;
+ALTER TABLE torrents DROP COLUMN IF EXISTS magnet`
 
 // btreeIdxSQL holds the indexes that need nothing but core PostgreSQL.
 const btreeIdxSQL = `
 CREATE INDEX IF NOT EXISTS torrents_seq_id_idx ON torrents (seq_id);
 CREATE INDEX IF NOT EXISTS torrents_updated_at_idx ON torrents (updated_at);
 CREATE INDEX IF NOT EXISTS torrents_search_alias_idx ON torrents (search_name, search_orig_name);
-CREATE INDEX IF NOT EXISTS torrents_trackers_idx ON torrents USING gin (trackers);
 CREATE INDEX IF NOT EXISTS torrents_kp_id_idx ON torrents (kp_id) WHERE kp_id <> '';
 CREATE INDEX IF NOT EXISTS torrents_imdb_id_idx ON torrents (imdb_id) WHERE imdb_id <> '';
 CREATE INDEX IF NOT EXISTS torrent_sources_tracker_idx ON torrent_sources (tracker);
-CREATE INDEX IF NOT EXISTS torrent_sources_topic_url_idx ON torrent_sources (topic_url);
 CREATE INDEX IF NOT EXISTS p2p_peers_valid_until_idx ON p2p_peers (valid_until)`
 
 // trgmIdxSQL holds the fuzzy-search indexes. They need pg_trgm, so they are
 // applied separately and a failure is a warning rather than a fatal error —
 // the store stays fully functional with btree indexes alone, just slower on
 // substring searches.
+//
+// Only the two columns the search filters on are indexed: MatchingKeys
+// (index.go) asks for search_name/search_orig_name, and nothing in the store
+// ever runs title LIKE or name LIKE. The trgm indexes over title, name and
+// original_name were 152 MB of index nobody read (pg_stat_user_indexes: 0
+// scans) and are dropped by obsoleteIdxSQL below.
 const trgmIdxSQL = `
-CREATE INDEX IF NOT EXISTS torrents_title_trgm_idx ON torrents USING gin (title gin_trgm_ops);
-CREATE INDEX IF NOT EXISTS torrents_name_trgm_idx ON torrents USING gin (name gin_trgm_ops);
-CREATE INDEX IF NOT EXISTS torrents_original_name_trgm_idx ON torrents USING gin (original_name gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS torrents_search_name_trgm_idx ON torrents USING gin (search_name gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS torrents_search_orig_name_trgm_idx ON torrents USING gin (search_orig_name gin_trgm_ops)`
+
+// obsoleteIdxSQL drops indexes that earlier versions created and nothing
+// queries. Kept as an explicit list so an upgraded database sheds them without
+// a manual step: DROP INDEX takes an exclusive lock for a moment and frees the
+// files immediately, which is the point — at 371 MB of indexes the unused five
+// were 220 MB of the database.
+//
+//   - torrents_title_trgm_idx / torrents_name_trgm_idx / torrents_original_name_trgm_idx:
+//     the search never looks at these columns (see trgmIdxSQL);
+//   - torrent_sources_topic_url_idx: topic_url is only ever looked up together
+//     with btih, which is the primary key already;
+//   - torrents_trackers_idx: nothing filters on the trackers array (the
+//     per-tracker list lives in torrent_sources.tracker, which is indexed).
+const obsoleteIdxSQL = `
+DROP INDEX IF EXISTS torrents_title_trgm_idx;
+DROP INDEX IF EXISTS torrents_name_trgm_idx;
+DROP INDEX IF EXISTS torrents_original_name_trgm_idx;
+DROP INDEX IF EXISTS torrent_sources_topic_url_idx;
+DROP INDEX IF EXISTS torrents_trackers_idx`
 
 // ddlTimeout bounds the schema part of migrate: creating tables and indexes
 // over 400k rows is fast, and a slow one means the database is in trouble.
@@ -132,6 +152,11 @@ func (db *DB) migrate(ctx context.Context) error {
 			return err
 		}
 	}
+	for _, stmt := range splitStatements(obsoleteIdxSQL) {
+		if _, err := db.pool.Exec(ddlCtx, stmt); err != nil {
+			log.Printf("pgdb: warning: obsolete index: %v", err)
+		}
+	}
 	for _, stmt := range splitStatements(btreeIdxSQL) {
 		if _, err := db.pool.Exec(ddlCtx, stmt); err != nil {
 			return err
@@ -144,7 +169,72 @@ func (db *DB) migrate(ctx context.Context) error {
 			}
 		}
 	}
+	if err := db.stripMetaAliases(ctx); err != nil {
+		log.Printf("pgdb: warning: raw_meta cleanup: %v", err)
+	}
 	return db.migrateLegacyRows(ctx)
+}
+
+// stripMetaAliases removes the search aliases from raw_meta of rows written
+// before they became columns. The values are already in search_name and
+// search_orig_name (_sn and _so were what the bucket key was made of, and
+// recordKeys no longer lets them into raw_meta), so the copies were 33 MB of
+// jsonb repeating the same two strings on 410k rows.
+//
+// The check runs on every start but costs one scan that stops at the first hit:
+// a clean database pays a few hundred milliseconds, a dirty one does the work
+// in batches of 20k by primary key so no single transaction rewrites the table.
+func (db *DB) stripMetaAliases(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	var dirty bool
+	if err := db.pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM torrents WHERE raw_meta ? '_sn' OR raw_meta ? '_so')`).Scan(&dirty); err != nil {
+		return err
+	}
+	if !dirty {
+		return nil
+	}
+	const batch = 20000
+	var last []byte
+	var total int64
+	for {
+		rows, err := db.pool.Query(ctx, `
+			SELECT btih FROM torrents
+			 WHERE ($1::bytea IS NULL OR btih > $1)
+			   AND (raw_meta ? '_sn' OR raw_meta ? '_so')
+			 ORDER BY btih LIMIT $2`, last, batch)
+		if err != nil {
+			return err
+		}
+		hashes := make([][]byte, 0, batch)
+		for rows.Next() {
+			var h []byte
+			if err := rows.Scan(&h); err != nil {
+				rows.Close()
+				return err
+			}
+			hashes = append(hashes, h)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(hashes) == 0 {
+			break
+		}
+		last = hashes[len(hashes)-1]
+		tag, err := db.pool.Exec(ctx,
+			`UPDATE torrents SET raw_meta = raw_meta - '_sn' - '_so' WHERE btih = ANY($1)`, hashes)
+		if err != nil {
+			return err
+		}
+		total += tag.RowsAffected()
+	}
+	if total > 0 {
+		log.Printf("pgdb: stripped search aliases from raw_meta of %d torrents", total)
+	}
+	return nil
 }
 
 // renameLegacyTable moves a bucket-file-shaped `torrents` table out of the way.
@@ -343,9 +433,11 @@ func legacyToRecord(btih [20]byte, r legacyRow) p2p.Record {
 	if len(r.RawMeta) > 0 {
 		var meta map[string]any
 		if err := json.Unmarshal(r.RawMeta, &meta); err == nil {
-			// Times are columns of the new table.
+			// Times and search aliases are columns of the new table.
 			delete(meta, "updateTime")
 			delete(meta, "createTime")
+			delete(meta, "_sn")
+			delete(meta, "_so")
 			rec.RawMeta = meta
 		}
 	}
