@@ -128,6 +128,9 @@ type Server struct {
 	TracksDB *tracks.DB
 	cache    *searchCache    // search result cache (5 min TTL)
 	live     liveSearchState // on-demand tracker lookups (livesearch.go)
+	// dbStats caches /stats/db for a minute: counting 400k rows on every page
+	// poll would be a self-inflicted load.
+	dbStatsCache dbStatsCache
 
 	// p2p is the DHT/spider/federation node, nil when the engine is off.
 	// Owned by cmd.p2pRunner, which sets and clears it on config reloads;
@@ -275,6 +278,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/stats/trackers", s.handleStatsTrackers)
 	mux.HandleFunc("/stats/trackers/", s.handleStatsTrackers)
 	mux.HandleFunc("/stats/torrents", s.handleStatsTorrentsEx)
+	mux.HandleFunc("/stats/db", s.handleStatsDB)
 	mux.HandleFunc("/sync/conf", s.handleSyncConf)
 	mux.HandleFunc("/sync/fdb", s.handleSyncFdb)
 	mux.HandleFunc("/sync/fdb/torrents", s.handleSyncFdbTorrents)

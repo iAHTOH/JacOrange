@@ -220,6 +220,7 @@ func main() {
 	go reloader.Run(ctx)
 
 	srv.Background(func() { srv.RunStatsLoop(ctx) })
+	srv.WarmDBStats(ctx)
 	go background.RunSyncCron(ctx, cfg, db)
 	go background.RunSyncSpidr(ctx, cfg, db)
 	go background.RunEvercacheCron(ctx, db)
