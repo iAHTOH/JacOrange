@@ -13,7 +13,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"jacorange/app"
-	"jacorange/filedb"
+	"jacorange/internal/teststore"
 	"jacorange/tracks"
 )
 
@@ -23,7 +23,7 @@ func newAuthServer(t *testing.T, cfg app.Config) (*Server, string) {
 	t.Helper()
 	dir := t.TempDir()
 	t.Chdir(dir)
-	db := filedb.New(cfg, filepath.Join(dir, "Data"))
+	db := teststore.New(cfg, filepath.Join(dir, "Data"))
 	s := New(cfg, db, tracks.New(filepath.Join(dir, "Data")), "")
 	return s, dir
 }

@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"jacorange/app"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 // fakeQuick is a tracker that answers on demand, in a test.
@@ -339,25 +339,25 @@ func TestLiveSearchKeyIsStable(t *testing.T) {
 // contract is left to the embedded nil interface — the search path under test
 // touches nothing else.
 type fakeJackettDB struct {
-	filedb.Storage
+	storage.Store
 	mu     sync.Mutex
-	params []filedb.SearchParams
-	rows   func(p filedb.SearchParams) []filedb.TorrentDetails
+	params []storage.SearchParams
+	rows   func(p storage.SearchParams) []storage.TorrentDetails
 }
 
-func (f *fakeJackettDB) JackettSearch(p filedb.SearchParams) (filedb.JackettResult, error) {
+func (f *fakeJackettDB) JackettSearch(p storage.SearchParams) (storage.JackettResult, error) {
 	f.mu.Lock()
 	f.params = append(f.params, p)
 	f.mu.Unlock()
-	return filedb.JackettResult{Results: f.rows(p)}, nil
+	return storage.JackettResult{Results: f.rows(p)}, nil
 }
 
 // A substring hit is not an index answer: "180" answered by Veeam 13.0.1.180
 // (relased=2011, so the year filter lets it through) has to send the search to
 // the trackers instead of ending it.
 func TestJackettGarbageAnswerStillAsksTrackers(t *testing.T) {
-	garbage := []filedb.TorrentDetails{{"title": "Veeam Backup 13.0.1.180", "name": "Veeam Backup 13.0.1.180", "originalname": "Veeam Backup", "relased": 2011, "url": "u1"}}
-	db := &fakeJackettDB{rows: func(p filedb.SearchParams) []filedb.TorrentDetails {
+	garbage := []storage.TorrentDetails{{"title": "Veeam Backup 13.0.1.180", "name": "Veeam Backup 13.0.1.180", "originalname": "Veeam Backup", "relased": 2011, "url": "u1"}}
+	db := &fakeJackettDB{rows: func(p storage.SearchParams) []storage.TorrentDetails {
 		if p.Query == "180" {
 			return garbage
 		}
@@ -369,7 +369,7 @@ func TestJackettGarbageAnswerStillAsksTrackers(t *testing.T) {
 		DB:           db,
 		liveOverride: map[string]quickSearcher{"rutor": tracker},
 	}
-	if _, err := s.jackettSearchWithLive(context.Background(), filedb.SearchParams{Query: "180", Year: 2011, IsSerial: 1}); err != nil {
+	if _, err := s.jackettSearchWithLive(context.Background(), storage.SearchParams{Query: "180", Year: 2011, IsSerial: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if n := tracker.calls.Load(); n == 0 {
@@ -379,15 +379,15 @@ func TestJackettGarbageAnswerStillAsksTrackers(t *testing.T) {
 
 // The opposite: when the row really is the title, the trackers stay quiet.
 func TestJackettRelevantAnswerSkipsTrackers(t *testing.T) {
-	good := []filedb.TorrentDetails{{"title": "180 (2011) BDRip 1080p", "name": "180", "originalname": "180", "relased": 2011, "url": "u1"}}
-	db := &fakeJackettDB{rows: func(p filedb.SearchParams) []filedb.TorrentDetails { return good }}
+	good := []storage.TorrentDetails{{"title": "180 (2011) BDRip 1080p", "name": "180", "originalname": "180", "relased": 2011, "url": "u1"}}
+	db := &fakeJackettDB{rows: func(p storage.SearchParams) []storage.TorrentDetails { return good }}
 	tracker := &fakeQuick{added: 1}
 	s := &Server{
 		Config:       app.Config{LiveSearch: app.LiveSearchSettings{Enable: true, TimeoutMs: 300, CacheSeconds: 600}},
 		DB:           db,
 		liveOverride: map[string]quickSearcher{"rutor": tracker},
 	}
-	res, err := s.jackettSearchWithLive(context.Background(), filedb.SearchParams{Query: "180", Year: 2011, IsSerial: 1})
+	res, err := s.jackettSearchWithLive(context.Background(), storage.SearchParams{Query: "180", Year: 2011, IsSerial: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,9 +403,9 @@ func TestJackettRelevantAnswerSkipsTrackers(t *testing.T) {
 // the tracker just saved has relased=0 while the caller asked for 2026. One
 // read without the year picks it up.
 func TestJackettSoftRereadWithoutYear(t *testing.T) {
-	fresh := filedb.TorrentDetails{"title": "Джозефина (2026) WEB-DL", "name": "Джозефина", "originalname": "Josephine", "relased": 0, "url": "u1"}
+	fresh := storage.TorrentDetails{"title": "Джозефина (2026) WEB-DL", "name": "Джозефина", "originalname": "Josephine", "relased": 0, "url": "u1"}
 	var done atomic.Bool
-	db := &fakeJackettDB{rows: func(p filedb.SearchParams) []filedb.TorrentDetails {
+	db := &fakeJackettDB{rows: func(p storage.SearchParams) []storage.TorrentDetails {
 		if !done.Load() {
 			return nil
 		}
@@ -414,7 +414,7 @@ func TestJackettSoftRereadWithoutYear(t *testing.T) {
 			return nil
 		}
 		if p.Query == "Джозефина" || p.Title == "Джозефина" {
-			return []filedb.TorrentDetails{fresh}
+			return []storage.TorrentDetails{fresh}
 		}
 		return nil
 	}}
@@ -424,7 +424,7 @@ func TestJackettSoftRereadWithoutYear(t *testing.T) {
 		DB:           db,
 		liveOverride: map[string]quickSearcher{"rutor": tracker},
 	}
-	res, err := s.jackettSearchWithLive(context.Background(), filedb.SearchParams{
+	res, err := s.jackettSearchWithLive(context.Background(), storage.SearchParams{
 		Query: "Josephine", Title: "Джозефина", TitleOriginal: "Josephine", Year: 2026, IsSerial: 2,
 	})
 	if err != nil {
@@ -458,11 +458,11 @@ func (h *hookQuick) QuickSearch(_ context.Context, _ string) (int, error) {
 
 // fakeTorrentsDB answers TorrentsSearch from a function.
 type fakeTorrentsDB struct {
-	filedb.Storage
-	rows func(p filedb.TorrentsParams) []filedb.TorrentDetails
+	storage.Store
+	rows func(p storage.TorrentsParams) []storage.TorrentDetails
 }
 
-func (f *fakeTorrentsDB) TorrentsSearch(p filedb.TorrentsParams) ([]filedb.TorrentDetails, error) {
+func (f *fakeTorrentsDB) TorrentsSearch(p storage.TorrentsParams) ([]storage.TorrentDetails, error) {
 	return f.rows(p), nil
 }
 
@@ -470,17 +470,17 @@ func (f *fakeTorrentsDB) TorrentsSearch(p filedb.TorrentsParams) ([]filedb.Torre
 // asked, and the row they saved (relased=0) is found by the read without the
 // year — the response is that row, not the garbage the first read returned.
 func TestHandleTorrentsAsksTrackersForGarbageAndReadsWithoutYear(t *testing.T) {
-	garbage := filedb.TorrentDetails{"title": "Veeam Backup 13.0.1.180", "name": "Veeam Backup 13.0.1.180", "originalname": "Veeam Backup", "relased": 2011, "url": "u1", "trackerName": "rutor"}
-	fresh := filedb.TorrentDetails{"title": "180 (2011) HDRip", "name": "180", "originalname": "180", "relased": 0, "url": "u2", "trackerName": "rutor"}
+	garbage := storage.TorrentDetails{"title": "Veeam Backup 13.0.1.180", "name": "Veeam Backup 13.0.1.180", "originalname": "Veeam Backup", "relased": 2011, "url": "u1", "trackerName": "rutor"}
+	fresh := storage.TorrentDetails{"title": "180 (2011) HDRip", "name": "180", "originalname": "180", "relased": 0, "url": "u2", "trackerName": "rutor"}
 	var done atomic.Bool
-	db := &fakeTorrentsDB{rows: func(p filedb.TorrentsParams) []filedb.TorrentDetails {
+	db := &fakeTorrentsDB{rows: func(p storage.TorrentsParams) []storage.TorrentDetails {
 		if !done.Load() {
-			return []filedb.TorrentDetails{garbage}
+			return []storage.TorrentDetails{garbage}
 		}
 		if p.Relased > 0 {
 			return nil
 		}
-		return []filedb.TorrentDetails{fresh}
+		return []storage.TorrentDetails{fresh}
 	}}
 	tracker := &hookQuick{onCall: func() { done.Store(true) }}
 	s := &Server{

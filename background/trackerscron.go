@@ -13,13 +13,13 @@ import (
 	"strings"
 	"time"
 
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 var trRe = regexp.MustCompile(`tr=([^&]+)`)
 var nestedAnnounceRe = regexp.MustCompile(`[^/]+/[^/]+/announce`)
 
-func RunTrackersCron(ctx context.Context, db filedb.Storage, dataDir string, enabled bool) {
+func RunTrackersCron(ctx context.Context, db storage.Store, dataDir string, enabled bool) {
 	if !enabled {
 		return
 	}
@@ -45,7 +45,7 @@ func RunTrackersCron(ctx context.Context, db filedb.Storage, dataDir string, ena
 	}
 }
 
-func RunTrackersCronOnce(ctx context.Context, db filedb.Storage, dataDir string) error {
+func RunTrackersCronOnce(ctx context.Context, db storage.Store, dataDir string) error {
 	trackers := map[string]struct{}{}
 	httpClient := &http.Client{Timeout: 7 * time.Second}
 

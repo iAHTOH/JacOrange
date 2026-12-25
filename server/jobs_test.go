@@ -13,7 +13,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/internal/teststore"
 	"jacorange/tracks"
 )
 
@@ -24,7 +24,7 @@ func newJobTestServer(t *testing.T) *Server {
 		t.Fatal(err)
 	}
 	cfg := app.DefaultConfig()
-	db := filedb.New(cfg, filepath.Join(dir, "Data"))
+	db := teststore.New(cfg, filepath.Join(dir, "Data"))
 	return New(cfg, db, tracks.New(filepath.Join(dir, "Data")), "")
 }
 

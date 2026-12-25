@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 // ---------------------------------------------------------------- indexer filter
@@ -58,7 +58,7 @@ func TestJackettJSONHonoursTheIndexerSegment(t *testing.T) {
 
 	// The filter itself, on records: an aggregate name must not be read as a
 	// tracker, and a real one must exclude the others.
-	items := []filedb.TorrentDetails{
+	items := []storage.TorrentDetails{
 		{"trackerName": "rutor", "title": "a"},
 		{"trackerName": "kinozal", "title": "b"},
 	}
@@ -372,10 +372,10 @@ func TestStatsMetaReportsStaleness(t *testing.T) {
 func seedSearchable(t *testing.T, s *Server, name string, trackers ...string) {
 	t.Helper()
 	key := s.DB.KeyDb(name, name)
-	bucket := map[string]filedb.TorrentDetails{}
+	bucket := map[string]storage.TorrentDetails{}
 	for _, tracker := range trackers {
 		url := "https://" + tracker + ".example/t/" + name
-		bucket[url] = filedb.TorrentDetails{
+		bucket[url] = storage.TorrentDetails{
 			"title":        name + " (2026)",
 			"name":         name,
 			"originalname": name,
@@ -389,9 +389,6 @@ func seedSearchable(t *testing.T, s *Server, name string, trackers ...string) {
 		}
 	}
 	if err := s.DB.SaveBucket(key, bucket, time.Now().UTC()); err != nil {
-		t.Fatal(err)
-	}
-	if err := saveDBChangesNow(s.DB); err != nil {
 		t.Fatal(err)
 	}
 }

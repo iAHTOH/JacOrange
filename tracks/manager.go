@@ -14,11 +14,11 @@ import (
 	"time"
 
 	"jacorange/app"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 // Candidate holds only the fields ProcessOnce actually reads.
-// Previously this carried the entire filedb.TorrentDetails map (~30 fields
+// Previously this carried the entire storage.TorrentDetails map (~30 fields
 // per torrent), kept alive for the full ProcessOnce loop (up to 30 days for
 // typetask 3-5). Across 5 parallel typetask goroutines that pinned a huge
 // chunk of the DB in RAM for weeks.
@@ -31,7 +31,7 @@ type Candidate struct {
 
 type Manager struct {
 	Config   app.Config
-	FileDB   filedb.Storage
+	Store    storage.Store
 	TracksDB *DB
 	DataDir  string
 	Analyzer *NativeAnalyzer
@@ -39,10 +39,10 @@ type Manager struct {
 	rnd      *rand.Rand
 }
 
-func NewManager(cfg app.Config, fdb filedb.Storage, tracksDB *DB, dataDir string, analyzer *NativeAnalyzer) *Manager {
+func NewManager(cfg app.Config, store storage.Store, tracksDB *DB, dataDir string, analyzer *NativeAnalyzer) *Manager {
 	return &Manager{
 		Config:   cfg,
-		FileDB:   fdb,
+		Store:    store,
 		TracksDB: tracksDB,
 		DataDir:  dataDir,
 		Analyzer: analyzer,
@@ -149,7 +149,7 @@ func (m *Manager) Add(ctx context.Context, magnet string, currentAttempt int, ty
 	defer cancelAnalyze()
 	res, err := m.Analyzer.Analyze(analyzeCtx, magnet)
 	if torrentKey == "" {
-		torrentKey = m.FileDB.FindTorrentKeyByMagnet(magnet)
+		torrentKey = m.Store.FindTorrentKeyByMagnet(magnet)
 	}
 	if err == nil && res != nil && len(res.Streams) > 0 {
 		if err := m.SaveTrackResults(res, infohash, typetask); err != nil {
@@ -165,7 +165,7 @@ func (m *Manager) Add(ctx context.Context, magnet string, currentAttempt int, ty
 	if typetask != 1 {
 		newAttempt = currentAttempt + 1
 		if torrentKey != "" && newAttempt != currentAttempt {
-			_ = m.FileDB.UpdateTorrentFfprobeInfo(torrentKey, magnet, newAttempt, nil, nil)
+			_ = m.Store.UpdateTorrentFfprobeInfo(torrentKey, magnet, newAttempt, nil, nil)
 		}
 	}
 	m.Log(fmt.Sprintf("Анализ треков для %s без результата. Осталось %d попыток.", infohash, m.Config.TracksAttempt-newAttempt), &typetask)
@@ -178,8 +178,8 @@ func (m *Manager) CollectCandidates(typetask int, now time.Time) []Candidate {
 		updateTime time.Time
 	}
 	tmp := make([]sortable, 0)
-	for _, item := range m.FileDB.OrderedMasterEntries() {
-		bucket, err := m.FileDB.OpenRead(item.Key)
+	for _, item := range m.Store.OrderedMasterEntries() {
+		bucket, err := m.Store.OpenRead(item.Key)
 		if err != nil {
 			continue
 		}
@@ -221,7 +221,7 @@ func (m *Manager) CollectCandidates(typetask int, now time.Time) []Candidate {
 	return torrents
 }
 
-func includeByTask(t filedb.TorrentDetails, typetask int, now time.Time) bool {
+func includeByTask(t storage.TorrentDetails, typetask int, now time.Time) bool {
 	createTime := toTime(t["createTime"])
 	updateTime := toTime(t["updateTime"])
 	switch typetask {

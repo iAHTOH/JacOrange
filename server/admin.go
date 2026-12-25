@@ -24,7 +24,7 @@ import (
 	"jacorange/core"
 	"jacorange/cron/bitruapi"
 	"jacorange/cron/knaben"
-	"jacorange/filedb"
+	"jacorange/storage"
 	"jacorange/tracks"
 )
 
@@ -100,7 +100,7 @@ func (s *Server) handleStatsTorrentsEx(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) collectStatsTorrents(trackerName string, newtoday, updatedtoday, limit int) []map[string]any {
 	today := todayLocalMidnightUTC()
-	collected := make([]filedb.TorrentDetails, 0, limit)
+	collected := make([]storage.TorrentDetails, 0, limit)
 	for _, item := range s.DB.UnorderedMasterEntries() {
 		bucket, err := s.DB.OpenReadNoCache(item.Key)
 		if err != nil {
@@ -113,17 +113,17 @@ func (s *Server) collectStatsTorrents(trackerName string, newtoday, updatedtoday
 			if trackerName != "" && !strings.EqualFold(asString(t["trackerName"]), trackerName) {
 				continue
 			}
-			if newtoday == 1 && filedbTime(t, "createTime").Before(today) {
+			if newtoday == 1 && recordTime(t, "createTime").Before(today) {
 				continue
 			}
-			if updatedtoday == 1 && filedbTime(t, "updateTime").Before(today) {
+			if updatedtoday == 1 && recordTime(t, "updateTime").Before(today) {
 				continue
 			}
 			collected = append(collected, t)
 		}
 	}
 	sort.Slice(collected, func(i, j int) bool {
-		return filedbTime(collected[i], "createTime").After(filedbTime(collected[j], "createTime"))
+		return recordTime(collected[i], "createTime").After(recordTime(collected[j], "createTime"))
 	})
 	if limit > 0 && len(collected) > limit {
 		collected = collected[:limit]
@@ -138,8 +138,8 @@ func (s *Server) collectStatsTorrents(trackerName string, newtoday, updatedtoday
 			"sid":          t["sid"],
 			"pir":          t["pir"],
 			"sizeName":     t["sizeName"],
-			"createTime":   formatLocalDateTime(filedbTime(t, "createTime")),
-			"updateTime":   formatLocalDateTime(filedbTime(t, "updateTime")),
+			"createTime":   formatLocalDateTime(recordTime(t, "createTime")),
+			"updateTime":   formatLocalDateTime(recordTime(t, "updateTime")),
 			"hasMagnet":    strings.TrimSpace(asString(t["magnet"])) != "",
 			"name":         t["name"],
 			"originalname": t["originalname"],
@@ -191,7 +191,7 @@ func (s *Server) handleSyncFdb(w http.ResponseWriter, r *http.Request) {
 			"Key":        item.Key,
 			"updateTime": item.Value.UpdateTime,
 			"fileTime":   item.Value.FileTime,
-			"path":       "Data/fdb/" + filedbKeyPath(item.Key),
+			"path":       "Data/fdb/" + bucketKeyPath(item.Key),
 			"value":      bucket,
 		})
 		if len(out) >= limit {
@@ -216,7 +216,7 @@ func (s *Server) handleSyncFdbTorrents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ft := filedb.NormalizeFileTime(func() int64 {
+	ft := storage.NormalizeFileTime(func() int64 {
 		v, _ := strconv.ParseInt(firstQuery(q, "time", "fileTime"), 10, 64)
 		return v
 	}())
@@ -266,7 +266,7 @@ func (s *Server) handleSyncFdbTorrents(w http.ResponseWriter, r *http.Request) {
 		}
 		sort.Strings(keys)
 
-		torrent := map[string]filedb.TorrentDetails{}
+		torrent := map[string]storage.TorrentDetails{}
 		for _, k := range keys {
 			t := bucket[k]
 			if t == nil {
@@ -276,8 +276,8 @@ func (s *Server) handleSyncFdbTorrents(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 
-			if spidr || (start != -1 && start > filedb.ToFileTimeUTC(filedbTime(t, "updateTime"))) {
-				torrent[k] = filedb.TorrentDetails{
+			if spidr || (start != -1 && start > storage.ToFileTimeUTC(recordTime(t, "updateTime"))) {
+				torrent[k] = storage.TorrentDetails{
 					"sid": t["sid"],
 					"pir": t["pir"],
 					"url": t["url"],
@@ -297,7 +297,7 @@ func (s *Server) handleSyncFdbTorrents(w http.ResponseWriter, r *http.Request) {
 			"Key": item.Key,
 			"Value": map[string]any{
 				"time":     item.Value.UpdateTime,
-				"fileTime": filedb.SyncFileTime(filedb.NormalizeFileTime(item.Value.FileTime)),
+				"fileTime": storage.SyncFileTime(storage.NormalizeFileTime(item.Value.FileTime)),
 				"torrents": torrent,
 			},
 		})
@@ -314,7 +314,7 @@ func (s *Server) handleSyncFdbTorrents(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSyncTorrents(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	ft, _ := strconv.ParseInt(firstQuery(q, "time", "fileTime"), 10, 64)
-	ft = filedb.NormalizeFileTime(ft)
+	ft = storage.NormalizeFileTime(ft)
 	if !s.GetConfig().OpenSyncV1 || ft == 0 {
 		writeJSON(w, http.StatusOK, []any{})
 		return
@@ -358,8 +358,8 @@ func (s *Server) handleSyncTorrents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sort.SliceStable(torrents, func(i, j int) bool {
-		iv, _ := torrents[i]["value"].(filedb.TorrentDetails)
-		jv, _ := torrents[j]["value"].(filedb.TorrentDetails)
+		iv, _ := torrents[i]["value"].(storage.TorrentDetails)
+		jv, _ := torrents[j]["value"].(storage.TorrentDetails)
 		ik := firstNonEmpty(asString(iv["trackerName"]), asString(iv["title"]), asString(torrents[i]["key"]))
 		jk := firstNonEmpty(asString(jv["trackerName"]), asString(jv["title"]), asString(torrents[j]["key"]))
 		if ik == jk {
@@ -384,106 +384,22 @@ func (s *Server) handleJSONDBSave(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonDBSaveWork.Store(true)
 	defer jsonDBSaveWork.Store(false)
-	if err := saveDBChangesNow(s.DB); err != nil {
-		writePlainUTF8(w, http.StatusInternalServerError, "error")
-		return
-	}
+	// Совместимость со старыми клиентами: в storage.Store запись уже
+	// durable, отдельного сброса на диск нет.
 	writePlainUTF8(w, http.StatusOK, "ok")
 }
 
-// handleDevRestoreBucket puts damaged buckets back from a daily snapshot.
-//
-// Three shapes, and the bare call is the safe one:
-//
-//	/dev/restorebucket                      → report every unreadable bucket and
-//	                                          which snapshots could restore it.
-//	                                          Read-only.
-//	/dev/restorebucket?all=1                → restore all of them
-//	/dev/restorebucket?key=<fdbKey>         → restore one
-//	…&date=DD-MM-YYYY                       → pick a snapshot instead of the newest
-//	…&dry=1                                 → report without touching anything
-//
-// The bare call reports rather than acts because scanning is harmless and a
-// bulk mutation should be asked for. There is deliberately no need to copy keys
-// from /dev/findcorrupt into a query string by hand: the same scan is done here.
-//
-// Takes the **fdbKey**, never a path — deriving the path through PathDb keeps
-// path traversal out of the question. Local-only, like the rest of /dev.
-// Whole-database restore is deliberately *not* offered: it needs the service
-// stopped, and an endpoint cannot replace the tree it is reading from — see
-// CLAUDE.md for that procedure.
+// handleDevRestoreBucket left the API when snapshot-restore of bucket files
+// was removed. The route stays registered so old scripts get an explicit
+// answer instead of a misleading 404 or a fake success.
 func (s *Server) handleDevRestoreBucket(w http.ResponseWriter, r *http.Request) {
 	if !s.canAccessLocalEndpoint(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
-	q := r.URL.Query()
-	key := strings.TrimSpace(q.Get("key"))
-	date := strings.TrimSpace(q.Get("date"))
-	all := parseBool(q.Get("all"))
-	dry := parseBool(q.Get("dry"))
-
-	// One named bucket.
-	if key != "" {
-		if !strings.Contains(key, ":") {
-			writeJSON(w, http.StatusBadRequest, map[string]any{
-				"error": "key must be name:originalname, as /dev/findcorrupt prints it",
-			})
-			return
-		}
-		candidates := dbSnapshotsForKey(s.DB, key)
-		if dry {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "key": key, "snapshots": candidates})
-			return
-		}
-		picked, err := dbRestoreBucketFromSnapshot(s.DB, key, date)
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{
-				"ok": false, "key": key, "error": err.Error(), "snapshots": candidates,
-			})
-			return
-		}
-		log.Printf("filedb: restored bucket %s from snapshot %s (%d records)", key, picked.Date, picked.Records)
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": true, "key": key, "restoredFrom": picked.Date, "records": picked.Records,
-		})
-		return
-	}
-
-	// Everything that cannot be read. Without all=1 this only reports.
-	damaged := dbUnreadableKeys(s.DB)
-	if !all || dry {
-		report := make([]map[string]any, 0, len(damaged))
-		for _, k := range damaged {
-			report = append(report, map[string]any{"key": k, "snapshots": dbSnapshotsForKey(s.DB, k)})
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": true, "unreadable": len(damaged), "damaged": report,
-			"hint": "add all=1 to restore them, or key=<fdbKey> for one",
-		})
-		return
-	}
-	if len(damaged) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "unreadable": 0, "restored": 0, "results": []any{}})
-		return
-	}
-	results := dbRestoreAllUnreadable(s.DB, date)
-	restored := 0
-	for _, res := range results {
-		if res.Restored {
-			restored++
-			log.Printf("filedb: restored bucket %s from snapshot %s (%d records)", res.Key, res.RestoredFrom, res.Records)
-		} else {
-			log.Printf("filedb: could not restore bucket %s: %s", res.Key, res.Error)
-		}
-	}
-	status := http.StatusOK
-	if restored < len(results) {
-		status = http.StatusInternalServerError
-	}
-	writeJSON(w, status, map[string]any{
-		"ok": restored == len(results), "unreadable": len(results),
-		"restored": restored, "failed": len(results) - restored, "results": results,
+	writeJSON(w, http.StatusGone, map[string]any{
+		"ok":    false,
+		"error": "file backend removed: snapshot restore is no longer supported",
 	})
 }
 
@@ -533,7 +449,7 @@ func sortedStrings(in []string) []string {
 	return out
 }
 
-func normalizeSyncTorrent(t filedb.TorrentDetails) filedb.TorrentDetails {
+func normalizeSyncTorrent(t storage.TorrentDetails) storage.TorrentDetails {
 	if t == nil {
 		return t
 	}
@@ -651,9 +567,9 @@ func writeCanonicalJSONValue(b *strings.Builder, v any) {
 		b.WriteByte(']')
 	case map[string]any:
 		writeCanonicalJSONMap(b, x)
-	case filedb.TorrentDetails:
+	case storage.TorrentDetails:
 		writeCanonicalJSONMap(b, map[string]any(x))
-	case map[string]filedb.TorrentDetails:
+	case map[string]storage.TorrentDetails:
 		m := make(map[string]any, len(x))
 		for k, v := range x {
 			m[k] = v
@@ -774,7 +690,7 @@ func defaultInt(s string, def int) int {
 	return v
 }
 
-func filedbTime(t filedb.TorrentDetails, key string) time.Time {
+func recordTime(t storage.TorrentDetails, key string) time.Time {
 	raw := t[key]
 	switch v := raw.(type) {
 	case string:
@@ -789,8 +705,8 @@ func filedbTime(t filedb.TorrentDetails, key string) time.Time {
 	return time.Time{}
 }
 
-func cloneMap(src filedb.TorrentDetails) filedb.TorrentDetails {
-	dst := filedb.TorrentDetails{}
+func cloneMap(src storage.TorrentDetails) storage.TorrentDetails {
+	dst := storage.TorrentDetails{}
 	for k, v := range src {
 		switch vv := v.(type) {
 		case []any:
@@ -821,7 +737,7 @@ func trackerAllowedByConfig(disabled []string, tracker string) bool {
 	return true
 }
 
-func filedbKeyPath(key string) string {
+func bucketKeyPath(key string) string {
 	md5key := fmt.Sprintf("%x", md5.Sum([]byte(key)))
 	return filepath.ToSlash(filepath.Join(md5key[:2], md5key[2:]))
 }
@@ -925,7 +841,6 @@ func (s *Server) handleDevUpdateSize(w http.ResponseWriter, r *http.Request) {
 			_ = s.DB.SaveBucket(item.Key, bucket, time.Now().UTC())
 		}
 	}
-	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": updated})
 }
 
@@ -972,7 +887,6 @@ func (s *Server) handleDevUpdateSearchName(w http.ResponseWriter, r *http.Reques
 			_ = s.DB.SaveBucket(item.Key, bucket, time.Now().UTC())
 		}
 	}
-	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": updated})
 }
 
@@ -1031,7 +945,6 @@ func (s *Server) handleDevResetCheckTime(w http.ResponseWriter, r *http.Request)
 			_ = s.DB.SaveBucket(item.Key, bucket, time.Now().UTC())
 		}
 	}
-	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -1053,7 +966,7 @@ func (s *Server) handleDevUpdateDetails(w http.ResponseWriter, r *http.Request) 
 				changed = true
 				continue
 			}
-			filedb.UpdateFullDetails(t)
+			storage.UpdateFullDetails(t)
 			t["updateTime"] = time.Now().UTC().Format(time.RFC3339Nano)
 			bucket[url] = t
 			changed = true
@@ -1063,7 +976,6 @@ func (s *Server) handleDevUpdateDetails(w http.ResponseWriter, r *http.Request) 
 			_ = s.DB.SaveBucket(item.Key, bucket, time.Now().UTC())
 		}
 	}
-	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": updated})
 }
 
@@ -1080,7 +992,7 @@ func (s *Server) handleDevFixKnabenNames(w http.ResponseWriter, r *http.Request)
 		}
 		type migration struct {
 			url    string
-			t      filedb.TorrentDetails
+			t      storage.TorrentDetails
 			newKey string
 		}
 		var toMigrate []migration
@@ -1138,7 +1050,6 @@ func (s *Server) handleDevFixKnabenNames(w http.ResponseWriter, r *http.Request)
 		}
 		unlock()
 	}
-	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "processed": processed, "updated": updated, "migrated": migrated})
 }
 
@@ -1155,7 +1066,7 @@ func (s *Server) handleDevFixBitruNames(w http.ResponseWriter, r *http.Request) 
 		}
 		type migration struct {
 			url    string
-			t      filedb.TorrentDetails
+			t      storage.TorrentDetails
 			newKey string
 		}
 		var toMigrate []migration
@@ -1208,7 +1119,6 @@ func (s *Server) handleDevFixBitruNames(w http.ResponseWriter, r *http.Request) 
 		}
 		unlock()
 	}
-	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "processed": processed, "updated": updated, "migrated": migrated})
 }
 
@@ -1253,7 +1163,6 @@ func (s *Server) handleDevRemoveBucket(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.DB.SaveBucketUnlocked(key, bucket, time.Now().UTC())
 	unlock()
-	_ = saveDBChangesNow(s.DB)
 	resp := map[string]any{"ok": true, "key": key, "removed": removedCount, "migrated": migratedCount}
 	if doMigrate {
 		resp["newKey"] = newKey
@@ -1274,7 +1183,7 @@ func (s *Server) handleDevFixEmptySearchFields(w http.ResponseWriter, r *http.Re
 		}
 		type migration struct {
 			url    string
-			t      filedb.TorrentDetails
+			t      storage.TorrentDetails
 			newKey string
 		}
 		var toMigrate []migration
@@ -1320,7 +1229,6 @@ func (s *Server) handleDevFixEmptySearchFields(w http.ResponseWriter, r *http.Re
 		}
 		unlock()
 	}
-	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "snFixed": snFixed, "soFixed": soFixed, "migrated": migratedCount})
 }
 
@@ -1340,7 +1248,7 @@ func (s *Server) handleDevMigrateAnilibertyUrls(w http.ResponseWriter, r *http.R
 		}
 		type update struct {
 			oldURL, newURL string
-			t              filedb.TorrentDetails
+			t              storage.TorrentDetails
 		}
 		var toUpdate []update
 		for url, t := range bucket {
@@ -1375,7 +1283,6 @@ func (s *Server) handleDevMigrateAnilibertyUrls(w http.ResponseWriter, r *http.R
 		}
 		_ = s.DB.SaveBucket(item.Key, bucket, time.Now().UTC())
 	}
-	_ = saveDBChangesNow(s.DB)
 	resp := map[string]any{"ok": true, "totalProcessed": processed, "totalUpdated": totalUpdated, "totalSkipped": skipped, "totalErrors": totalErrors}
 	if len(errors) > 0 {
 		if len(errors) > 10 {
@@ -1394,7 +1301,7 @@ func (s *Server) handleDevRemoveDuplicateAniliberty(w http.ResponseWriter, r *ht
 	type entry struct {
 		bucketKey  string
 		url        string
-		t          filedb.TorrentDetails
+		t          storage.TorrentDetails
 		updateTime time.Time
 	}
 	hashMap := map[string][]entry{}
@@ -1412,7 +1319,7 @@ func (s *Server) handleDevRemoveDuplicateAniliberty(w http.ResponseWriter, r *ht
 				continue
 			}
 			hash := strings.ToLower(m[1])
-			ut := filedb.TorrentTime(t, "updateTime")
+			ut := storage.TorrentTime(t, "updateTime")
 			hashMap[hash] = append(hashMap[hash], entry{item.Key, url, t, ut})
 		}
 	}
@@ -1440,7 +1347,6 @@ func (s *Server) handleDevRemoveDuplicateAniliberty(w http.ResponseWriter, r *ht
 			}
 		}
 	}
-	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "totalRemoved": totalRemoved})
 }
 
@@ -1460,7 +1366,7 @@ func (s *Server) handleDevFixAnimelayerDuplicates(w http.ResponseWriter, r *http
 		// Normalize http→https for animelayer, collect by hex ID
 		type aEntry struct {
 			url string
-			t   filedb.TorrentDetails
+			t   storage.TorrentDetails
 		}
 		idMap := map[string][]aEntry{}
 		bucketChanged := false
@@ -1491,8 +1397,8 @@ func (s *Server) handleDevFixAnimelayerDuplicates(w http.ResponseWriter, r *http
 				continue
 			}
 			sort.Slice(group, func(i, j int) bool {
-				ti := filedb.TorrentTime(group[i].t, "updateTime")
-				tj := filedb.TorrentTime(group[j].t, "updateTime")
+				ti := storage.TorrentTime(group[i].t, "updateTime")
+				tj := storage.TorrentTime(group[j].t, "updateTime")
 				return ti.After(tj)
 			})
 			for _, e := range group[1:] {
@@ -1505,7 +1411,6 @@ func (s *Server) handleDevFixAnimelayerDuplicates(w http.ResponseWriter, r *http
 			_ = s.DB.SaveBucket(item.Key, bucket, time.Now().UTC())
 		}
 	}
-	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "urlsFixed": totalFixed, "duplicatesRemoved": totalRemoved})
 }
 
@@ -1527,7 +1432,7 @@ func (s *Server) handleDevFixKinozalUrls(w http.ResponseWriter, r *http.Request)
 		}
 		type kEntry struct {
 			url string
-			t   filedb.TorrentDetails
+			t   storage.TorrentDetails
 		}
 		idMap := map[string][]kEntry{}
 		bucketChanged := false
@@ -1565,8 +1470,8 @@ func (s *Server) handleDevFixKinozalUrls(w http.ResponseWriter, r *http.Request)
 				continue
 			}
 			sort.Slice(group, func(i, j int) bool {
-				ti := filedb.TorrentTime(group[i].t, "updateTime")
-				tj := filedb.TorrentTime(group[j].t, "updateTime")
+				ti := storage.TorrentTime(group[i].t, "updateTime")
+				tj := storage.TorrentTime(group[j].t, "updateTime")
 				return ti.After(tj)
 			})
 			for _, e := range group[1:] {
@@ -1579,7 +1484,6 @@ func (s *Server) handleDevFixKinozalUrls(w http.ResponseWriter, r *http.Request)
 			_ = s.DB.SaveBucket(item.Key, bucket, time.Now().UTC())
 		}
 	}
-	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "urlsFixed": totalFixed, "duplicatesRemoved": totalRemoved})
 }
 
@@ -1602,7 +1506,7 @@ func (s *Server) handleDevFixSelezenUrls(w http.ResponseWriter, r *http.Request)
 		}
 		type sEntry struct {
 			url string
-			t   filedb.TorrentDetails
+			t   storage.TorrentDetails
 		}
 		idMap := map[string][]sEntry{}
 		bucketChanged := false
@@ -1644,8 +1548,8 @@ func (s *Server) handleDevFixSelezenUrls(w http.ResponseWriter, r *http.Request)
 				continue
 			}
 			sort.Slice(group, func(i, j int) bool {
-				ti := filedb.TorrentTime(group[i].t, "updateTime")
-				tj := filedb.TorrentTime(group[j].t, "updateTime")
+				ti := storage.TorrentTime(group[i].t, "updateTime")
+				tj := storage.TorrentTime(group[j].t, "updateTime")
 				return ti.After(tj)
 			})
 			for _, e := range group[1:] {
@@ -1658,7 +1562,6 @@ func (s *Server) handleDevFixSelezenUrls(w http.ResponseWriter, r *http.Request)
 			_ = s.DB.SaveBucket(item.Key, bucket, time.Now().UTC())
 		}
 	}
-	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "urlsFixed": totalFixed, "duplicatesRemoved": totalRemoved})
 }
 
@@ -1704,7 +1607,6 @@ func (s *Server) handleDevMigrateViruseprojectUrls(w http.ResponseWriter, r *htt
 			_ = s.DB.SaveBucket(item.Key, bucket, time.Now().UTC())
 		}
 	}
-	_ = saveDBChangesNow(s.DB)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "migrated": migrated, "droppedAsDup": droppedAsDup})
 }
 
@@ -1896,9 +1798,9 @@ func (s *Server) generateStatsFile() {
 			}
 			st.AllTorrents++
 
-			ct := filedbTime(t, "createTime")
-			ut := filedbTime(t, "updateTime")
-			chk := filedbTime(t, "checkTime")
+			ct := recordTime(t, "createTime")
+			ut := recordTime(t, "updateTime")
+			chk := recordTime(t, "checkTime")
 
 			if ct.After(st.LastNewTor) {
 				st.LastNewTor = ct
@@ -2104,7 +2006,7 @@ func (s *Server) tracksHasFFProbe(magnet string, types []string) bool {
 // derived languages looked up by magnet. Port of C# SyncController enrichment
 // (SyncController.cs:93, 160). Only populates fields that are missing — never
 // overwrites existing ffprobe/languages values.
-func (s *Server) enrichTorrentWithTracks(t filedb.TorrentDetails) filedb.TorrentDetails {
+func (s *Server) enrichTorrentWithTracks(t storage.TorrentDetails) storage.TorrentDetails {
 	if t == nil {
 		return t
 	}

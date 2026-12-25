@@ -24,15 +24,13 @@ import (
 // Settings and state backup — the half of this installation that nothing can
 // re-derive.
 //
-// `Data/fdb` has two layers of protection already (atomic bucket writes, daily
-// hard-link snapshots) and, failing both, the parsers put the records back: a
-// cold sweep is slow but it is automatic. Nothing puts `init.yaml` back. The
-// 25 hosts, the hand-tuned `parseDelay` values, the crontab's measured timings
-// in its comments, the CF registry, the sweep cursors — that is kilobytes, and
-// it is the half with no recovery path at all. So this exports it, and
-// deliberately does not export the ~7 GB beside it: at a measured 4.1x
-// expansion the records are not something to move through a browser, and they
-// already have somewhere to come back from.
+// The torrent store is backed up separately (pg_dump / pg_basebackup for
+// PostgreSQL), and parsers can rebuild records from trackers if needed.
+// Nothing puts `init.yaml` back. The 25 hosts, the hand-tuned `parseDelay`
+// values, the crontab's measured timings in its comments, the CF registry,
+// the sweep cursors — that is kilobytes, and it is the half with no recovery
+// path at all. So this exports it, and deliberately does not export the bulky
+// torrent database through a browser archive.
 //
 // Credentials are **opt-in**. `init.yaml` holds tracker passwords in clear
 // text and `Data/cookie/` holds live sessions — a `cf_clearance` is a

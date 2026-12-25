@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 // Prowlarr's own REST API, next to the Torznab XML it also speaks.
@@ -154,7 +154,7 @@ func (s *Server) handleProwlarrSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	params := filedb.SearchParams{
+	params := storage.SearchParams{
 		APIKey:        firstQueryURL(q, "apikey", "apiKey"),
 		Query:         query,
 		Title:         title,
@@ -205,7 +205,7 @@ func prowlarrIsSerial(q map[string][]string) int {
 	return -1
 }
 
-func (s *Server) prowlarrRelease(src filedb.TorrentDetails, rqnum, enrich bool) map[string]any {
+func (s *Server) prowlarrRelease(src storage.TorrentDetails, rqnum, enrich bool) map[string]any {
 	t := s.enrichTorrentWithTracks(cloneMap(src))
 
 	title := asString(t["title"])
@@ -228,7 +228,7 @@ func (s *Server) prowlarrRelease(src filedb.TorrentDetails, rqnum, enrich bool) 
 		guid = hex.EncodeToString(sum[:])
 	}
 
-	published := filedbTime(t, "createTime")
+	published := recordTime(t, "createTime")
 	if published.IsZero() || published.Year() < 2000 {
 		published = time.Now()
 	}
@@ -297,7 +297,7 @@ func (s *Server) prowlarrRelease(src filedb.TorrentDetails, rqnum, enrich bool) 
 	return row
 }
 
-func prowlarrCategories(t filedb.TorrentDetails) []map[string]any {
+func prowlarrCategories(t storage.TorrentDetails) []map[string]any {
 	ids, desc := categories(t)
 	sort.Ints(ids)
 	out := make([]map[string]any, 0, len(ids)+1)

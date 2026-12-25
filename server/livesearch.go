@@ -14,7 +14,8 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/search"
+	"jacorange/storage"
 )
 
 // On-demand search.
@@ -415,10 +416,10 @@ func (s *Server) handleCronQuickSearch(w http.ResponseWriter, r *http.Request) {
 // answering".
 //
 // "The index can answer" means more than "the index returned rows": rows found
-// by substring are not an answer to "180" (filedb.RowsRelevant), and a miss in
+// by substring are not an answer to "180" (search.RowsRelevant), and a miss in
 // the strict re-read is retried once without the year, because rows a tracker
 // has just handed over often carry relased=0.
-func (s *Server) jackettSearchWithLive(ctx context.Context, params filedb.SearchParams) (filedb.JackettResult, error) {
+func (s *Server) jackettSearchWithLive(ctx context.Context, params storage.SearchParams) (storage.JackettResult, error) {
 	res, err := s.DB.JackettSearch(params)
 	if err != nil {
 		return res, err
@@ -437,7 +438,7 @@ func (s *Server) jackettSearchWithLive(ctx context.Context, params filedb.Search
 		}
 		return false
 	}
-	if len(res.Results) > 0 && filedb.RowsRelevant(res.Results, params.Year, params.Title, params.Query, params.TitleOriginal) {
+	if len(res.Results) > 0 && search.RowsRelevant(res.Results, params.Year, params.Title, params.Query, params.TitleOriginal) {
 		return res, nil
 	}
 	if tryFallbacks() {

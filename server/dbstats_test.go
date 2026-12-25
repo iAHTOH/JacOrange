@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"jacorange/app"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 // countingStore is a Storage whose only real method is StorageStats: it counts
@@ -17,17 +17,17 @@ import (
 // test needs to see. The embedded interface is nil — any other call would
 // panic, and the handler must not make one.
 type countingStore struct {
-	filedb.Storage
+	storage.Store
 	calls atomic.Int32
 	err   error
 }
 
-func (c *countingStore) StorageStats(ctx context.Context) (filedb.StorageStats, error) {
+func (c *countingStore) StorageStats(ctx context.Context) (storage.StorageStats, error) {
 	c.calls.Add(1)
 	if c.err != nil {
-		return filedb.StorageStats{}, c.err
+		return storage.StorageStats{}, c.err
 	}
-	return filedb.StorageStats{
+	return storage.StorageStats{
 		Backend:    "postgresql",
 		Version:    "18.0",
 		Database:   "jacorange",
@@ -35,11 +35,11 @@ func (c *countingStore) StorageStats(ctx context.Context) (filedb.StorageStats, 
 		Sources:    428385,
 		Bytes:      829_000_000,
 		IndexBytes: 512_000_000,
-		Tables: []filedb.StorageTable{
+		Tables: []storage.StorageTable{
 			{Name: "torrents", Rows: 410875, Bytes: 700_000_000, TableBytes: 300_000_000, IndexBytes: 400_000_000},
 			{Name: "torrent_sources", Rows: 428385, Bytes: 129_000_000, TableBytes: 100_000_000, IndexBytes: 29_000_000},
 		},
-		Trackers: []filedb.StorageTracker{
+		Trackers: []storage.StorageTracker{
 			{Tracker: "rutor", Torrents: 361597},
 			{Tracker: "nnmclub", Torrents: 51596},
 		},
@@ -66,7 +66,7 @@ func TestStatsDBIsCachedForAMinute(t *testing.T) {
 		if rec.Code != 200 {
 			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 		}
-		var got filedb.StorageStats
+		var got storage.StorageStats
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 			t.Fatalf("decode: %v (%s)", err, rec.Body.String())
 		}
@@ -107,7 +107,7 @@ func TestStatsDBWithoutStatsSource(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("status = %d", rec.Code)
 	}
-	var got filedb.StorageStats
+	var got storage.StorageStats
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestStatsDBReportsBackendError(t *testing.T) {
 }
 
 // countingStoreStorage is a Storage without StorageStats.
-type countingStoreStorage struct{ filedb.Storage }
+type countingStoreStorage struct{ storage.Store }
 
 // The cache is time-bounded, not forever: after the TTL the numbers are
 // recomputed. The TTL is a package constant, so the test waits it out on a

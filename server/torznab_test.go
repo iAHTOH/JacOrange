@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 // The regression this whole file exists for. Measured against production on
@@ -72,8 +72,8 @@ func TestCapsIsWellFormedAndClaimsOnlyWhatWeDo(t *testing.T) {
 	}
 }
 
-func sampleRecord() filedb.TorrentDetails {
-	return filedb.TorrentDetails{
+func sampleRecord() storage.TorrentDetails {
+	return storage.TorrentDetails{
 		"title":       "Матрица / The Matrix (1999)",
 		"trackerName": "rutor",
 		"url":         "https://rutor.is/torrent/123",
@@ -158,7 +158,7 @@ func TestEnrichTitlesAppendsTheVoices(t *testing.T) {
 // matches it with a regex and then ignores it, so /indexers/rutor/results
 // answers with every tracker; a brand-new endpoint must not repeat that.
 func TestIndexerSegmentFiltersByTracker(t *testing.T) {
-	items := []filedb.TorrentDetails{
+	items := []storage.TorrentDetails{
 		{"trackerName": "rutor", "title": "a"},
 		{"trackerName": "kinozal", "title": "b"},
 		// A merged duplicate stores both names in one comma-joined field, so
@@ -184,9 +184,9 @@ func TestIndexerSegmentFiltersByTracker(t *testing.T) {
 }
 
 func TestWindowAppliesOffsetAndLimit(t *testing.T) {
-	items := make([]filedb.TorrentDetails, 250)
+	items := make([]storage.TorrentDetails, 250)
 	for i := range items {
-		items[i] = filedb.TorrentDetails{"title": strconv.Itoa(i)}
+		items[i] = storage.TorrentDetails{"title": strconv.Itoa(i)}
 	}
 	if got, _ := applyTorznabWindow(items, map[string][]string{}); len(got) != 100 {
 		t.Errorf("no limit given → %d rows, want the advertised default of 100", len(got))
@@ -276,7 +276,7 @@ func TestGuidIsStableWithoutAnInfohash(t *testing.T) {
 	// offered with a details page in <link>, which a client would fail on.
 	bare := sampleRecord()
 	bare["magnet"] = ""
-	if got := withDownloadableLink([]filedb.TorrentDetails{bare}); len(got) != 0 {
+	if got := withDownloadableLink([]storage.TorrentDetails{bare}); len(got) != 0 {
 		t.Errorf("a magnet-less row survived the filter: %v", got)
 	}
 }
@@ -455,9 +455,9 @@ func TestFeedReportsOffsetAndTotal(t *testing.T) {
 		t.Errorf("pagination metadata missing:\n%s", truncate(body, 400))
 	}
 	// The window reports the offset it actually used, so the two cannot drift.
-	items := make([]filedb.TorrentDetails, 10)
+	items := make([]storage.TorrentDetails, 10)
 	for i := range items {
-		items[i] = filedb.TorrentDetails{"magnet": "magnet:?xt=urn:btih:" + strings.Repeat("a", 40)}
+		items[i] = storage.TorrentDetails{"magnet": "magnet:?xt=urn:btih:" + strings.Repeat("a", 40)}
 	}
 	if _, off := applyTorznabWindow(items, map[string][]string{"offset": {"4"}}); off != 4 {
 		t.Errorf("window reported offset %d, want 4", off)
@@ -470,7 +470,7 @@ func TestFeedReportsOffsetAndTotal(t *testing.T) {
 // A row a client cannot download must not be offered, and it must not be
 // counted in `total` either — otherwise the client pages through phantoms.
 func TestRowsWithoutAMagnetAreDropped(t *testing.T) {
-	items := []filedb.TorrentDetails{
+	items := []storage.TorrentDetails{
 		{"magnet": "magnet:?xt=urn:btih:" + strings.Repeat("a", 40), "title": "good"},
 		{"magnet": "", "url": "https://rutor.is/torrent/1", "title": "no magnet"},
 		{"url": "https://rutor.is/torrent/2", "title": "no magnet field at all"},

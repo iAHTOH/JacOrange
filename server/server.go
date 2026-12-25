@@ -52,8 +52,9 @@ import (
 	selfupdater "github.com/iAHTOH/go-selfupdater"
 
 	"jacorange/core"
-	"jacorange/filedb"
 	"jacorange/internal/p2p"
+	searchpkg "jacorange/search"
+	"jacorange/storage"
 	"jacorange/tracks"
 )
 
@@ -92,7 +93,7 @@ func buildVersion() VersionInfo {
 type Server struct {
 	Config              app.Config
 	cfgMu               sync.RWMutex
-	DB                  filedb.Storage
+	DB                  storage.Store
 	WWWRoot             string
 	Version             VersionInfo
 	KnabenParser        *knaben.Parser
@@ -196,7 +197,7 @@ func (s *Server) Wait() {
 	s.bgWG.Wait()
 }
 
-func New(cfg app.Config, db filedb.Storage, tracksDB *tracks.DB, wwwroot string) *Server {
+func New(cfg app.Config, db storage.Store, tracksDB *tracks.DB, wwwroot string) *Server {
 	if tracksDB == nil {
 		tracksDB = tracks.New("Data")
 		_ = tracksDB.Load()
@@ -609,7 +610,7 @@ func (s *Server) handleJackett(w http.ResponseWriter, r *http.Request) {
 	// lookup — case-sensitive — so a client sending Query= used to get an empty
 	// query and no results. Every spelling has to be listed (from PR #1).
 	query := firstQueryURL(q, "query", "Query", "q")
-	params := filedb.SearchParams{
+	params := storage.SearchParams{
 		APIKey:        firstQueryURL(q, "apikey", "apiKey"),
 		Query:         query,
 		Title:         q.Get("title"),
@@ -659,7 +660,7 @@ func (s *Server) handleTorrents(w http.ResponseWriter, r *http.Request) {
 			altname = resolvedAlt
 		}
 	}
-	params := filedb.TorrentsParams{
+	params := storage.TorrentsParams{
 		Search:    search,
 		AltName:   altname,
 		Exact:     parseBool(firstQueryURL(q, "exact")),
@@ -701,11 +702,11 @@ func (s *Server) handleTorrents(w http.ResponseWriter, r *http.Request) {
 	// whatever the trackers answered is stored and returned.
 	//
 	// "Nothing relevant" rather than "no rows": a substring hit is not an answer
-	// to "180" (filedb.RowsRelevant), and settling for it is what made short and
+	// to "180" (searchpkg.RowsRelevant), and settling for it is what made short and
 	// numeric titles look like an empty tracker. Both spellings go to the
 	// trackers — the client sends the Latin name and the Russian title, and the
 	// Russian trackers are asked for the Russian one first.
-	if err == nil && !filedb.RowsRelevant(items, params.Relased, search, altname) &&
+	if err == nil && !searchpkg.RowsRelevant(items, params.Relased, search, altname) &&
 		s.liveSearchQueries(r.Context(), []string{search, altname}) {
 		if live, liveErr := s.DB.TorrentsSearch(params); liveErr == nil && len(live) > 0 {
 			items = live
@@ -1757,7 +1758,7 @@ func (s *Server) handleCronMazepaParseLatest(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{"status": text})
 }
 
-func (s *Server) buildResults(items []filedb.TorrentDetails, rqnum bool) []map[string]any {
+func (s *Server) buildResults(items []storage.TorrentDetails, rqnum bool) []map[string]any {
 	out := make([]map[string]any, 0, len(items))
 	for _, src := range items {
 		t := s.enrichTorrentWithTracks(cloneMap(src))
@@ -1795,7 +1796,7 @@ func (s *Server) buildResults(items []filedb.TorrentDetails, rqnum bool) []map[s
 	return out
 }
 
-func categories(t filedb.TorrentDetails) ([]int, string) {
+func categories(t storage.TorrentDetails) ([]int, string) {
 	var types []string
 	switch v := t["types"].(type) {
 	case []any:
@@ -1840,7 +1841,7 @@ func defaultString(v, def string) string {
 	return v
 }
 
-func parseSize(t filedb.TorrentDetails) float64 {
+func parseSize(t storage.TorrentDetails) float64 {
 	switch v := t["size"].(type) {
 	case int64:
 		return float64(v)

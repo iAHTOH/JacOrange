@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 // /stats/db — how much is stored and how much room it takes.
@@ -24,7 +24,7 @@ const dbStatsTTL = time.Minute
 type dbStatsCache struct {
 	mu  sync.Mutex
 	at  time.Time
-	row filedb.StorageStats
+	row storage.StorageStats
 	err error
 }
 
@@ -45,12 +45,12 @@ func (s *Server) handleStatsDB(w http.ResponseWriter, r *http.Request) {
 
 // dbStats returns the cached statistics, recomputing them when the cache is
 // older than dbStatsTTL or when the caller asked for a refresh.
-func (s *Server) dbStats(ctx context.Context, refresh bool) (filedb.StorageStats, error) {
-	src, ok := s.DB.(filedb.StatsSource)
+func (s *Server) dbStats(ctx context.Context, refresh bool) (storage.StorageStats, error) {
+	src, ok := s.DB.(storage.StatsSource)
 	if !ok {
 		// A backend that cannot count itself still gets a card: the name alone
 		// beats a 404 and a blank space on the page.
-		return filedb.StorageStats{
+		return storage.StorageStats{
 			Backend:     s.backendName(),
 			CollectedAt: time.Now().UTC().Format(time.RFC3339),
 		}, nil

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 // Torznab XML — the format Sonarr, Radarr and Prowlarr actually speak.
@@ -141,7 +141,7 @@ func (s *Server) handleTorznab(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	params := filedb.SearchParams{
+	params := storage.SearchParams{
 		APIKey:        firstQueryURL(q, "apikey", "apiKey"),
 		Query:         query,
 		Title:         title,
@@ -189,12 +189,12 @@ func (s *Server) handleTorznab(w http.ResponseWriter, r *http.Request) {
 // (`mergeduplicates`), e.g. "kinozal, rutracker", so this splits before
 // comparing — an equality test would drop exactly the rows that two trackers
 // agreed on.
-func filterByTracker(items []filedb.TorrentDetails, indexer string) []filedb.TorrentDetails {
+func filterByTracker(items []storage.TorrentDetails, indexer string) []storage.TorrentDetails {
 	want := strings.ToLower(strings.TrimSpace(indexer))
 	if want == "" {
 		return items
 	}
-	out := make([]filedb.TorrentDetails, 0, len(items))
+	out := make([]storage.TorrentDetails, 0, len(items))
 	for _, it := range items {
 		for _, name := range strings.Split(asString(it["trackerName"]), ",") {
 			if strings.EqualFold(strings.TrimSpace(name), want) {
@@ -209,7 +209,7 @@ func filterByTracker(items []filedb.TorrentDetails, indexer string) []filedb.Tor
 // applyTorznabWindow applies offset/limit, which caps advertises as max 1000
 // and default 100. The search itself returns everything it found, so without
 // this a client asking for a page would get the lot.
-func applyTorznabWindow(items []filedb.TorrentDetails, q map[string][]string) ([]filedb.TorrentDetails, int) {
+func applyTorznabWindow(items []storage.TorrentDetails, q map[string][]string) ([]storage.TorrentDetails, int) {
 	get := func(k string) int {
 		if v, ok := q[k]; ok && len(v) > 0 {
 			return atoi(v[0])
@@ -328,8 +328,8 @@ func torznabRSS(itemsXML, origin, apiURL string, offset, total int) string {
 }
 
 // withDownloadableLink keeps only rows carrying a magnet.
-func withDownloadableLink(items []filedb.TorrentDetails) []filedb.TorrentDetails {
-	out := make([]filedb.TorrentDetails, 0, len(items))
+func withDownloadableLink(items []storage.TorrentDetails) []storage.TorrentDetails {
+	out := make([]storage.TorrentDetails, 0, len(items))
 	for _, it := range items {
 		if strings.HasPrefix(strings.ToLower(asString(it["magnet"])), "magnet:") {
 			out = append(out, it)
@@ -338,7 +338,7 @@ func withDownloadableLink(items []filedb.TorrentDetails) []filedb.TorrentDetails
 	return out
 }
 
-func (s *Server) torznabItems(items []filedb.TorrentDetails, rqnum bool, assignedCat string, enrich bool) string {
+func (s *Server) torznabItems(items []storage.TorrentDetails, rqnum bool, assignedCat string, enrich bool) string {
 	var b strings.Builder
 	for _, src := range items {
 		b.WriteString(s.torznabItem(src, rqnum, assignedCat, enrich))
@@ -346,7 +346,7 @@ func (s *Server) torznabItems(items []filedb.TorrentDetails, rqnum bool, assigne
 	return b.String()
 }
 
-func (s *Server) torznabItem(src filedb.TorrentDetails, rqnum bool, assignedCat string, enrich bool) string {
+func (s *Server) torznabItem(src storage.TorrentDetails, rqnum bool, assignedCat string, enrich bool) string {
 	t := s.enrichTorrentWithTracks(cloneMap(src))
 
 	title := asString(t["title"])
@@ -501,8 +501,8 @@ func hasLatin(s string) bool    { return latinRe.MatchString(s) }
 // pubDate is. A missing or implausible date falls back to now rather than to
 // the zero time: a 1-January-0001 item sorts to the bottom forever and some
 // clients refuse the feed outright.
-func torznabPubDate(t filedb.TorrentDetails) string {
-	when := filedbTime(t, "createTime")
+func torznabPubDate(t storage.TorrentDetails) string {
+	when := recordTime(t, "createTime")
 	if when.IsZero() || when.Year() < 2000 {
 		when = time.Now()
 	}

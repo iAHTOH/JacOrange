@@ -13,7 +13,8 @@ import (
 	"time"
 
 	"jacorange/app"
-	"jacorange/filedb"
+	"jacorange/internal/teststore"
+	"jacorange/storage"
 	"jacorange/tracks"
 )
 
@@ -35,11 +36,11 @@ func newContractFixture(t *testing.T) http.Handler {
 	cfg.LiveSearch.Enable = false
 	cfg.MergeDuplicates = true
 
-	db := filedb.New(cfg, filepath.Join(dir, "Data"))
+	db := teststore.New(cfg, filepath.Join(dir, "Data"))
 	s := New(cfg, db, tracks.New(filepath.Join(dir, "Data")), "")
 
 	matrixKey := db.KeyDb("Matrix", "Matrix")
-	matrixBucket := map[string]filedb.TorrentDetails{
+	matrixBucket := map[string]storage.TorrentDetails{
 		"https://rutor.example/t/1": {
 			"trackerName":  "rutor",
 			"types":        []string{"movie"},
@@ -80,7 +81,7 @@ func newContractFixture(t *testing.T) http.Handler {
 	}
 
 	duneKey := db.KeyDb("Dune", "Dune")
-	duneBucket := map[string]filedb.TorrentDetails{
+	duneBucket := map[string]storage.TorrentDetails{
 		"https://nnmclub.example/t/3": {
 			"trackerName":  "nnmclub",
 			"types":        []string{"movie"},
@@ -101,9 +102,6 @@ func newContractFixture(t *testing.T) http.Handler {
 	}
 	if err := db.SaveBucket(duneKey, duneBucket, time.Date(2026, 3, 3, 5, 6, 7, 0, time.UTC)); err != nil {
 		t.Fatal(err)
-	}
-	if err := db.SaveChangesToFileNow(); err != nil {
-		t.Fatalf("SaveChangesToFileNow: %v", err)
 	}
 	return s.Handler()
 }

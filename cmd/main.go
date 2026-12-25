@@ -225,9 +225,6 @@ func main() {
 	// переключатели в init.yaml и форме настроек применяются без перезапуска.
 	go srv.RunUpdateLoop(ctx)
 	srv.WarmDBStats(ctx)
-	go background.RunSyncCron(ctx, cfg, db)
-	go background.RunSyncSpidr(ctx, cfg, db)
-	go background.RunEvercacheCron(ctx, db)
 	addr := listenAddress(cfg.ListenIP, cfg.ListenPort)
 
 	httpServer := &http.Server{

@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	"jacorange/app"
-	"jacorange/filedb"
+	"jacorange/internal/teststore"
 	"jacorange/tracks"
 )
 
@@ -61,7 +61,7 @@ func backupServer(t *testing.T) (*Server, string) {
 	// Built through New so the restore path's UpdateConfig reaches real
 	// parsers; a hand-made Server has none and panics there, which would have
 	// left the reload step untested.
-	db := filedb.New(cfg, filepath.Join(dir, "Data"))
+	db := teststore.New(cfg, filepath.Join(dir, "Data"))
 	s := New(cfg, db, tracks.New(filepath.Join(dir, "Data")), "")
 	return s, dir
 }
@@ -109,8 +109,8 @@ func TestBackupCarriesSettingsAndStateButNotTheDatabase(t *testing.T) {
 		t.Error("stats.json попал в архив, хотя он производный")
 	}
 	for name := range files {
-		if strings.Contains(name, "fdb") || strings.Contains(name, "masterDb") {
-			t.Errorf("данные БД попали в архив настроек: %s", name)
+		if !backupMemberAllowed(name) {
+			t.Errorf("в архиве настроек оказался неожиданный элемент %s", name)
 		}
 	}
 }
@@ -243,7 +243,7 @@ func TestRestoreRefusesPathsOutsideTheBackup(t *testing.T) {
 		"/etc/passwd",
 		"temp/../../../root/.ssh/authorized_keys",
 		"cookie/../../init.yaml",
-		"Data/fdb/2f/15f2",
+		"Data/old-db/2f/15f2",
 		"temp/evil.sh",
 		"temp/nested/dir/cf_auto.json",
 		"build_all.sh",
