@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 // The fixtures in testdata/ are live captures from subsplease.org (2026-09-25),
@@ -236,7 +236,7 @@ func TestReleaseWithoutPreferredResIsDropped(t *testing.T) {
 }
 
 func TestFormatSizeRoundTripsThroughComputeSize(t *testing.T) {
-	// The spelling matters: filedb.computeSize reads "gb"/"tb" and treats
+	// The spelling matters: storage.computeSize reads "gb"/"tb" and treats
 	// anything else as megabytes, so a unit it cannot place silently gives
 	// size=0 for the whole tracker.
 	for _, c := range []struct {
@@ -303,11 +303,11 @@ func TestRecordGetsComputedFieldsThroughTheSavePath(t *testing.T) {
 		t.Fatal("the parser preset quality; UpdateFullDetails would then skip this record")
 	}
 
-	merged := filedb.MergeTorrent(nil, rec, 0)
+	merged := storage.MergeTorrent(nil, rec, 0)
 	if !merged.NeedsFull {
 		t.Error("a new record should be flagged for UpdateFullDetails")
 	}
-	filedb.UpdateFullDetails(merged.Torrent)
+	storage.UpdateFullDetails(merged.Torrent)
 
 	got := merged.Torrent
 	if got["quality"] != 1080 {

@@ -22,7 +22,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 const trackerName = "toloka"
@@ -88,7 +88,7 @@ type Task struct {
 }
 
 type parseItem struct {
-	Torrent    filedb.TorrentDetails
+	Torrent    storage.TorrentDetails
 	DownloadID string
 }
 
@@ -104,7 +104,7 @@ type ParseResult struct {
 
 type Parser struct {
 	Config  app.Config
-	DB      filedb.Storage
+	DB      storage.Store
 	DataDir string
 	Fetcher *core.Fetcher
 	loc     *time.Location
@@ -248,7 +248,7 @@ func isDisabled(list []string, tracker string) bool {
 	return false
 }
 
-func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
+func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 	loc, err := time.LoadLocation("Asia/Jerusalem")
 	if err != nil || loc == nil {
 		loc = time.FixedZone("+0200", 2*3600)
@@ -719,7 +719,7 @@ func asString(v any) string {
 	}
 }
 
-func fileTime(td filedb.TorrentDetails) time.Time {
+func fileTime(td storage.TorrentDetails) time.Time {
 	for _, key := range []string{"updateTime", "createTime"} {
 		if s := strings.TrimSpace(asString(td[key])); s != "" {
 			for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04:05"} {
@@ -775,7 +775,7 @@ func parsePageHTML(host, cat, htmlBody string) []parseItem {
 		}
 		sid, _ := strconv.Atoi(sidRaw)
 		pir, _ := strconv.Atoi(pirRaw)
-		td := filedb.TorrentRecord{
+		td := storage.TorrentRecord{
 			TrackerName:  trackerName,
 			Types:        types,
 			URL:          host + "/" + strings.TrimLeft(urlPath, "/"),
@@ -799,7 +799,7 @@ func parsePageHTML(host, cat, htmlBody string) []parseItem {
 func (p *Parser) saveTorrents(ctx context.Context, items []parseItem) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
 	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Toloka.Log)
-	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(items))
+	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(items))
 	changed := make(map[string]time.Time, len(items))
 	cookie, err := p.ensureCookie(ctx)
 	if err != nil {
@@ -847,11 +847,11 @@ func (p *Parser) saveTorrents(ctx context.Context, items []parseItem) (int, int,
 			}
 			incoming["magnet"] = magnet
 		}
-		var ex filedb.TorrentDetails
+		var ex storage.TorrentDetails
 		if exists {
 			ex = existing
 		}
-		result := filedb.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue

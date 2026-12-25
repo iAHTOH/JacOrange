@@ -21,7 +21,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 const trackerName = "torrentby"
@@ -85,7 +85,7 @@ func (t *Task) MarkToday(loc *time.Location) {
 
 type Parser struct {
 	Config  app.Config
-	DB      filedb.Storage
+	DB      storage.Store
 	DataDir string
 	Client  *http.Client
 	Fetcher *core.Fetcher
@@ -111,7 +111,7 @@ type ParseResult struct {
 	PerCategory                              map[string]int
 }
 
-func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
+func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 	loc, err := time.LoadLocation("Asia/Jerusalem")
 	if err != nil {
 		loc = time.FixedZone("+0200", 2*3600)
@@ -505,7 +505,7 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 	return strings.Join(lines, "\n") + "\n", nil
 }
 
-func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]filedb.TorrentDetails, error) {
+func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]storage.TorrentDetails, error) {
 	baseURL := strings.TrimRight(requestHost(p.Config.TorrentBy), "/")
 	rawURL := fmt.Sprintf("%s/%s/?page=%d", baseURL, cat, page)
 	cookie := p.cookie()
@@ -607,8 +607,8 @@ func (p *Parser) httpGet(ctx context.Context, rawURL, cookie string) ([]byte, er
 	return data, nil
 }
 
-func parsePageHTML(host, cat, htmlBody string, now time.Time) []filedb.TorrentDetails {
-	out := make([]filedb.TorrentDetails, 0)
+func parsePageHTML(host, cat, htmlBody string, now time.Time) []storage.TorrentDetails {
+	out := make([]storage.TorrentDetails, 0)
 	for _, row := range rowSplitRe.Split(htmlBody, -1)[1:] {
 		if strings.TrimSpace(row) == "" || !strings.Contains(row, "magnet:?xt=urn") {
 			continue
@@ -657,7 +657,7 @@ func parsePageHTML(host, cat, htmlBody string, now time.Time) []filedb.TorrentDe
 		}
 		sid, _ := strconv.Atoi(sidRaw)
 		pir, _ := strconv.Atoi(pirRaw)
-		out = append(out, filedb.TorrentRecord{
+		out = append(out, storage.TorrentRecord{
 			TrackerName:  trackerName,
 			Types:        types,
 			URL:          strings.TrimRight(host, "/") + "/" + strings.TrimLeft(urlPath, "/"),
@@ -678,10 +678,10 @@ func parsePageHTML(host, cat, htmlBody string, now time.Time) []filedb.TorrentDe
 	return out
 }
 
-func (p *Parser) saveTorrents(torrents []filedb.TorrentDetails) (int, int, int, int, error) {
+func (p *Parser) saveTorrents(torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
 	plog := core.NewParserLog(trackerName, filepath.Join(p.DataDir, "log"), p.Config.LogParsers && p.Config.TorrentBy.Log)
-	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
+	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
 		key := p.DB.KeyDb(asString(incoming["name"]), asString(incoming["originalname"]))
@@ -705,17 +705,17 @@ func (p *Parser) saveTorrents(torrents []filedb.TorrentDetails) (int, int, int, 
 		}
 		existing, exists := bucket[urlv]
 		if !exists {
-			if oldURL, found := filedb.FindByTrackerID(bucket, trackerName, urlv); found {
+			if oldURL, found := storage.FindByTrackerID(bucket, trackerName, urlv); found {
 				existing = bucket[oldURL]
 				delete(bucket, oldURL)
 				exists = true
 			}
 		}
-		var ex filedb.TorrentDetails
+		var ex storage.TorrentDetails
 		if exists {
 			ex = existing
 		}
-		result := filedb.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -1010,7 +1010,7 @@ func replaceBadNames(s string) string {
 	return s
 }
 
-func fileTime(t filedb.TorrentDetails) time.Time {
+func fileTime(t storage.TorrentDetails) time.Time {
 	for _, key := range []string{"updateTime", "createTime"} {
 		s := strings.TrimSpace(asString(t[key]))
 		if s == "" {

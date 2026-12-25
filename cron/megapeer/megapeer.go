@@ -17,7 +17,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 const trackerName = "megapeer"
@@ -72,7 +72,7 @@ var categories = []string{"80", "79", "6", "5", "55", "57", "76"}
 
 type Parser struct {
 	Config  app.Config
-	DB      filedb.Storage
+	DB      storage.Store
 	Fetcher *core.Fetcher
 	mu      sync.Mutex
 	working bool
@@ -85,7 +85,7 @@ type ParseResult struct {
 	PerCategory                              map[string]int
 }
 
-func New(cfg app.Config, db filedb.Storage) *Parser {
+func New(cfg app.Config, db storage.Store) *Parser {
 	return &Parser{Config: cfg, DB: db, Fetcher: core.NewFetcher(cfg)}
 }
 
@@ -162,7 +162,7 @@ func (p *Parser) parseCategory(ctx context.Context, cat string, maxpage int, res
 	return catFetched, hadValidResponse
 }
 
-func (p *Parser) fetchPage(ctx context.Context, cat string, page int) ([]filedb.TorrentDetails, bool, error) {
+func (p *Parser) fetchPage(ctx context.Context, cat string, page int) ([]storage.TorrentDetails, bool, error) {
 	browseURL := strings.TrimRight(requestHost(p.Config.Megapeer), "/") + "/browse.php?cat=" + cat + "&page=" + strconv.Itoa(page)
 	body, err := p.getBrowsePage(ctx, browseURL, cat)
 	if err != nil {
@@ -256,10 +256,10 @@ func (p *Parser) getBrowsePage(ctx context.Context, rawURL, cat string) (string,
 	return "", nil
 }
 
-func parsePageHTML(host, cat, body string) []filedb.TorrentDetails {
+func parsePageHTML(host, cat, body string) []storage.TorrentDetails {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	parts := rowSplitRe.Split(body, -1)
-	out := make([]filedb.TorrentDetails, 0, len(parts))
+	out := make([]storage.TorrentDetails, 0, len(parts))
 	for _, row := range parts[1:] {
 		reFind := func(re *regexp.Regexp, group int) string {
 			m := re.FindStringSubmatch(row)
@@ -301,7 +301,7 @@ func parsePageHTML(host, cat, body string) []filedb.TorrentDetails {
 		}
 		sid, _ := strconv.Atoi(sidRaw)
 		pir, _ := strconv.Atoi(pirRaw)
-		out = append(out, filedb.TorrentRecord{
+		out = append(out, storage.TorrentRecord{
 			TrackerName:  trackerName,
 			Types:        types,
 			URL:          strings.TrimRight(host, "/") + "/" + strings.TrimLeft(urlPath, "/"),
@@ -321,10 +321,10 @@ func parsePageHTML(host, cat, body string) []filedb.TorrentDetails {
 	return out
 }
 
-func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDetails) (int, int, int, int, error) {
+func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
 	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Megapeer.Log)
-	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
+	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
 		key := p.DB.KeyDb(asString(incoming["name"]), asString(incoming["originalname"]))
@@ -348,7 +348,7 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDeta
 		}
 		existing, exists := bucket[urlv]
 		if !exists {
-			if oldURL, found := filedb.FindByTrackerID(bucket, trackerName, urlv); found {
+			if oldURL, found := storage.FindByTrackerID(bucket, trackerName, urlv); found {
 				existing = bucket[oldURL]
 				delete(bucket, oldURL)
 				exists = true
@@ -364,11 +364,11 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDeta
 			}
 			incoming["magnet"] = magnet
 		}
-		var ex filedb.TorrentDetails
+		var ex storage.TorrentDetails
 		if exists {
 			ex = existing
 		}
-		result := filedb.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -531,7 +531,7 @@ func parseCreateTime(line, layout string) time.Time {
 	return tm
 }
 
-func fileTime(t filedb.TorrentDetails) time.Time {
+func fileTime(t storage.TorrentDetails) time.Time {
 	for _, key := range []string{"updateTime", "createTime"} {
 		s := strings.TrimSpace(asString(t[key]))
 		if s == "" {

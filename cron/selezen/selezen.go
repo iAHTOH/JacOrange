@@ -20,7 +20,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 const trackerName = "selezen"
@@ -90,7 +90,7 @@ func (t *Task) MarkToday() {
 
 type Parser struct {
 	Config  app.Config
-	DB      filedb.Storage
+	DB      storage.Store
 	DataDir string
 	Fetcher *core.Fetcher
 
@@ -117,7 +117,7 @@ type ParseResult struct {
 	Failed  int    `json:"failed"`
 }
 
-func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
+func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 	p := &Parser{Config: cfg, DB: db, DataDir: dataDir, Fetcher: core.NewFetcher(cfg), domain: core.DomainFromHost(cfg.Selezen.Host)}
 	_ = p.loadTasks()
 	if saved, _ := core.DefaultSessionStore().LoadAuth(p.domain); saved != "" {
@@ -213,9 +213,9 @@ func (p *Parser) parsePage(ctx context.Context, page int) (int, int, int, int, i
 	return len(torrents), added, updated, skipped, failed, err
 }
 
-func parsePageHTML(htmlBody string) []filedb.TorrentDetails {
+func parsePageHTML(htmlBody string) []storage.TorrentDetails {
 	rows := rowSplitRe.Split(replaceBadNames(htmlBody), -1)
-	out := make([]filedb.TorrentDetails, 0, len(rows))
+	out := make([]storage.TorrentDetails, 0, len(rows))
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	for _, row := range rows[1:] {
 		if strings.TrimSpace(row) == "" || badAnimeMarkerRe.MatchString(row) {
@@ -250,7 +250,7 @@ func parsePageHTML(htmlBody string) []filedb.TorrentDetails {
 		}
 		sid, _ := strconv.Atoi(sidRaw)
 		pir, _ := strconv.Atoi(pirRaw)
-		out = append(out, filedb.TorrentRecord{
+		out = append(out, storage.TorrentRecord{
 			TrackerName:  trackerName,
 			Types:        typesForRow(row, title, urlv),
 			URL:          urlv,
@@ -270,10 +270,10 @@ func parsePageHTML(htmlBody string) []filedb.TorrentDetails {
 	return out
 }
 
-func (p *Parser) saveTorrents(ctx context.Context, cookie string, torrents []filedb.TorrentDetails) (int, int, int, int, error) {
+func (p *Parser) saveTorrents(ctx context.Context, cookie string, torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
 	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Selezen.Log)
-	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
+	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 
 	for _, incoming := range torrents {
@@ -322,11 +322,11 @@ func (p *Parser) saveTorrents(ctx context.Context, cookie string, torrents []fil
 			}
 			incoming["magnet"] = magnet
 		}
-		var ex filedb.TorrentDetails
+		var ex storage.TorrentDetails
 		if exists {
 			ex = existing
 		}
-		result := filedb.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -884,7 +884,7 @@ func matchDecode(re *regexp.Regexp, s string) string {
 	return strings.TrimSpace(cleanSpaceRe.ReplaceAllString(html.UnescapeString(m[1]), " "))
 }
 
-func fileTime(t filedb.TorrentDetails) time.Time {
+func fileTime(t storage.TorrentDetails) time.Time {
 	for _, key := range []string{"updateTime", "createTime"} {
 		s := strings.TrimSpace(asString(t[key]))
 		if s == "" {

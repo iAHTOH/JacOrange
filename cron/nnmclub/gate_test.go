@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 // nnmclub refuses .torrent downloads (503) when they come too fast. The window
@@ -33,7 +33,7 @@ func TestQuickSearchWaitsOutARefusedDownload(t *testing.T) {
 func TestResolveLiveMagnetsStripsTheScratchKey(t *testing.T) {
 	p := &Parser{}
 	p.dlGate.Block(time.Minute, "download refused (HTTP 503)")
-	items := []filedb.TorrentDetails{
+	items := []storage.TorrentDetails{
 		{"_dl": "111", "title": "a"},
 		{"_dl": "222", "title": "b"},
 	}

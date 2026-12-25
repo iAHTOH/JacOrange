@@ -19,7 +19,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 const (
@@ -44,7 +44,7 @@ var detailsIDRe = regexp.MustCompile(`\?id=(\d+)`)
 
 type Parser struct {
 	Config  app.Config
-	DB      filedb.Storage
+	DB      storage.Store
 	Fetcher *core.Fetcher
 	DataDir string
 	mu      sync.Mutex
@@ -138,7 +138,7 @@ type videoBlock struct {
 	Quality string `json:"quality"`
 }
 
-func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
+func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 	if strings.TrimSpace(dataDir) == "" {
 		dataDir = "Data"
 	}
@@ -202,8 +202,8 @@ func (p *Parser) parseInternal(ctx context.Context, lastnewtor string, limit int
 	return res, nil
 }
 
-func (p *Parser) fetchTorrentsFromAPI(ctx context.Context, limit int, afterDate *int64) ([]filedb.TorrentDetails, error) {
-	all := make([]filedb.TorrentDetails, 0, limit)
+func (p *Parser) fetchTorrentsFromAPI(ctx context.Context, limit int, afterDate *int64) ([]storage.TorrentDetails, error) {
+	all := make([]storage.TorrentDetails, 0, limit)
 	// bitru's before_date cursor does not reliably advance the window: asking
 	// for the page after the one just read returns the same torrents again
 	// (measured: page 1 was 99 records, 99 of them repeats of page 0). Paging on
@@ -296,7 +296,7 @@ func (p *Parser) apiRequestAsync(ctx context.Context, jsonParams map[string]any)
 	return &out, nil
 }
 
-func (p *Parser) mapToTorrentDetails(item *apiItem) filedb.TorrentDetails {
+func (p *Parser) mapToTorrentDetails(item *apiItem) storage.TorrentDetails {
 	if item == nil || item.Torrent == nil || item.Info == nil || item.Template == nil {
 		return nil
 	}
@@ -329,7 +329,7 @@ func (p *Parser) mapToTorrentDetails(item *apiItem) filedb.TorrentDetails {
 	}
 	detailURL := strings.TrimRight(p.Config.Bitru.Host, "/") + "/details.php?id=" + strconv.FormatInt(int64(item.Torrent.ID), 10)
 	createTime := time.Unix(int64(item.Torrent.Added), 0).UTC()
-	res := filedb.TorrentRecord{
+	res := storage.TorrentRecord{
 		TrackerName: "bitru",
 		Types:       types,
 		URL:         detailURL,
@@ -353,11 +353,11 @@ func (p *Parser) mapToTorrentDetails(item *apiItem) filedb.TorrentDetails {
 	return res
 }
 
-func (p *Parser) saveTorrentsAndMagnets(ctx context.Context, torrents []filedb.TorrentDetails) (int, int, int, int, error) {
+func (p *Parser) saveTorrentsAndMagnets(ctx context.Context, torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
 	rateLimited := false
 	plog := core.NewParserLog("bitruapi", filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Bitru.Log)
-	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
+	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
 		key := p.DB.KeyDb(asString(incoming["name"]), asString(incoming["originalname"]))
@@ -439,11 +439,11 @@ func (p *Parser) saveTorrentsAndMagnets(ctx context.Context, torrents []filedb.T
 			incoming["magnet"] = magnet
 		}
 		incoming["_sn"] = nil
-		var ex filedb.TorrentDetails
+		var ex storage.TorrentDetails
 		if exists {
 			ex = existing
 		}
-		result := filedb.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -549,7 +549,7 @@ func looksLikeHTML(data []byte) bool {
 	return false
 }
 
-func (p *Parser) writeLastNewTor(torrents []filedb.TorrentDetails) error {
+func (p *Parser) writeLastNewTor(torrents []storage.TorrentDetails) error {
 	if len(torrents) == 0 {
 		return nil
 	}
@@ -637,7 +637,7 @@ func parseAnyInt64(v any) int64 {
 	}
 }
 
-func fileTime(t filedb.TorrentDetails) time.Time {
+func fileTime(t storage.TorrentDetails) time.Time {
 	for _, key := range []string{"updateTime", "createTime"} {
 		s := strings.TrimSpace(asString(t[key]))
 		if s == "" {

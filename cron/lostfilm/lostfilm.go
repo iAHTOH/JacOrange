@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/url"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,7 +17,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 const trackerName = "lostfilm"
@@ -44,7 +43,7 @@ var (
 
 type Parser struct {
 	Config  app.Config
-	DB      filedb.Storage
+	DB      storage.Store
 	Fetcher *core.Fetcher
 
 	mu      sync.Mutex
@@ -202,7 +201,7 @@ type pageCounters struct {
 	WithoutMag int
 }
 
-func New(cfg app.Config, db filedb.Storage) *Parser {
+func New(cfg app.Config, db storage.Store) *Parser {
 	return &Parser{Config: cfg, DB: db, Fetcher: core.NewFetcher(cfg)}
 }
 
@@ -343,7 +342,7 @@ func (p *Parser) ParseSeasonPacks(ctx context.Context, series string) (string, e
 	original := strings.ReplaceAll(series, "_", " ")
 	name := firstNonEmpty(russianName, original)
 	seen := map[string]struct{}{}
-	var torrents []filedb.TorrentDetails
+	var torrents []storage.TorrentDetails
 	for _, m := range vLinkRe.FindAllStringSubmatch(body, -1) {
 		if len(m) < 2 {
 			continue
@@ -369,7 +368,7 @@ func (p *Parser) ParseSeasonPacks(ctx context.Context, series string) (string, e
 		now := time.Now().UTC().Format(time.RFC3339Nano)
 		for _, mag := range mags {
 			q := normalizeQuality(mag.Quality)
-			torrents = append(torrents, filedb.TorrentRecord{
+			torrents = append(torrents, storage.TorrentRecord{
 				TrackerName:  trackerName,
 				Types:        []string{"serial"},
 				URL:          vURL + "#" + q,
@@ -425,43 +424,22 @@ func (p *Parser) VerifyPage(ctx context.Context, series string) ([]VerifyItem, s
 }
 
 func (p *Parser) Stats() StatsResult {
-	_ = p.DB.RebuildIndexes()
-	keySet := map[string]struct{}{}
-	for _, keys := range p.DB.FastDB() {
-		for _, key := range keys {
-			keySet[key] = struct{}{}
-		}
+	st, err := p.DB.StatsByTracker(context.Background(), trackerName)
+	if err != nil {
+		return StatsResult{}
 	}
-	res := StatsResult{}
-	var keysWithLost []string
-	for key := range keySet {
-		bucket, err := p.DB.OpenRead(key)
-		if err != nil {
-			continue
-		}
-		hasLost := false
-		for _, t := range bucket {
-			if !strings.EqualFold(asString(t["trackerName"]), trackerName) {
-				continue
-			}
-			hasLost = true
-			res.Total++
-			if strings.TrimSpace(asString(t["magnet"])) != "" {
-				res.WithMagnet++
-			}
-		}
-		if hasLost {
-			keysWithLost = append(keysWithLost, key)
-		}
+	res := StatsResult{
+		Total:         st.Total,
+		WithMagnet:    st.WithMagnet,
+		WithoutMagnet: st.WithoutMagnet,
+		KeysCount:     st.KeysCount,
 	}
-	sort.Strings(keysWithLost)
-	res.WithoutMagnet = res.Total - res.WithMagnet
-	res.KeysCount = len(keysWithLost)
-	if len(keysWithLost) > 50 {
-		res.Keys = append([]string(nil), keysWithLost[:50]...)
-		res.KeysMore = len(keysWithLost) - 50
-	} else {
-		res.Keys = keysWithLost
+	keys := append([]string(nil), st.Keys...)
+	if len(keys) > 50 {
+		res.Keys = keys[:50]
+		res.KeysMore = len(keys) - 50
+	} else if len(keys) > 0 {
+		res.Keys = keys
 	}
 	return res
 }
@@ -503,9 +481,9 @@ func (p *Parser) parsePage(ctx context.Context, host, cookie string, page int, p
 	return out, err
 }
 
-func (p *Parser) collectFromEpisodeLinks(htmlBody, host string, nameMap map[string][2]string) []filedb.TorrentDetails {
+func (p *Parser) collectFromEpisodeLinks(htmlBody, host string, nameMap map[string][2]string) []storage.TorrentDetails {
 	seen := map[string]struct{}{}
-	list := make([]filedb.TorrentDetails, 0)
+	list := make([]storage.TorrentDetails, 0)
 	for _, m := range episodeLinkRe.FindAllStringSubmatch(htmlBody, -1) {
 		if len(m) < 6 {
 			continue
@@ -539,7 +517,7 @@ func (p *Parser) collectFromEpisodeLinks(htmlBody, host string, nameMap map[stri
 		}
 		seen[urlPath] = struct{}{}
 		now := ct.UTC().Format(time.RFC3339Nano)
-		list = append(list, filedb.TorrentRecord{
+		list = append(list, storage.TorrentRecord{
 			TrackerName:  trackerName,
 			Types:        []string{"serial"},
 			URL:          absURL(host, "/"+urlPath),
@@ -555,8 +533,8 @@ func (p *Parser) collectFromEpisodeLinks(htmlBody, host string, nameMap map[stri
 	return list
 }
 
-func (p *Parser) collectFromNewMovie(htmlBody, host string, page int) []filedb.TorrentDetails {
-	list := make([]filedb.TorrentDetails, 0)
+func (p *Parser) collectFromNewMovie(htmlBody, host string, page int) []storage.TorrentDetails {
+	list := make([]storage.TorrentDetails, 0)
 	for _, m := range newMovieRe.FindAllStringSubmatch(htmlBody, -1) {
 		if len(m) < 4 {
 			continue
@@ -590,7 +568,7 @@ func (p *Parser) collectFromNewMovie(htmlBody, host string, page int) []filedb.T
 		original := strings.ReplaceAll(serieName, "_", " ")
 		name := firstNonEmpty(shortenSeriesName(html.UnescapeString(strings.TrimSpace(m[2]))), original)
 		now := ct.UTC().Format(time.RFC3339Nano)
-		list = append(list, filedb.TorrentRecord{
+		list = append(list, storage.TorrentRecord{
 			TrackerName:  trackerName,
 			Types:        []string{"serial"},
 			URL:          absURL(host, "/"+urlPath),
@@ -606,8 +584,8 @@ func (p *Parser) collectFromNewMovie(htmlBody, host string, page int) []filedb.T
 	return list
 }
 
-func (p *Parser) collectFromHorBreaker(htmlBody, host string, page int) []filedb.TorrentDetails {
-	list := make([]filedb.TorrentDetails, 0)
+func (p *Parser) collectFromHorBreaker(htmlBody, host string, page int) []storage.TorrentDetails {
+	list := make([]storage.TorrentDetails, 0)
 	for _, row := range strings.Split(htmlBody, `class="hor-breaker dashed"`)[1:] {
 		urlPath := firstSubmatch(row, `href="/([^"]+)"`)
 		sinfo := strings.TrimSpace(firstSubmatch(row, `<div class="left-part">([^<]+)</div>`))
@@ -626,7 +604,7 @@ func (p *Parser) collectFromHorBreaker(htmlBody, host string, page int) []filedb
 		}
 		relased := ct.Year()
 		now := ct.UTC().Format(time.RFC3339Nano)
-		list = append(list, filedb.TorrentRecord{
+		list = append(list, storage.TorrentRecord{
 			TrackerName:  trackerName,
 			Types:        []string{"serial"},
 			URL:          absURL(host, "/"+urlPath),
@@ -642,9 +620,9 @@ func (p *Parser) collectFromHorBreaker(htmlBody, host string, page int) []filedb
 	return list
 }
 
-func (p *Parser) collectFromMovies(ctx context.Context, htmlBody, host, cookie string) ([]filedb.TorrentDetails, error) {
+func (p *Parser) collectFromMovies(ctx context.Context, htmlBody, host, cookie string) ([]storage.TorrentDetails, error) {
 	seen := map[string]struct{}{}
-	list := make([]filedb.TorrentDetails, 0)
+	list := make([]storage.TorrentDetails, 0)
 	for _, row := range strings.Split(htmlBody, `class="hor-breaker dashed"`)[1:] {
 		urlPath := firstSubmatch(row, `href="/([^"]+)"`)
 		leftPart := strings.TrimSpace(firstSubmatch(row, `<div class="left-part">([^<]+)</div>`))
@@ -680,7 +658,7 @@ func (p *Parser) collectFromMovies(ctx context.Context, htmlBody, host, cookie s
 		original = html.UnescapeString(original)
 		for _, mag := range mags {
 			q := normalizeQuality(mag.Quality)
-			list = append(list, filedb.TorrentRecord{
+			list = append(list, storage.TorrentRecord{
 				TrackerName:  trackerName,
 				Types:        []string{"movie"},
 				URL:          movieURL + "#" + q,
@@ -699,10 +677,10 @@ func (p *Parser) collectFromMovies(ctx context.Context, htmlBody, host, cookie s
 	return list, nil
 }
 
-func (p *Parser) saveTorrents(ctx context.Context, host, cookie string, torrents []filedb.TorrentDetails) (int, int, int, int, int, int, error) {
+func (p *Parser) saveTorrents(ctx context.Context, host, cookie string, torrents []storage.TorrentDetails) (int, int, int, int, int, int, error) {
 	added, updated, skipped, failed, fromCache, noMagnet := 0, 0, 0, 0, 0, 0
 	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Lostfilm.Log)
-	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
+	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
 		key := p.DB.KeyDb(asString(incoming["name"]), asString(incoming["originalname"]))
@@ -769,11 +747,11 @@ func (p *Parser) saveTorrents(ctx context.Context, host, cookie string, torrents
 				}
 			}
 		}
-		var ex filedb.TorrentDetails
+		var ex storage.TorrentDetails
 		if exists {
 			ex = existing
 		}
-		result := filedb.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -1010,8 +988,8 @@ func buildHorBreakerNameMap(htmlBody string) map[string][2]string {
 	return out
 }
 
-func dedupeListByURL(list []filedb.TorrentDetails) []filedb.TorrentDetails {
-	byURL := map[string]filedb.TorrentDetails{}
+func dedupeListByURL(list []storage.TorrentDetails) []storage.TorrentDetails {
+	byURL := map[string]storage.TorrentDetails{}
 	for _, t := range list {
 		urlv := strings.TrimSpace(asString(t["url"]))
 		if urlv == "" {
@@ -1028,14 +1006,14 @@ func dedupeListByURL(list []filedb.TorrentDetails) []filedb.TorrentDetails {
 			byURL[urlv] = t
 		}
 	}
-	out := make([]filedb.TorrentDetails, 0, len(byURL))
+	out := make([]storage.TorrentDetails, 0, len(byURL))
 	for _, t := range byURL {
 		out = append(out, t)
 	}
 	return out
 }
 
-func hasRuName(t filedb.TorrentDetails) bool {
+func hasRuName(t storage.TorrentDetails) bool {
 	name := strings.TrimSpace(asString(t["name"]))
 	original := strings.TrimSpace(asString(t["originalname"]))
 	return name != "" && original != "" && !strings.EqualFold(name, original)
@@ -1286,7 +1264,7 @@ func torrentTotalSize(data []byte) int64 {
 	return 0
 }
 
-func fileTime(t filedb.TorrentDetails) time.Time {
+func fileTime(t storage.TorrentDetails) time.Time {
 	for _, key := range []string{"updateTime", "createTime"} {
 		s := strings.TrimSpace(asString(t[key]))
 		if s == "" {

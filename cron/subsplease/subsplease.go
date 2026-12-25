@@ -23,7 +23,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 const trackerName = "subsplease"
@@ -78,7 +78,7 @@ type download struct {
 
 type Parser struct {
 	Config  app.Config
-	DB      filedb.Storage
+	DB      storage.Store
 	DataDir string
 	Fetcher *core.Fetcher
 
@@ -92,7 +92,7 @@ type ParseResult struct {
 	Status                                   string
 }
 
-func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
+func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 	return &Parser{Config: cfg, DB: db, DataDir: dataDir, Fetcher: core.NewFetcher(cfg)}
 }
 
@@ -343,7 +343,7 @@ func (p *Parser) ParseShows(ctx context.Context, limit int, reset bool) (ParseRe
 
 // parseLatestJSON reads the f=latest (and f=search) shape: a flat object whose
 // keys are "<show> - <episode>" and whose values are releases.
-func parseLatestJSON(body, host string) ([]filedb.TorrentDetails, error) {
+func parseLatestJSON(body, host string) ([]storage.TorrentDetails, error) {
 	if isLimitReached(body) {
 		return nil, errLimitReached
 	}
@@ -355,7 +355,7 @@ func parseLatestJSON(body, host string) ([]filedb.TorrentDetails, error) {
 		return nil, fmt.Errorf("decode latest: %w", err)
 	}
 
-	out := make([]filedb.TorrentDetails, 0, len(root))
+	out := make([]storage.TorrentDetails, 0, len(root))
 	for _, key := range sortedKeys(root) {
 		var rel release
 		if err := json.Unmarshal(root[key], &rel); err != nil {
@@ -371,7 +371,7 @@ func parseLatestJSON(body, host string) ([]filedb.TorrentDetails, error) {
 // parseShowJSON reads the f=show shape: "batch" and "episode" bags of the same
 // release objects. Entries there carry no "page", so the slug we asked for is
 // substituted — without it buildTorrent cannot form a URL and drops the row.
-func parseShowJSON(body, host, pageSlug string) ([]filedb.TorrentDetails, error) {
+func parseShowJSON(body, host, pageSlug string) ([]storage.TorrentDetails, error) {
 	if isLimitReached(body) {
 		return nil, errLimitReached
 	}
@@ -383,7 +383,7 @@ func parseShowJSON(body, host, pageSlug string) ([]filedb.TorrentDetails, error)
 		return nil, fmt.Errorf("decode show: %w", err)
 	}
 
-	var out []filedb.TorrentDetails
+	var out []storage.TorrentDetails
 	for _, section := range []string{"batch", "episode"} {
 		raw, ok := root[section]
 		if !ok {
@@ -413,7 +413,7 @@ func parseShowJSON(body, host, pageSlug string) ([]filedb.TorrentDetails, error)
 
 // buildTorrent turns one release into a record, or nil when it carries no
 // 1080p download.
-func buildTorrent(rel release, host, section string) filedb.TorrentDetails {
+func buildTorrent(rel release, host, section string) storage.TorrentDetails {
 	show := strings.TrimSpace(rel.Show)
 	episode := strings.TrimSpace(rel.Episode)
 	page := strings.TrimSpace(rel.Page)
@@ -442,7 +442,7 @@ func buildTorrent(rel release, host, section string) filedb.TorrentDetails {
 		created = time.Now().UTC()
 	}
 
-	rec := filedb.TorrentRecord{
+	rec := storage.TorrentRecord{
 		TrackerName: trackerName,
 		Types:       []string{"anime"},
 		URL:         buildURL(host, page, episode),
@@ -455,7 +455,7 @@ func buildTorrent(rel release, host, section string) filedb.TorrentDetails {
 		Sid:          1,
 		Pir:          0,
 		// Quality is deliberately NOT set here even though it is known to be
-		// 1080. filedb.UpdateFullDetails skips a record whose quality and _sn
+		// 1080. storage.UpdateFullDetails skips a record whose quality and _sn
 		// are both already populated, and mergeNew populates _sn — so a parser
 		// that fills in quality itself makes every NEW record look
 		// "already processed" and silently loses seasons, videotype, voices
@@ -578,7 +578,7 @@ func magnetSizeBytes(magnet string) int64 {
 	return n
 }
 
-// formatSize spells the size the way filedb.computeSize reads it back — "Mb"
+// formatSize spells the size the way storage.computeSize reads it back — "Mb"
 // below a gigabyte, then "GB"/"TB". Verified against computeSize: "1.23 GB"
 // round-trips to 1320702443 bytes, "123.45 Mb" to 129446707.
 func formatSize(bytes int64) string {
@@ -696,10 +696,10 @@ func (p *Parser) persistCheckpoint(state *checkpoint) {
 
 // ----------------------------------------------------------------- save ---
 
-func (p *Parser) saveTorrents(torrents []filedb.TorrentDetails) (int, int, int, int, error) {
+func (p *Parser) saveTorrents(torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
 	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.SubsPlease.Log)
-	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
+	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 
 	for _, incoming := range torrents {
@@ -728,11 +728,11 @@ func (p *Parser) saveTorrents(torrents []filedb.TorrentDetails) (int, int, int, 
 			continue
 		}
 
-		var ex filedb.TorrentDetails
+		var ex storage.TorrentDetails
 		if existing, exists := bucket[urlv]; exists {
 			ex = existing
 		}
-		result := filedb.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -848,7 +848,7 @@ func sortedScheduleDays[T any](m map[string][]T) []string {
 	return out
 }
 
-func countSections(items []filedb.TorrentDetails) (batch, episode int) {
+func countSections(items []storage.TorrentDetails) (batch, episode int) {
 	for _, it := range items {
 		if strings.Contains(asString(it["title"]), "[Batch]") {
 			batch++
@@ -859,7 +859,7 @@ func countSections(items []filedb.TorrentDetails) (batch, episode int) {
 	return
 }
 
-func firstName(items []filedb.TorrentDetails, fallback string) string {
+func firstName(items []storage.TorrentDetails, fallback string) string {
 	for _, it := range items {
 		if n := asString(it["name"]); n != "" {
 			return n
@@ -889,7 +889,7 @@ func asString(v any) string {
 	}
 }
 
-func fileTime(t filedb.TorrentDetails) time.Time {
+func fileTime(t storage.TorrentDetails) time.Time {
 	if v := asString(t["updateTime"]); v != "" {
 		if ts, err := time.Parse(time.RFC3339, v); err == nil {
 			return ts

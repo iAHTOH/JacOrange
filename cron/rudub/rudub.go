@@ -27,7 +27,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 const trackerName = "rudub"
@@ -78,7 +78,7 @@ var errNotATorrent = errors.New("rudub: download did not return a torrent")
 
 type Parser struct {
 	Config  app.Config
-	DB      filedb.Storage
+	DB      storage.Store
 	DataDir string
 	Fetcher *core.Fetcher
 	Client  *http.Client
@@ -95,7 +95,7 @@ type ParseResult struct {
 	Status                                   string
 }
 
-func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
+func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 	p := &Parser{
 		Config:  cfg,
 		DB:      db,
@@ -512,7 +512,7 @@ func parseCardDate(part string) time.Time {
 func (p *Parser) saveTorrents(ctx context.Context, host string, cards []card) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
 	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Rudub.Log)
-	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(cards))
+	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(cards))
 	changed := make(map[string]time.Time, len(cards))
 
 	for _, c := range cards {
@@ -570,7 +570,7 @@ func (p *Parser) saveTorrents(ctx context.Context, host string, cards []card) (i
 			magnet = m
 		}
 
-		incoming := filedb.TorrentRecord{
+		incoming := storage.TorrentRecord{
 			TrackerName: trackerName,
 			Types:       c.types,
 			URL:         c.url,
@@ -590,11 +590,11 @@ func (p *Parser) saveTorrents(ctx context.Context, host string, cards []card) (i
 			UpdateTime:   time.Now().UTC().Format(time.RFC3339),
 		}.ToMap()
 
-		var ex filedb.TorrentDetails
+		var ex storage.TorrentDetails
 		if exists {
 			ex = existing
 		}
-		result := filedb.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -763,7 +763,7 @@ func asString(v any) string {
 	}
 }
 
-func fileTime(t filedb.TorrentDetails) time.Time {
+func fileTime(t storage.TorrentDetails) time.Time {
 	if v := asString(t["updateTime"]); v != "" {
 		if ts, err := time.Parse(time.RFC3339, v); err == nil {
 			return ts

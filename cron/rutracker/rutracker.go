@@ -20,7 +20,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 const trackerName = "rutracker"
@@ -68,7 +68,7 @@ func (t *Task) MarkToday(loc *time.Location) {
 
 type Parser struct {
 	Config  app.Config
-	DB      filedb.Storage
+	DB      storage.Store
 	DataDir string
 	Fetcher *core.Fetcher
 	loc     *time.Location
@@ -106,7 +106,7 @@ type ParseResult struct {
 	PerCategory                                          map[string]int
 }
 
-func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
+func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 	loc, _ := time.LoadLocation("Asia/Jerusalem")
 	if loc == nil {
 		loc = time.Local
@@ -920,7 +920,7 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
-func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]filedb.TorrentDetails, error) {
+func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]storage.TorrentDetails, error) {
 	htmlBody, err := p.fetchPage(ctx, cat, page)
 	if err != nil {
 		return nil, err
@@ -983,9 +983,9 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]filedb.
 // parseTopicRows turns a rutracker listing into records. Shared by the forum
 // listing (`class="torTopic"` rows, category known from the URL) and the
 // search results in QuickSearch, where the category is guessed per row.
-func parseTopicRows(htmlBody, host string, catFor func(row, title string) string) []filedb.TorrentDetails {
+func parseTopicRows(htmlBody, host string, catFor func(row, title string) string) []storage.TorrentDetails {
 	rows := strings.Split(replaceBadNames(htmlBody), `class="torTopic"`)
-	out := make([]filedb.TorrentDetails, 0, len(rows))
+	out := make([]storage.TorrentDetails, 0, len(rows))
 	for _, row := range rows[1:] {
 		createTime, _ := time.ParseInLocation("2006-01-02 15:04", match1(rowDateRe, row), time.Local)
 		if createTime.IsZero() {
@@ -1008,16 +1008,16 @@ func parseTopicRows(htmlBody, host string, catFor func(row, title string) string
 		if len(types) == 0 || strings.TrimSpace(name) == "" {
 			continue
 		}
-		out = append(out, filedb.TorrentRecord{TrackerName: trackerName, Types: types, URL: host + "/forum/viewtopic.php?t=" + id, Title: title, Sid: sid, Pir: pir, SizeName: sizeName, CreateTime: createTime.UTC().Format(time.RFC3339Nano), Name: name, OriginalName: original, Relased: year}.ToMap())
+		out = append(out, storage.TorrentRecord{TrackerName: trackerName, Types: types, URL: host + "/forum/viewtopic.php?t=" + id, Title: title, Sid: sid, Pir: pir, SizeName: sizeName, CreateTime: createTime.UTC().Format(time.RFC3339Nano), Name: name, OriginalName: original, Relased: year}.ToMap())
 	}
 	return out
 }
 
-func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDetails, seenURLs map[string]struct{}) (int, int, int, int, int, error) {
+func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDetails, seenURLs map[string]struct{}) (int, int, int, int, int, error) {
 	added, updated, skipped, duplicates, failed := 0, 0, 0, 0, 0
 	skipCached, skipSame, skipEmpty := 0, 0, 0
 	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Rutracker.Log)
-	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
+	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	if seenURLs == nil {
 		seenURLs = map[string]struct{}{}
@@ -1073,11 +1073,11 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDeta
 			failed++
 			continue
 		}
-		var ex filedb.TorrentDetails
+		var ex storage.TorrentDetails
 		if exists {
 			ex = existing
 		}
-		result := filedb.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
 		if !result.Changed {
 			skipSame++
 			skipped++
@@ -1656,7 +1656,7 @@ func categoryTypes(cat string) []string {
 	return out
 }
 
-func fileTime(t filedb.TorrentDetails) time.Time {
+func fileTime(t storage.TorrentDetails) time.Time {
 	if tm, ok := t["updateTime"].(time.Time); ok {
 		return tm
 	}
@@ -1816,7 +1816,7 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 // one, which is fine for a sweep and far too slow for a search a client is
 // waiting on. A row whose topic did not answer inside the budget is left
 // without a magnet and skipped by saveTorrents — nothing to answer with.
-func (p *Parser) resolveLiveMagnets(ctx context.Context, items []filedb.TorrentDetails) []filedb.TorrentDetails {
+func (p *Parser) resolveLiveMagnets(ctx context.Context, items []storage.TorrentDetails) []storage.TorrentDetails {
 	const workers = 4
 	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
@@ -1869,7 +1869,7 @@ var (
 
 // parseSearchRows turns a rutracker search-results page into records without
 // magnets — those are read off the topic pages by resolveLiveMagnets.
-func parseSearchRows(htmlBody, host string) []filedb.TorrentDetails {
+func parseSearchRows(htmlBody, host string) []storage.TorrentDetails {
 	positions := searchRowRe.FindAllStringIndex(htmlBody, -1)
 	if len(positions) == 0 {
 		return nil
@@ -1882,7 +1882,7 @@ func parseSearchRows(htmlBody, host string) []filedb.TorrentDetails {
 		}
 		rows = append(rows, htmlBody[pos[0]:end])
 	}
-	out := make([]filedb.TorrentDetails, 0, len(rows))
+	out := make([]storage.TorrentDetails, 0, len(rows))
 	for _, row := range rows {
 		id := match1(searchTopicIDRe, row)
 		title := core.StripTagsAndCollapseSpaces(html.UnescapeString(match1(searchTitleRe, row)))
@@ -1917,7 +1917,7 @@ func parseSearchRows(htmlBody, host string) []filedb.TorrentDetails {
 		}
 		sid, _ := strconv.Atoi(match1(searchSeedDet, row))
 		pir, _ := strconv.Atoi(match1(searchLeechDet, row))
-		out = append(out, filedb.TorrentRecord{
+		out = append(out, storage.TorrentRecord{
 			TrackerName:  trackerName,
 			Types:        types,
 			URL:          host + "/forum/viewtopic.php?t=" + id,

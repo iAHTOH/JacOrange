@@ -15,7 +15,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 const trackerName = "anidub"
@@ -37,7 +37,7 @@ var (
 )
 
 type pendingTorrent struct {
-	Torrent     filedb.TorrentDetails
+	Torrent     storage.TorrentDetails
 	DownloadURI string
 }
 
@@ -52,14 +52,14 @@ type ParseResult struct {
 
 type Parser struct {
 	Config  app.Config
-	DB      filedb.Storage
+	DB      storage.Store
 	Fetcher *core.Fetcher
 
 	mu      sync.Mutex
 	working bool
 }
 
-func New(cfg app.Config, db filedb.Storage) *Parser {
+func New(cfg app.Config, db storage.Store) *Parser {
 	return &Parser{Config: cfg, DB: db, Fetcher: core.NewFetcher(cfg)}
 }
 
@@ -184,7 +184,7 @@ func parsePageHTML(host, htmlBody string, page int, now time.Time) []pendingTorr
 		if strings.TrimSpace(original) == "" {
 			original = name
 		}
-		out = append(out, pendingTorrent{Torrent: filedb.TorrentRecord{
+		out = append(out, pendingTorrent{Torrent: storage.TorrentRecord{
 			TrackerName:  trackerName,
 			Types:        determineTypes(urlPath),
 			URL:          fullURL,
@@ -204,7 +204,7 @@ func parsePageHTML(host, htmlBody string, page int, now time.Time) []pendingTorr
 func (p *Parser) saveTorrents(ctx context.Context, items []pendingTorrent) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
 	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Anidub.Log)
-	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(items))
+	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(items))
 	changed := make(map[string]time.Time, len(items))
 	for _, item := range items {
 		incoming := item.Torrent
@@ -261,11 +261,11 @@ func (p *Parser) saveTorrents(ctx context.Context, items []pendingTorrent) (int,
 			failed++
 			continue
 		}
-		var ex filedb.TorrentDetails
+		var ex storage.TorrentDetails
 		if exists {
 			ex = existing
 		}
-		result := filedb.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -449,7 +449,7 @@ func parseSizeBytes(v string) float64 {
 	return 0
 }
 
-func fileTime(t filedb.TorrentDetails) time.Time {
+func fileTime(t storage.TorrentDetails) time.Time {
 	for _, key := range []string{"updateTime", "createTime"} {
 		s := strings.TrimSpace(asString(t[key]))
 		if s == "" {

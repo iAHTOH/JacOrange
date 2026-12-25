@@ -29,7 +29,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 const trackerName = "anibelka"
@@ -111,7 +111,7 @@ func (t *Task) MarkToday() {
 
 type Parser struct {
 	Config  app.Config
-	DB      filedb.Storage
+	DB      storage.Store
 	DataDir string
 	Fetcher *core.Fetcher
 	loc     *time.Location
@@ -132,7 +132,7 @@ type ParseResult struct {
 	PerCategory                              map[string]int
 }
 
-func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
+func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 	loc, _ := time.LoadLocation("Europe/Moscow")
 	if loc == nil {
 		loc = time.Local
@@ -244,13 +244,13 @@ func (p *Parser) Parse(ctx context.Context, page int) (ParseResult, error) {
 }
 
 // parseSectionPage fetches one listing page and expands every topic on it.
-func (p *Parser) parseSectionPage(ctx context.Context, sec section, page int) ([]filedb.TorrentDetails, []listingItem, error) {
+func (p *Parser) parseSectionPage(ctx context.Context, sec section, page int) ([]storage.TorrentDetails, []listingItem, error) {
 	body, err := p.fetchPage(p.forumURL(sec, page))
 	if err != nil {
 		return nil, nil, err
 	}
 	items := parseListingHTML(body)
-	out := make([]filedb.TorrentDetails, 0, len(items))
+	out := make([]storage.TorrentDetails, 0, len(items))
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	for _, it := range items {
 		if err := p.delay(ctx); err != nil {
@@ -298,7 +298,7 @@ func parseListingHTML(body string) []listingItem {
 
 // buildFromTopic fetches a topic, downloads its .torrent and turns the pair
 // into a record. Returns nil when the topic carries no torrent.
-func (p *Parser) buildFromTopic(ctx context.Context, sec section, it listingItem, nowRFC string) (filedb.TorrentDetails, error) {
+func (p *Parser) buildFromTopic(ctx context.Context, sec section, it listingItem, nowRFC string) (storage.TorrentDetails, error) {
 	topicURL := fmt.Sprintf("%s/viewtopic.php?t=%s", p.host(), it.topicID)
 	body, err := p.fetchPage(topicURL)
 	if err != nil {
@@ -424,12 +424,12 @@ func categoryTag(title string) string {
 	return ""
 }
 
-func buildTorrent(host string, sec section, it listingItem, info topicInfo, magnet, nowRFC string) filedb.TorrentDetails {
+func buildTorrent(host string, sec section, it listingItem, info topicInfo, magnet, nowRFC string) storage.TorrentDetails {
 	name, original, year := parseTitle(it.title)
 	if strings.TrimSpace(name) == "" || strings.TrimSpace(magnet) == "" {
 		return nil
 	}
-	rec := filedb.TorrentRecord{
+	rec := storage.TorrentRecord{
 		TrackerName:  trackerName,
 		Types:        []string{"anime"},
 		URL:          fmt.Sprintf("%s/viewtopic.php?t=%s", host, it.topicID),
@@ -451,10 +451,10 @@ func buildTorrent(host string, sec section, it listingItem, info topicInfo, magn
 
 // saveTorrents merges into the bucket cache and flushes touched buckets,
 // mirroring the pattern used by the other parsers.
-func (p *Parser) saveTorrents(torrents []filedb.TorrentDetails) (int, int, int, int, error) {
+func (p *Parser) saveTorrents(torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
 	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Anibelka.Log)
-	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
+	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
 		key := p.DB.KeyDb(asString(incoming["name"]), asString(incoming["originalname"]))
@@ -478,17 +478,17 @@ func (p *Parser) saveTorrents(torrents []filedb.TorrentDetails) (int, int, int, 
 		}
 		existing, exists := bucket[urlv]
 		if !exists {
-			if oldURL, found := filedb.FindByTrackerID(bucket, trackerName, urlv); found {
+			if oldURL, found := storage.FindByTrackerID(bucket, trackerName, urlv); found {
 				existing = bucket[oldURL]
 				delete(bucket, oldURL)
 				exists = true
 			}
 		}
-		var ex filedb.TorrentDetails
+		var ex storage.TorrentDetails
 		if exists {
 			ex = existing
 		}
-		result := filedb.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -779,7 +779,7 @@ func cloneTasks(src map[string][]Task) map[string][]Task {
 
 // ---- shared utilities ----
 
-func fileTime(t filedb.TorrentDetails) time.Time {
+func fileTime(t storage.TorrentDetails) time.Time {
 	if tm, ok := t["updateTime"].(time.Time); ok {
 		return tm
 	}

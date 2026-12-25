@@ -21,7 +21,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 var (
@@ -76,7 +76,7 @@ func (t *Task) MarkToday(loc *time.Location) {
 
 type Parser struct {
 	Config  app.Config
-	DB      filedb.Storage
+	DB      storage.Store
 	DataDir string
 	Client  *http.Client
 	Fetcher *core.Fetcher
@@ -128,7 +128,7 @@ type ParseResult struct {
 	PerCategory                              map[string]int
 }
 
-func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
+func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 	loc, err := time.LoadLocation("Asia/Jerusalem")
 	if err != nil {
 		loc = time.Local
@@ -721,7 +721,7 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 	return strings.Join(lines, "\n") + "\n", nil
 }
 
-func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]filedb.TorrentDetails, error) {
+func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]storage.TorrentDetails, error) {
 	rawURL := strings.TrimRight(requestHost(p.Config.NNMClub), "/") + "/forum/portal.php?c=" + cat + "&start=" + strconv.Itoa(page*25)
 	ts := p.Config.NNMClub
 	if c := p.cookie(); c != "" {
@@ -817,7 +817,7 @@ func (p *Parser) fetchCategoryRoot(ctx context.Context, cat string) (string, err
 	return htmlBody, nil
 }
 
-func parsePageHTML(host, cat, htmlBody string, now time.Time) []filedb.TorrentDetails {
+func parsePageHTML(host, cat, htmlBody string, now time.Time) []storage.TorrentDetails {
 	htmlBody = strings.ReplaceAll(htmlBody, "\n", "")
 	htmlBody = strings.ReplaceAll(htmlBody, "\r", "")
 	htmlBody = strings.ReplaceAll(htmlBody, "\t", "")
@@ -825,7 +825,7 @@ func parsePageHTML(host, cat, htmlBody string, now time.Time) []filedb.TorrentDe
 		htmlBody = m[1]
 	}
 	rows := strings.Split(replaceBadNames(htmlBody), `<table width="100%" class="pline">`)
-	out := make([]filedb.TorrentDetails, 0, len(rows))
+	out := make([]storage.TorrentDetails, 0, len(rows))
 	for _, row := range rows[1:] {
 		reFind := func(re *regexp.Regexp, group ...int) string {
 			idx := 1
@@ -868,7 +868,7 @@ func parsePageHTML(host, cat, htmlBody string, now time.Time) []filedb.TorrentDe
 		}
 		sid, _ := strconv.Atoi(sidRaw)
 		pir, _ := strconv.Atoi(pirRaw)
-		out = append(out, filedb.TorrentRecord{
+		out = append(out, storage.TorrentRecord{
 			TrackerName:  trackerName,
 			Types:        types,
 			URL:          strings.TrimRight(host, "/") + "/forum/" + strings.TrimLeft(urlPath, "/"),
@@ -889,10 +889,10 @@ func parsePageHTML(host, cat, htmlBody string, now time.Time) []filedb.TorrentDe
 	return out
 }
 
-func (p *Parser) saveTorrents(torrents []filedb.TorrentDetails) (int, int, int, int, error) {
+func (p *Parser) saveTorrents(torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
 	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.NNMClub.Log)
-	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
+	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
 		key := p.DB.KeyDb(asString(incoming["name"]), asString(incoming["originalname"]))
@@ -915,11 +915,11 @@ func (p *Parser) saveTorrents(torrents []filedb.TorrentDetails) (int, int, int, 
 			continue
 		}
 		existing, exists := bucket[urlv]
-		var ex filedb.TorrentDetails
+		var ex storage.TorrentDetails
 		if exists {
 			ex = existing
 		}
-		result := filedb.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -1118,7 +1118,7 @@ func parseCreateTime(v, layout string) time.Time {
 	return time.Time{}
 }
 
-func fileTime(t filedb.TorrentDetails) time.Time {
+func fileTime(t storage.TorrentDetails) time.Time {
 	for _, key := range []string{"updateTime", "createTime"} {
 		s := strings.TrimSpace(asString(t[key]))
 		if s == "" {
@@ -1309,9 +1309,9 @@ var serialHintNNMRe = regexp.MustCompile(`(?i)(\[S\d{1,2}|\bS\d{1,2}E\d{1,2}\b|\
 
 // parseSearchHTML turns the tracker.php results page into records, without
 // magnets — those are built from the .torrent download by resolveLiveMagnets.
-func parseSearchHTML(host, htmlBody string, now time.Time) []filedb.TorrentDetails {
+func parseSearchHTML(host, htmlBody string, now time.Time) []storage.TorrentDetails {
 	rows := searchRowSplitRe.Split(replaceBadNames(htmlBody), -1)
-	out := make([]filedb.TorrentDetails, 0, len(rows))
+	out := make([]storage.TorrentDetails, 0, len(rows))
 	for _, row := range rows[1:] {
 		topic := searchTopicRe.FindStringSubmatch(row)
 		dl := searchDownloadRe.FindStringSubmatch(row)
@@ -1355,7 +1355,7 @@ func parseSearchHTML(host, htmlBody string, now time.Time) []filedb.TorrentDetai
 		}
 		sid, _ := strconv.Atoi(matchNNM(searchSeedRe, row))
 		pir, _ := strconv.Atoi(matchNNM(searchPeerRe, row))
-		rec := filedb.TorrentRecord{
+		rec := storage.TorrentRecord{
 			TrackerName:  trackerName,
 			Types:        types,
 			URL:          strings.TrimRight(host, "/") + "/forum/viewtopic.php?t=" + topic[1],
@@ -1445,7 +1445,7 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 // the whole batch. The pacing is what keeps a client's search indistinguishable
 // from a slow walk, and a refusal opens the gate for the rest of the page —
 // the remaining rows are left for a later run instead of being knocked for.
-func (p *Parser) resolveLiveMagnets(ctx context.Context, items []filedb.TorrentDetails) {
+func (p *Parser) resolveLiveMagnets(ctx context.Context, items []storage.TorrentDetails) {
 	// The download id is a scratch key: pull every one out first, so a page cut
 	// short by a refusal still leaves the records in the shape saveTorrents
 	// expects.

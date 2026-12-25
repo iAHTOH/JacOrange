@@ -15,7 +15,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 const trackerName = "anistar"
@@ -46,7 +46,7 @@ var (
 
 type Parser struct {
 	Config  app.Config
-	DB      filedb.Storage
+	DB      storage.Store
 	DataDir string
 	Fetcher *core.Fetcher
 	mu      sync.Mutex
@@ -58,7 +58,7 @@ type ParseResult struct {
 	Status                                   string
 }
 
-func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
+func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 	return &Parser{Config: cfg, DB: db, DataDir: dataDir, Fetcher: core.NewFetcher(cfg)}
 }
 
@@ -160,7 +160,7 @@ func (p *Parser) extractPostURLs(listHTML, host string) []string {
 	return out
 }
 
-func (p *Parser) parseDetailPage(ctx context.Context, postURL, referer, host string, types []string) ([]filedb.TorrentDetails, error) {
+func (p *Parser) parseDetailPage(ctx context.Context, postURL, referer, host string, types []string) ([]storage.TorrentDetails, error) {
 	postHTML, err := p.httpGet(ctx, postURL, referer)
 	if err != nil || postHTML == "" {
 		return nil, err
@@ -181,7 +181,7 @@ func (p *Parser) parseDetailPage(ctx context.Context, postURL, referer, host str
 		return nil, nil
 	}
 
-	var out []filedb.TorrentDetails
+	var out []storage.TorrentDetails
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 
 	// Find torrent blocks
@@ -237,7 +237,7 @@ func (p *Parser) parseDetailPage(ctx context.Context, postURL, referer, host str
 		}
 		title := titleBase + " — " + epLabel
 
-		out = append(out, filedb.TorrentRecord{
+		out = append(out, storage.TorrentRecord{
 			TrackerName:  trackerName,
 			Types:        types,
 			URL:          uniqueURL,
@@ -257,10 +257,10 @@ func (p *Parser) parseDetailPage(ctx context.Context, postURL, referer, host str
 	return out, nil
 }
 
-func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDetails, host string) (int, int, int, int, error) {
+func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDetails, host string) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
 	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Anistar.Log)
-	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
+	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 
 	for _, incoming := range torrents {
@@ -302,11 +302,11 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDeta
 			failed++
 			continue
 		}
-		var ex filedb.TorrentDetails
+		var ex storage.TorrentDetails
 		if exists {
 			ex = existing
 		}
-		result := filedb.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue

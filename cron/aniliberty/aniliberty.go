@@ -15,7 +15,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 const trackerName = "aniliberty"
@@ -77,13 +77,13 @@ type ParseResult struct {
 
 type Parser struct {
 	Config  app.Config
-	DB      filedb.Storage
+	DB      storage.Store
 	Fetcher *core.Fetcher
 	mu      sync.Mutex
 	working bool
 }
 
-func New(cfg app.Config, db filedb.Storage) *Parser {
+func New(cfg app.Config, db storage.Store) *Parser {
 	return &Parser{Config: cfg, DB: db, Fetcher: core.NewFetcher(cfg)}
 }
 
@@ -156,7 +156,7 @@ func (p *Parser) parsePage(ctx context.Context, page int) (int, int, int, int, i
 	if err := json.Unmarshal(body, &resp); err != nil || len(resp.Data) == 0 {
 		return 0, 0, 0, 0, 0, 0, nil
 	}
-	items := make([]filedb.TorrentDetails, 0, len(resp.Data))
+	items := make([]storage.TorrentDetails, 0, len(resp.Data))
 	failed := 0
 	for _, it := range resp.Data {
 		td, ok := convertTorrent(host, it)
@@ -175,7 +175,7 @@ func (p *Parser) parsePage(ctx context.Context, page int) (int, int, int, int, i
 	return len(items), added, updated, skipped, failed, lp, err
 }
 
-func convertTorrent(host string, it apiTorrent) (filedb.TorrentDetails, bool) {
+func convertTorrent(host string, it apiTorrent) (storage.TorrentDetails, bool) {
 	if strings.TrimSpace(it.Magnet) == "" || it.Release == nil {
 		return nil, false
 	}
@@ -218,7 +218,7 @@ func convertTorrent(host string, it apiTorrent) (filedb.TorrentDetails, bool) {
 	if it.Type != nil {
 		videotype = strings.ToLower(strings.TrimSpace(it.Type.Value))
 	}
-	return filedb.TorrentRecord{
+	return storage.TorrentRecord{
 		TrackerName:  trackerName,
 		Types:        determineTypes(releaseType(it.Release)),
 		URL:          urlv,
@@ -239,10 +239,10 @@ func convertTorrent(host string, it apiTorrent) (filedb.TorrentDetails, bool) {
 	}.ToMap(), true
 }
 
-func (p *Parser) saveTorrents(items []filedb.TorrentDetails) (int, int, int, int, error) {
+func (p *Parser) saveTorrents(items []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
 	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Aniliberty.Log)
-	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(items))
+	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(items))
 	changed := make(map[string]time.Time, len(items))
 	for _, incoming := range items {
 		key := p.DB.KeyDb(asString(incoming["name"]), asString(incoming["originalname"]))
@@ -265,11 +265,11 @@ func (p *Parser) saveTorrents(items []filedb.TorrentDetails) (int, int, int, int
 			continue
 		}
 		existing, exists := bucket[urlv]
-		var ex filedb.TorrentDetails
+		var ex storage.TorrentDetails
 		if exists {
 			ex = existing
 		}
-		result := filedb.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -409,7 +409,7 @@ func parseAPITime(v string) time.Time {
 	}
 	return time.Now().UTC()
 }
-func fileTime(t filedb.TorrentDetails) time.Time {
+func fileTime(t storage.TorrentDetails) time.Time {
 	for _, key := range []string{"updateTime", "createTime"} {
 		s := strings.TrimSpace(asString(t[key]))
 		if s == "" {

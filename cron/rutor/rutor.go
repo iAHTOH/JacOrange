@@ -19,7 +19,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 const trackerName = "rutor"
@@ -93,7 +93,7 @@ func (t *Task) MarkToday() {
 
 type Parser struct {
 	Config  app.Config
-	DB      filedb.Storage
+	DB      storage.Store
 	DataDir string
 	Fetcher *core.Fetcher
 	mu      sync.Mutex
@@ -123,7 +123,7 @@ type ParseResult struct {
 	PerCategory                              map[string]int
 }
 
-func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
+func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 	p := &Parser{Config: cfg, DB: db, DataDir: dataDir, Fetcher: core.NewFetcher(cfg), tasks: map[string][]Task{}}
 	_ = p.loadTasks()
 	return p
@@ -179,7 +179,7 @@ func (p *Parser) Parse(ctx context.Context, page int) (ParseResult, error) {
 	return res, nil
 }
 
-func (p *Parser) fetchPage(ctx context.Context, cat string, page int) ([]filedb.TorrentDetails, error) {
+func (p *Parser) fetchPage(ctx context.Context, cat string, page int) ([]storage.TorrentDetails, error) {
 	host := strings.TrimRight(p.Config.Rutor.Host, "/")
 	htmlBody, err := p.fetchPageRaw(ctx, cat, page)
 	if err != nil {
@@ -188,17 +188,17 @@ func (p *Parser) fetchPage(ctx context.Context, cat string, page int) ([]filedb.
 	return parsePageHTML(host, cat, htmlBody), nil
 }
 
-func parsePageHTML(host, cat, htmlBody string) []filedb.TorrentDetails {
+func parsePageHTML(host, cat, htmlBody string) []storage.TorrentDetails {
 	return parseRowsHTML(host, func(string) string { return cat }, htmlBody)
 }
 
 // parseRowsHTML is parsePageHTML with the category chosen per row. A browse
 // page knows its category from the URL; a search page does not carry one, so
 // QuickSearch passes a guesser instead.
-func parseRowsHTML(host string, catFor func(title string) string, htmlBody string) []filedb.TorrentDetails {
+func parseRowsHTML(host string, catFor func(title string) string, htmlBody string) []storage.TorrentDetails {
 	cleaned := whitespaceRe.ReplaceAllString(htmlBody, "")
 	chunks := rowSplitRe.Split(cleaned, -1)
-	out := make([]filedb.TorrentDetails, 0, len(chunks))
+	out := make([]storage.TorrentDetails, 0, len(chunks))
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	for _, row := range chunks[1:] {
 		if strings.TrimSpace(row) == "" || !strings.Contains(row, "magnet:?xt=urn") {
@@ -248,7 +248,7 @@ func parseRowsHTML(host string, catFor func(title string) string, htmlBody strin
 		}
 		sid, _ := strconv.Atoi(sidRaw)
 		pir, _ := strconv.Atoi(pirRaw)
-		td := filedb.TorrentRecord{
+		td := storage.TorrentRecord{
 			TrackerName:  trackerName,
 			Types:        types,
 			URL:          strings.TrimRight(host, "/") + "/" + strings.TrimLeft(urlPath, "/"),
@@ -270,10 +270,10 @@ func parseRowsHTML(host string, catFor func(title string) string, htmlBody strin
 	return out
 }
 
-func (p *Parser) saveTorrents(torrents []filedb.TorrentDetails) (int, int, int, int, error) {
+func (p *Parser) saveTorrents(torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
 	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Rutor.Log)
-	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
+	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
 		key := p.DB.KeyDb(asString(incoming["name"]), asString(incoming["originalname"]))
@@ -297,17 +297,17 @@ func (p *Parser) saveTorrents(torrents []filedb.TorrentDetails) (int, int, int, 
 		}
 		existing, exists := bucket[urlv]
 		if !exists {
-			if oldURL, found := filedb.FindByTrackerID(bucket, trackerName, urlv); found {
+			if oldURL, found := storage.FindByTrackerID(bucket, trackerName, urlv); found {
 				existing = bucket[oldURL]
 				delete(bucket, oldURL)
 				exists = true
 			}
 		}
-		var ex filedb.TorrentDetails
+		var ex storage.TorrentDetails
 		if exists {
 			ex = existing
 		}
-		result := filedb.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -720,7 +720,7 @@ func typesForCategory(cat string) []string {
 	}
 }
 
-func fileTime(t filedb.TorrentDetails) time.Time {
+func fileTime(t storage.TorrentDetails) time.Time {
 	for _, key := range []string{"updateTime", "createTime"} {
 		s := strings.TrimSpace(asString(t[key]))
 		if s == "" {

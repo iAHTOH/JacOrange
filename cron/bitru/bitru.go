@@ -18,7 +18,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 const trackerName = "bitru"
@@ -78,7 +78,7 @@ type ParseResult struct {
 
 type Parser struct {
 	Config  app.Config
-	DB      filedb.Storage
+	DB      storage.Store
 	DataDir string
 	Fetcher *core.Fetcher
 
@@ -94,7 +94,7 @@ type Parser struct {
 	lastRequest time.Time
 }
 
-func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
+func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 	p := &Parser{Config: cfg, DB: db, DataDir: dataDir, Fetcher: core.NewFetcher(cfg), tasks: map[string][]Task{}}
 	_ = p.loadTasks()
 	return p
@@ -495,7 +495,7 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 	return strings.Join(logLines, "\n"), nil
 }
 
-func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]filedb.TorrentDetails, error) {
+func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]storage.TorrentDetails, error) {
 	htmlBody, err := p.fetchBrowse(ctx, cat, page)
 	if err != nil || htmlBody == "" || !strings.Contains(htmlBody, `id="logo"`) {
 		return nil, err
@@ -503,8 +503,8 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]filedb.
 	return parsePageHTML(strings.TrimRight(p.Config.Bitru.Host, "/"), cat, htmlBody, time.Now().UTC()), nil
 }
 
-func parsePageHTML(host, cat, htmlBody string, now time.Time) []filedb.TorrentDetails {
-	items := make([]filedb.TorrentDetails, 0)
+func parsePageHTML(host, cat, htmlBody string, now time.Time) []storage.TorrentDetails {
+	items := make([]storage.TorrentDetails, 0)
 	for _, row := range rowSplitRe.Split(htmlBody, -1)[1:] {
 		if strings.TrimSpace(row) == "" || strings.Contains(row, ">Аниме</a>") || strings.Contains(row, ">Мульт") {
 			continue
@@ -547,7 +547,7 @@ func parsePageHTML(host, cat, htmlBody string, now time.Time) []filedb.TorrentDe
 		sid, _ := strconv.Atoi(sidRaw)
 		pir, _ := strconv.Atoi(pirRaw)
 		types := []string{cat}
-		items = append(items, filedb.TorrentRecord{
+		items = append(items, storage.TorrentRecord{
 			TrackerName:  trackerName,
 			Types:        types,
 			URL:          strings.TrimRight(host, "/") + "/" + strings.TrimLeft(urlPath, "/"),
@@ -654,10 +654,10 @@ func parseSizeBytes(v string) int64 {
 	return 0
 }
 
-func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDetails) (int, int, int, int, error) {
+func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
 	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Bitru.Log)
-	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
+	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
 		key := p.DB.KeyDb(asString(incoming["name"]), asString(incoming["originalname"]))
@@ -702,11 +702,11 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDeta
 			}
 			incoming["magnet"] = magnet
 		}
-		var ex filedb.TorrentDetails
+		var ex storage.TorrentDetails
 		if exists {
 			ex = existing
 		}
-		result := filedb.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -870,7 +870,7 @@ func cloneTasks(src map[string][]Task) map[string][]Task {
 	return out
 }
 
-func fileTime(t filedb.TorrentDetails) time.Time {
+func fileTime(t storage.TorrentDetails) time.Time {
 	for _, key := range []string{"updateTime", "createTime"} {
 		if tm, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(asString(t[key]))); err == nil {
 			return tm.UTC()

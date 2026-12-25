@@ -14,7 +14,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 const trackerName = "viruseproject"
@@ -66,7 +66,7 @@ var russianMonths = []struct {
 
 type Parser struct {
 	Config  app.Config
-	DB      filedb.Storage
+	DB      storage.Store
 	DataDir string
 	Fetcher *core.Fetcher
 	mu      sync.Mutex
@@ -78,7 +78,7 @@ type ParseResult struct {
 	Status                                   string
 }
 
-func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
+func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 	return &Parser{Config: cfg, DB: db, DataDir: dataDir, Fetcher: core.NewFetcher(cfg)}
 }
 
@@ -164,13 +164,13 @@ func detectLastPageFromBody(body string, step int) int {
 	return 1
 }
 
-func (p *Parser) parseListingBody(ctx context.Context, body, host, cat string, types []string) []filedb.TorrentDetails {
+func (p *Parser) parseListingBody(ctx context.Context, body, host, cat string, types []string) []storage.TorrentDetails {
 	postURLs := extractItemURLs(body, host)
 	if len(postURLs) == 0 {
 		return nil
 	}
 
-	var out []filedb.TorrentDetails
+	var out []storage.TorrentDetails
 	for _, postURL := range postURLs {
 		dhtml, err := p.httpGet(ctx, postURL)
 		if err != nil || dhtml == "" {
@@ -182,7 +182,7 @@ func (p *Parser) parseListingBody(ctx context.Context, body, host, cat string, t
 	return out
 }
 
-func (p *Parser) buildRecords(ctx context.Context, postURL, dhtml, host string, cat string, types []string) []filedb.TorrentDetails {
+func (p *Parser) buildRecords(ctx context.Context, postURL, dhtml, host string, cat string, types []string) []storage.TorrentDetails {
 	rawTitle := cleanText(extractMatch(itemTitleRe, dhtml))
 	if rawTitle == "" {
 		return nil
@@ -217,7 +217,7 @@ func (p *Parser) buildRecords(ctx context.Context, postURL, dhtml, host string, 
 		return nil
 	}
 
-	var out []filedb.TorrentDetails
+	var out []storage.TorrentDetails
 	for _, att := range attachments {
 		fileTitle := strings.TrimSpace(att[1])
 		downloadURL := html.UnescapeString(strings.TrimSpace(att[2]))
@@ -254,7 +254,7 @@ func (p *Parser) buildRecords(ctx context.Context, postURL, dhtml, host string, 
 
 		recordURL := fmt.Sprintf("%s#q=%d&id=%s", postURL, resInt, downloadID)
 
-		out = append(out, filedb.TorrentRecord{
+		out = append(out, storage.TorrentRecord{
 			TrackerName:  trackerName,
 			Types:        types,
 			URL:          recordURL,
@@ -278,10 +278,10 @@ func (p *Parser) buildRecords(ctx context.Context, postURL, dhtml, host string, 
 	return out
 }
 
-func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDetails) (int, int, int, int, error) {
+func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
 	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Viruseproject.Log)
-	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
+	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 
 	for _, incoming := range torrents {
@@ -326,11 +326,11 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDeta
 			failed++
 			continue
 		}
-		var ex filedb.TorrentDetails
+		var ex storage.TorrentDetails
 		if exists {
 			ex = existing
 		}
-		result := filedb.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -548,7 +548,7 @@ func asString(v any) string {
 	return fmt.Sprint(v)
 }
 
-func fileTime(t filedb.TorrentDetails) time.Time {
+func fileTime(t storage.TorrentDetails) time.Time {
 	for _, key := range []string{"updateTime", "createTime"} {
 		s := strings.TrimSpace(asString(t[key]))
 		if s == "" {

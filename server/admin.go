@@ -1107,7 +1107,7 @@ func (s *Server) handleDevFixKnabenNames(w http.ResponseWriter, r *http.Request)
 			if m := knabenSuffixRe.FindString(source); m != "" {
 				suffix = m
 			}
-			newTitle := knaben.BuildTitleForFileDB(strings.TrimRight(source, " ")) + suffix
+			newTitle := knaben.BuildTitleForStore(strings.TrimRight(source, " ")) + suffix
 			nameChanged := newName != asString(t["name"]) || newName != asString(t["originalname"])
 			relasedChanged := newRelased != asInt(t["relased"])
 			titleChanged := newTitle != asString(t["title"])

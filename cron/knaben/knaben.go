@@ -17,7 +17,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 const (
@@ -56,7 +56,7 @@ var (
 
 type Parser struct {
 	Config  app.Config
-	DB      filedb.Storage
+	DB      storage.Store
 	Fetcher *core.Fetcher
 	mu      sync.Mutex
 	working bool
@@ -102,7 +102,7 @@ type hit struct {
 	Hash       string `json:"hash"`
 }
 
-func New(cfg app.Config, db filedb.Storage) *Parser {
+func New(cfg app.Config, db storage.Store) *Parser {
 	return &Parser{Config: cfg, DB: db, Fetcher: core.NewFetcher(cfg)}
 }
 
@@ -130,7 +130,7 @@ func (p *Parser) Parse(ctx context.Context, from, size, pages int, query string,
 		secondsSince = hours * 3600
 	}
 	res := ParseResult{Status: "ok"}
-	var all []filedb.TorrentDetails
+	var all []storage.TorrentDetails
 	for page := 0; page < pages; page++ {
 		batch, err := p.fetchPage(ctx, from+page*size, size, secondsSince, query, orderBy, categories)
 		if err != nil {
@@ -153,7 +153,7 @@ func (p *Parser) Parse(ctx context.Context, from, size, pages int, query string,
 	return res, nil
 }
 
-func (p *Parser) fetchPage(ctx context.Context, from, size, secondsSince int, query, orderBy string, categories []int) ([]filedb.TorrentDetails, error) {
+func (p *Parser) fetchPage(ctx context.Context, from, size, secondsSince int, query, orderBy string, categories []int) ([]storage.TorrentDetails, error) {
 	reqBody := apiRequest{Categories: categories, OrderBy: orderByAllowed(orderBy), OrderDirection: "desc", From: from, Size: size, HideUnsafe: true, HideXxx: true}
 	if query != "" {
 		reqBody.Query = query
@@ -183,7 +183,7 @@ func (p *Parser) fetchPage(ctx context.Context, from, size, secondsSince int, qu
 	if err := json.Unmarshal(res.Body, &parsed); err != nil {
 		return nil, err
 	}
-	out := make([]filedb.TorrentDetails, 0, len(parsed.Hits))
+	out := make([]storage.TorrentDetails, 0, len(parsed.Hits))
 	for _, h := range parsed.Hits {
 		if t := mapHit(h); t != nil {
 			out = append(out, t)
@@ -192,10 +192,10 @@ func (p *Parser) fetchPage(ctx context.Context, from, size, secondsSince int, qu
 	return out, nil
 }
 
-func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDetails) (int, int, int, int, error) {
+func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
 	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Knaben.Log)
-	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
+	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
 		key := p.DB.KeyDb(asString(incoming["name"]), asString(incoming["originalname"]))
@@ -242,11 +242,11 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDeta
 			incoming["magnet"] = magnet
 		}
 		delete(incoming, "_sn")
-		var ex filedb.TorrentDetails
+		var ex storage.TorrentDetails
 		if exists {
 			ex = existing
 		}
-		result := filedb.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -280,7 +280,7 @@ func (p *Parser) download(ctx context.Context, rawURL, referer string) ([]byte, 
 	return data, nil
 }
 
-func fileTime(t filedb.TorrentDetails) time.Time {
+func fileTime(t storage.TorrentDetails) time.Time {
 	for _, key := range []string{"updateTime", "createTime"} {
 		s := strings.TrimSpace(asString(t[key]))
 		if s == "" {
@@ -295,7 +295,7 @@ func fileTime(t filedb.TorrentDetails) time.Time {
 	return time.Now().UTC()
 }
 
-func mapHit(h hit) filedb.TorrentDetails {
+func mapHit(h hit) storage.TorrentDetails {
 	if strings.TrimSpace(h.Title) == "" {
 		return nil
 	}
@@ -326,11 +326,11 @@ func mapHit(h hit) filedb.TorrentDetails {
 		updateTime = createTime
 	}
 	name, relased := parseNameAndYear(title)
-	title = buildTitleForFileDB(title)
+	title = buildTitleForStore(title)
 	if strings.TrimSpace(h.Tracker) != "" && !strings.Contains(title, h.Tracker) {
 		title = title + " | " + strings.TrimSpace(h.Tracker)
 	}
-	res := filedb.TorrentRecord{TrackerName: trackerName, Types: types, URL: detailURL, Title: title, Sid: h.Seeders, Pir: h.Peers, Size: h.Bytes, SizeName: formatSize(h.Bytes), CreateTime: createTime.Format(time.RFC3339Nano), UpdateTime: updateTime.Format(time.RFC3339Nano), Magnet: strings.TrimSpace(h.MagnetURL), Name: name, OriginalName: name, Relased: relased, Quality: qualityFromCategoryID(h.CategoryID)}.ToMap()
+	res := storage.TorrentRecord{TrackerName: trackerName, Types: types, URL: detailURL, Title: title, Sid: h.Seeders, Pir: h.Peers, Size: h.Bytes, SizeName: formatSize(h.Bytes), CreateTime: createTime.Format(time.RFC3339Nano), UpdateTime: updateTime.Format(time.RFC3339Nano), Magnet: strings.TrimSpace(h.MagnetURL), Name: name, OriginalName: name, Relased: relased, Quality: qualityFromCategoryID(h.CategoryID)}.ToMap()
 	if strings.TrimSpace(h.MagnetURL) == "" && strings.TrimSpace(h.Link) != "" {
 		res["_sn"] = strings.TrimSpace(h.Link)
 	}
@@ -394,8 +394,8 @@ func qualityFromCategoryID(ids []int) int {
 // ParseNameAndYear is the exported version of parseNameAndYear for use by server/admin.go.
 func ParseNameAndYear(title string) (string, int) { return parseNameAndYear(title) }
 
-// BuildTitleForFileDB is the exported version of buildTitleForFileDB.
-func BuildTitleForFileDB(title string) string { return buildTitleForFileDB(title) }
+// BuildTitleForStore is the exported version of buildTitleForStore.
+func BuildTitleForStore(title string) string { return buildTitleForStore(title) }
 
 func parseNameAndYear(title string) (string, int) {
 	title = strings.TrimSpace(title)
@@ -461,7 +461,7 @@ func cleanTitleForSearch(title string) string {
 	return t
 }
 
-func buildTitleForFileDB(title string) string {
+func buildTitleForStore(title string) string {
 	if strings.TrimSpace(title) == "" {
 		return title
 	}

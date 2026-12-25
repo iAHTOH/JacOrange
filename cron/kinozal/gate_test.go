@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 // The daily view cap belongs to the account, not to the sweep: an on-demand
@@ -34,7 +34,7 @@ func TestQuickSearchDoesNotSpendACappedDay(t *testing.T) {
 func TestResolveLiveMagnetsStopsWhenTheCapAnswers(t *testing.T) {
 	p := &Parser{}
 	p.quota.Block(time.Minute, viewLimitReason)
-	items := []filedb.TorrentDetails{
+	items := []storage.TorrentDetails{
 		{"url": "https://kinozal.me/details.php?id=1"},
 		{"url": "https://kinozal.me/details.php?id=2"},
 	}

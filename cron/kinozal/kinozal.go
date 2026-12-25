@@ -21,7 +21,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 const trackerName = "kinozal"
@@ -43,7 +43,7 @@ var (
 	mp4Re         = regexp.MustCompile(`(?is)<td class='sl_p'>([0-9]+)</td>`)
 	// КБ and ТБ are included because a row whose size falls outside the listed
 	// units fails the "all fields present" guard in parsePage and is dropped
-	// entirely. Multi-season packs do reach terabytes; filedb/fulldetails.go
+	// entirely. Multi-season packs do reach terabytes; storage/fulldetails.go
 	// and every sibling parser already understand ТБ.
 	mp5Re       = regexp.MustCompile(`(?is)<td class='s'>([0-9\.,]+ (КБ|МБ|ГБ|ТБ))</td>`)
 	forSeasonRe = regexp.MustCompile(`^([^\(/]+) (\([^\)/]+\) )?\([0-9\-]+ сезоны?: [^\)/]+\) ([^/]+ )?/ ([^\(/]+) / ([0-9]{4})`)
@@ -116,7 +116,7 @@ type ParseResult struct {
 
 type Parser struct {
 	Config  app.Config
-	DB      filedb.Storage
+	DB      storage.Store
 	DataDir string
 	Fetcher *core.Fetcher
 	loc     *time.Location
@@ -161,7 +161,7 @@ func (p *Parser) domainKey() string {
 	return core.DomainFromHost(requestHost(p.Config.Kinozal))
 }
 
-func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
+func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 	loc, _ := time.LoadLocation("Asia/Jerusalem")
 	if loc == nil {
 		loc = time.Local
@@ -544,7 +544,7 @@ func (p *Parser) markLatestPageToday(cat string, page int) {
 	_ = p.saveTasksLocked()
 }
 
-func (p *Parser) parsePage(ctx context.Context, cat string, page int, arg string) ([]filedb.TorrentDetails, error) {
+func (p *Parser) parsePage(ctx context.Context, cat string, page int, arg string) ([]storage.TorrentDetails, error) {
 	htmlBody, err := p.fetchBrowse(ctx, cat, page, arg)
 	if err != nil {
 		return nil, err
@@ -589,9 +589,9 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int, arg string
 // parseRowsHTML turns a browse listing into records. Shared by the category
 // listing (category from the URL) and QuickSearch, where the search page
 // carries no category and it is guessed per row.
-func parseRowsHTML(host, htmlBody string, catFor func(title string) string) []filedb.TorrentDetails {
+func parseRowsHTML(host, htmlBody string, catFor func(title string) string) []storage.TorrentDetails {
 	rows := rowSplitRe.Split(replaceBadNames(htmlBody), -1)
-	out := make([]filedb.TorrentDetails, 0, len(rows))
+	out := make([]storage.TorrentDetails, 0, len(rows))
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	for _, row := range rows[1:] {
 		if strings.TrimSpace(row) == "" {
@@ -640,7 +640,7 @@ func parseRowsHTML(host, htmlBody string, catFor func(title string) string) []fi
 		}
 		sid, _ := strconv.Atoi(sidRaw)
 		pir, _ := strconv.Atoi(pirRaw)
-		out = append(out, filedb.TorrentRecord{
+		out = append(out, storage.TorrentRecord{
 			TrackerName:  trackerName,
 			Types:        types,
 			URL:          host + "/" + strings.TrimLeft(urlPath, "/"),
@@ -660,10 +660,10 @@ func parseRowsHTML(host, htmlBody string, catFor func(title string) string) []fi
 	return out
 }
 
-func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDetails) (int, int, int, int, error) {
+func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
 	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Kinozal.Log)
-	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
+	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
 		key := p.DB.KeyDb(asString(incoming["name"]), asString(incoming["originalname"]))
@@ -702,11 +702,11 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDeta
 			}
 			incoming["magnet"] = magnet
 		}
-		var ex filedb.TorrentDetails
+		var ex storage.TorrentDetails
 		if exists {
 			ex = existing
 		}
-		result := filedb.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -1427,7 +1427,7 @@ func parseCreateTime(line, format string) time.Time {
 	}
 	return time.Time{}
 }
-func fileTime(t filedb.TorrentDetails) time.Time {
+func fileTime(t storage.TorrentDetails) time.Time {
 	if tm, ok := t["updateTime"].(time.Time); ok {
 		return tm
 	}
@@ -1583,7 +1583,7 @@ func (p *Parser) downloadSettings() app.TrackerSettings {
 // magnet into the record. saveTorrents would do the same one by one, which is
 // fine for a sweep and far too slow for a search a client is waiting on; a row
 // still without a magnet is skipped there.
-func (p *Parser) resolveLiveMagnets(ctx context.Context, items []filedb.TorrentDetails) {
+func (p *Parser) resolveLiveMagnets(ctx context.Context, items []storage.TorrentDetails) {
 	const workers = 4
 	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup

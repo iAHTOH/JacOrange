@@ -20,7 +20,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/filedb"
+	"jacorange/storage"
 )
 
 const trackerName = "korsars"
@@ -97,7 +97,7 @@ func (t *Task) MarkToday(loc *time.Location) {
 
 type Parser struct {
 	Config  app.Config
-	DB      filedb.Storage
+	DB      storage.Store
 	DataDir string
 	Fetcher *core.Fetcher
 	loc     *time.Location
@@ -122,7 +122,7 @@ type ParseResult struct {
 	PerCategory                                          map[string]int
 }
 
-func New(cfg app.Config, db filedb.Storage, dataDir string) *Parser {
+func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 	loc, _ := time.LoadLocation("Europe/Moscow")
 	if loc == nil {
 		loc = time.Local
@@ -559,7 +559,7 @@ func (p *Parser) markTaskToday(cat string, page int) {
 	_ = p.saveTasksLocked()
 }
 
-func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]filedb.TorrentDetails, error) {
+func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]storage.TorrentDetails, error) {
 	htmlBody, err := p.fetchPage(ctx, cat, page)
 	if err != nil {
 		return nil, err
@@ -602,7 +602,7 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]filedb.
 	}
 	host := strings.TrimRight(p.Config.Korsars.Host, "/")
 	rows := strings.Split(htmlBody, `id="tt-`)
-	out := make([]filedb.TorrentDetails, 0, len(rows))
+	out := make([]storage.TorrentDetails, 0, len(rows))
 	for _, row := range rows[1:] {
 		// Re-prefix so `rowTopicIDRe` (which expects the full marker) matches.
 		row = `<a id="tt-` + row
@@ -633,7 +633,7 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]filedb.
 		if strings.TrimSpace(name) == "" {
 			continue
 		}
-		out = append(out, filedb.TorrentRecord{
+		out = append(out, storage.TorrentRecord{
 			TrackerName:  trackerName,
 			Types:        types,
 			URL:          host + "/viewtopic.php?t=" + id,
@@ -651,10 +651,10 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]filedb.
 	return out, nil
 }
 
-func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDetails, seenURLs map[string]struct{}) (int, int, int, int, int, error) {
+func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDetails, seenURLs map[string]struct{}) (int, int, int, int, int, error) {
 	added, updated, skipped, duplicates, failed := 0, 0, 0, 0, 0
 	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Korsars.Log)
-	bucketCache := make(map[string]map[string]filedb.TorrentDetails, len(torrents))
+	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	if seenURLs == nil {
 		seenURLs = map[string]struct{}{}
@@ -691,7 +691,7 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDeta
 		seenURLs[urlv] = struct{}{}
 		existing, exists := bucket[urlv]
 		if !exists {
-			if oldURL, found := filedb.FindByTrackerID(bucket, trackerName, urlv); found {
+			if oldURL, found := storage.FindByTrackerID(bucket, trackerName, urlv); found {
 				existing = bucket[oldURL]
 				delete(bucket, oldURL)
 				exists = true
@@ -702,11 +702,11 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []filedb.TorrentDeta
 			failed++
 			continue
 		}
-		var ex filedb.TorrentDetails
+		var ex storage.TorrentDetails
 		if exists {
 			ex = existing
 		}
-		result := filedb.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -887,7 +887,7 @@ func categoryTypes(cat string) []string {
 	return out
 }
 
-func fileTime(t filedb.TorrentDetails) time.Time {
+func fileTime(t storage.TorrentDetails) time.Time {
 	if tm, ok := t["updateTime"].(time.Time); ok {
 		return tm
 	}
