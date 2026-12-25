@@ -299,6 +299,28 @@ func TestAdminUpdateStatusHandler(t *testing.T) {
 	if body["current_version"] == "" {
 		t.Error("current_version должен быть заполнен всегда")
 	}
+	// Фоновая проверка по умолчанию выключена — панель обязана это показать,
+	// чтобы «проверено» не выглядело как «проверяется само».
+	if body["background"] != false {
+		t.Errorf("по умолчанию background=false, получили %v", body["background"])
+	}
+
+	// Включили в конфиге — флаг это отражает (ручная кнопка работает в обоих
+	// случаях, флаг описывает только фон).
+	cfg := app.DefaultConfig()
+	cfg.Update.Enable = true
+	s = &Server{Config: cfg}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/admin/update", nil)
+	req.RemoteAddr = "127.0.0.1:5555"
+	s.handleAdminUpdateStatus(rec, req)
+	body = map[string]any{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("ответ не JSON: %v", err)
+	}
+	if body["background"] != true {
+		t.Errorf("при update.enable=true background должен быть true, получили %v", body["background"])
+	}
 }
 
 // Тест: apply без обновления отвечает 409 no_update и ничего не запускает.

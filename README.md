@@ -245,10 +245,13 @@ If a previously-flagged site stops using CF, either wait 30 days or `curl -X DEL
 
 ### Self-Update (OTA)
 
-jacorange can update itself from the GitHub releases of `iAHTOH/JacOrange`. Once
-per `check_interval` it asks the GitHub API for the latest tag, compares it with
-the version stamped into the binary (`server.Version`, set by `build_all.sh`)
-and shows the result on the settings page. The downloaded asset
+jacorange can update itself from the GitHub releases of `iAHTOH/JacOrange`.
+Nothing reaches out to GitHub by default: the periodic check is off until
+`enable: true` is set, and the "Проверить" button on the settings page (or
+`POST /admin/update/check`) asks on demand. With the background check on, it
+asks the GitHub API once per `check_interval` for the latest tag, compares it
+with the version stamped into the binary (`server.Version`, set by
+`build_all.sh`) and shows the result on the settings page. The downloaded asset
 (`jacorange-<os>-<arch>`) is verified against `checksums.txt` of the same
 release before anything is replaced.
 
@@ -270,7 +273,7 @@ How an update is applied depends on where the process runs:
 
 ```yaml
 update:
-  enable: true             # periodic background check; off = only the "Проверить" button
+  enable: false            # periodic background check; off (default) = only the "Проверить" button
   check_interval: 6h       # pause between checks ("6h", "30m"); < 1m is clamped to 1m
   prerelease: false        # also consider alpha/beta/rc releases
   github_token: ""         # raises the 60 req/h anonymous GitHub API limit; hidden from SafeConfigJSON

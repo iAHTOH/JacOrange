@@ -50,12 +50,13 @@ func TestUpdateRoundTrip(t *testing.T) {
 	}
 }
 
-// Тест: значения по умолчанию — проверка включена раз в 6 часов, Docker OTA
-// разрешён, автоустановка выключена (она пересоздаёт контейнер без спроса).
+// Тест: значения по умолчанию — обновление выключено (ничего не ходит в
+// GitHub, пока администратор не включит или не нажмёт «Проверить»),
+// интервал 6 часов, Docker OTA разрешён, автоустановка выключена.
 func TestUpdateDefaults(t *testing.T) {
 	u := DefaultConfig().Update
-	if !u.Enable {
-		t.Error("проверка релизов должна быть включена по умолчанию")
+	if u.Enable {
+		t.Error("обновление по умолчанию выключено: ни фоновой проверки, ни автоустановки")
 	}
 	if u.CheckInterval != DefaultUpdateCheckInterval.String() {
 		t.Errorf("check_interval = %q, want %q", u.CheckInterval, DefaultUpdateCheckInterval)

@@ -172,8 +172,9 @@ flaresolverr:
 # changes apply without a restart; prerelease and github_token are baked into
 # the updater and rebuilt when they change.
 #
-#   enable         — periodic background check. Off: the panel only learns
-#                    about a release from the "Проверить" button.
+#   enable         — periodic background check. OFF by default: nothing goes
+#                    to GitHub until an administrator turns this on; the
+#                    "Проверить" button in the panel checks on demand anyway.
 #   check_interval — pause between checks, Go duration ("6h", "30m"); anything
 #                    under a minute is clamped to a minute (GitHub API quota).
 #   prerelease     — also consider alpha/beta/rc releases.
@@ -188,7 +189,7 @@ flaresolverr:
 #                    failed is not retried.
 
 update:
-  enable: true
+  enable: false
   check_interval: 6h
   prerelease: false
   github_token: ""

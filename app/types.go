@@ -137,8 +137,10 @@ const DefaultMaxPeersCache = 500000
 // In a container without the socket there is nothing to replace, and the
 // panel only reports that a newer version exists.
 type UpdateSettings struct {
-	// Enable turns the periodic release check on. The manual "Проверить"
-	// button works regardless.
+	// Enable turns the periodic release check on (and with it the nightly
+	// auto-install). Off by default: nothing reaches out to GitHub until an
+	// administrator asks for it or presses "Проверить" in the panel, which
+	// works regardless of this flag.
 	Enable bool `json:"enable"`
 	// CheckInterval is the pause between background checks ("6h", "30m").
 	// Read live, so a change takes effect without a restart.
@@ -575,7 +577,7 @@ func DefaultConfig() Config {
 		Postgres:            PostgresSettings{Enable: false, MaxConns: 15},
 		LiveSearch:          LiveSearchSettings{Enable: false, TimeoutMs: DefaultLiveSearchTimeoutMs, CacheSeconds: DefaultLiveSearchCacheSeconds},
 		FlareSolverr:        FlareSolverrSettings{Enable: true, URL: DefaultFlareSolverrURL, MaxTimeout: DefaultFlareSolverrMaxTimeout},
-		Update:              UpdateSettings{Enable: true, CheckInterval: DefaultUpdateCheckInterval.String(), Docker: true},
+		Update:              UpdateSettings{Enable: false, CheckInterval: DefaultUpdateCheckInterval.String(), Docker: true},
 		Rutor:               TrackerSettings{Host: "https://rutor.is", ReqMinute: 8, ParseDelay: 7000},
 		Megapeer:            TrackerSettings{Host: "https://megapeer.vip", ReqMinute: 8, ParseDelay: 7000},
 		TorrentBy:           TrackerSettings{Host: "https://torrent.by", ReqMinute: 8, ParseDelay: 7000, InsecureSkipVerify: true},

@@ -402,6 +402,9 @@ func (s *Server) handleAdminUpdateStatus(w http.ResponseWriter, r *http.Request)
 	st, ok := s.updaterStatus()
 	resp := updateStatusJSON(st, s.dockerOTAEnabled())
 	resp["enabled"] = ok // апдейтер создан (не «есть обновление»)
+	// background — идёт ли фоновая проверка релизов; выключена по умолчанию,
+	// ручная кнопка «Проверить» работает независимо от неё.
+	resp["background"] = s.GetConfig().Update.Enable
 	resp["auto_update"] = s.GetConfig().Update.Auto
 	writeJSON(w, http.StatusOK, resp)
 }
