@@ -761,13 +761,11 @@
         ).join('');
 
         return `
-          <div class="bg-gradient-to-br from-blue-50 to-cyan-50 dark:from-blue-950/80 dark:via-gray-900
-                      dark:to-cyan-950/80 rounded-2xl p-6 border border-blue-200 dark:border-blue-900/30
-                      shadow-xl shadow-blue-100/50 dark:shadow-blue-900/20 backdrop-blur-sm">
+          <div class="bg-white dark:bg-gray-900/80 rounded-2xl p-6 border border-gray-200 dark:border-gray-800 shadow-sm">
             <div class="flex items-center gap-3 mb-6">
-              <div class="w-10 h-10 bg-gradient-to-br from-blue-500 to-cyan-500 rounded-lg
+              <div class="w-10 h-10 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/50 rounded-lg
                           flex items-center justify-center flex-shrink-0" aria-hidden="true">
-                <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg class="w-6 h-6 text-blue-600 dark:text-blue-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                     d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
                 </svg>
@@ -837,10 +835,10 @@
         const num = (n) => (state.fullNumbers ? formatNumberFull(n) : formatNumber(n));
 
         const box = (label, value, hint) => `
-          <div class="bg-white/70 dark:bg-gray-900/60 rounded-xl p-4 border border-indigo-200/70 dark:border-indigo-900/30"
+          <div class="bg-gray-50 dark:bg-gray-800/60 rounded-xl p-4 border border-gray-200 dark:border-gray-700/60"
                title="${escapeAttr(hint || '')}">
-            <div class="text-xs text-indigo-700 dark:text-indigo-300 mb-2 font-medium">${escapeHtml(label)}</div>
-            <div class="stat-number text-2xl font-bold text-indigo-900 dark:text-indigo-100"
+            <div class="text-xs text-gray-600 dark:text-gray-400 mb-2 font-medium">${escapeHtml(label)}</div>
+            <div class="stat-number text-2xl font-bold text-gray-900 dark:text-gray-100"
                  aria-label="${escapeAttr(String(value))}">${escapeHtml(String(value))}</div>
           </div>`;
 
@@ -869,7 +867,7 @@
             </thead>
             <tbody class="text-gray-800 dark:text-gray-200">
               ${tables.map(t => `
-                <tr class="border-t border-indigo-100 dark:border-indigo-900/20">
+                <tr class="border-t border-gray-200 dark:border-gray-800">
                   <td class="py-1.5 pr-3 font-mono text-xs">${escapeHtml(t.name)}</td>
                   <td class="py-1.5 px-3 text-right stat-number">${num(t.rows)}</td>
                   <td class="py-1.5 px-3 text-right">${formatBytes(t.tableBytes)}</td>
@@ -882,13 +880,13 @@
         const trackers = (db.trackers || []);
         const trackersHtml = trackers.length ? `
           <div class="mt-5">
-            <div class="text-xs text-indigo-700 dark:text-indigo-300 mb-2 font-medium">По трекерам</div>
+            <div class="text-xs text-gray-600 dark:text-gray-400 mb-2 font-medium">По трекерам</div>
             <div class="flex flex-wrap gap-2">
               ${trackers.map(t => `
-                <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs bg-white/70 dark:bg-gray-900/60
-                             border border-indigo-200/70 dark:border-indigo-900/30 text-gray-700 dark:text-gray-300">
+                <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs bg-gray-50 dark:bg-gray-800/60
+                             border border-gray-200 dark:border-gray-700/60 text-gray-700 dark:text-gray-300">
                   <span class="font-medium">${escapeHtml(t.tracker || '—')}</span>
-                  <span class="stat-number text-indigo-700 dark:text-indigo-300">${num(t.torrents)}</span>
+                  <span class="stat-number text-gray-900 dark:text-gray-100">${num(t.torrents)}</span>
                 </span>`).join('')}
             </div>
           </div>` : '';
@@ -899,13 +897,11 @@
              </div>` : '';
 
         host.innerHTML = `
-          <div class="bg-gradient-to-br from-indigo-50 to-violet-50 dark:from-indigo-950/80 dark:via-gray-900 dark:to-violet-950/80
-                      rounded-2xl p-6 border border-indigo-200 dark:border-indigo-900/30
-                      shadow-xl shadow-indigo-100/50 dark:shadow-indigo-900/20 backdrop-blur-sm">
+          <div class="bg-white dark:bg-gray-900/80 rounded-2xl p-6 border border-gray-200 dark:border-gray-800 shadow-sm">
             <div class="flex items-center gap-3 mb-5">
-              <div class="w-10 h-10 bg-gradient-to-br from-indigo-500 to-violet-500 rounded-lg
+              <div class="w-10 h-10 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900/50 rounded-lg
                           flex items-center justify-center flex-shrink-0" aria-hidden="true">
-                <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <svg class="w-6 h-6 text-indigo-600 dark:text-indigo-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                     d="M4 7c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zm0 0v10c0 1.7 3.6 3 8 3s8-1.3 8-3V7m-16 5c0 1.7 3.6 3 8 3s8-1.3 8-3" />
                 </svg>
