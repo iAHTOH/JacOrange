@@ -102,38 +102,44 @@ CREATE INDEX IF NOT EXISTS torrents_original_name_trgm_idx ON torrents USING gin
 CREATE INDEX IF NOT EXISTS torrents_search_name_trgm_idx ON torrents USING gin (search_name gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS torrents_search_orig_name_trgm_idx ON torrents USING gin (search_orig_name gin_trgm_ops)`
 
+// ddlTimeout bounds the schema part of migrate: creating tables and indexes
+// over 400k rows is fast, and a slow one means the database is in trouble.
+const ddlTimeout = 60 * time.Second
+
 // migrate applies the schema. Idempotent: every statement is IF NOT EXISTS, so
 // it runs on every start. A database created by the earlier bucket-file-shaped
 // schema is renamed to torrents_legacy and then converted row by row.
 func (db *DB) migrate(ctx context.Context) error {
-	if renamed, err := db.renameLegacyTable(ctx); err != nil {
+	ddlCtx, cancel := context.WithTimeout(ctx, ddlTimeout)
+	defer cancel()
+	if renamed, err := db.renameLegacyTable(ddlCtx); err != nil {
 		return err
 	} else if renamed {
 		log.Printf("pgdb: legacy torrents table detected — migrating to the btih schema")
 	}
 	trgm := true
-	if _, err := db.pool.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS pg_trgm`); err != nil {
+	if _, err := db.pool.Exec(ddlCtx, `CREATE EXTENSION IF NOT EXISTS pg_trgm`); err != nil {
 		trgm = false
 		log.Printf("pgdb: warning: could not enable pg_trgm (%v) — fuzzy (GIN) indexes will be skipped", err)
 	}
 	for _, stmt := range splitStatements(schemaSQL) {
-		if _, err := db.pool.Exec(ctx, stmt); err != nil {
+		if _, err := db.pool.Exec(ddlCtx, stmt); err != nil {
 			return err
 		}
 	}
 	for _, stmt := range splitStatements(fixupSQL) {
-		if _, err := db.pool.Exec(ctx, stmt); err != nil {
+		if _, err := db.pool.Exec(ddlCtx, stmt); err != nil {
 			return err
 		}
 	}
 	for _, stmt := range splitStatements(btreeIdxSQL) {
-		if _, err := db.pool.Exec(ctx, stmt); err != nil {
+		if _, err := db.pool.Exec(ddlCtx, stmt); err != nil {
 			return err
 		}
 	}
 	if trgm {
 		for _, stmt := range splitStatements(trgmIdxSQL) {
-			if _, err := db.pool.Exec(ctx, stmt); err != nil {
+			if _, err := db.pool.Exec(ddlCtx, stmt); err != nil {
 				log.Printf("pgdb: warning: %v", err)
 			}
 		}
@@ -280,6 +286,9 @@ func (db *DB) migrateLegacyRows(ctx context.Context) error {
 			if err := flush(); err != nil {
 				rows.Close()
 				return err
+			}
+			if total%50000 < 500 {
+				log.Printf("pgdb: legacy migration: %d rows converted", total)
 			}
 		}
 	}

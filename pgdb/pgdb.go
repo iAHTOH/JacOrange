@@ -99,7 +99,11 @@ func New(cfg app.Config, dataDir string) (*DB, error) {
 		pool:    pool,
 		master:  map[string]filedb.TorrentInfo{},
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	// The budget covers the one-off conversion of a pre-btih table: 400k rows
+	// take minutes, and cutting it off halfway leaves the schema upgraded and
+	// the rows unconverted. The DDL part keeps its own, much shorter deadline
+	// inside migrate.
+	ctx, cancel := context.WithTimeout(context.Background(), legacyMigrateTimeout)
 	defer cancel()
 	if err := db.migrate(ctx); err != nil {
 		pool.Close()
@@ -112,6 +116,10 @@ func New(cfg app.Config, dataDir string) (*DB, error) {
 	log.Printf("pgdb: connected (max_conns=%d)", poolCfg.MaxConns)
 	return db, nil
 }
+
+// legacyMigrateTimeout is how long the startup migration may take when it has
+// to convert a pre-btih `torrents` table row by row.
+const legacyMigrateTimeout = 30 * time.Minute
 
 // Close releases the connection pool.
 func (db *DB) Close() {
