@@ -187,6 +187,18 @@ func shouldFallbackToIndex(path, accept string) bool {
 	return accept == "" || strings.Contains(accept, "text/html") || strings.Contains(accept, "*/*")
 }
 
+// isBrandAsset reports whether a path is one of the icons a browser may have
+// cached under a name that survives a redesign: the favicon and the tab /
+// home-screen icons.
+func isBrandAsset(name string) bool {
+	lower := strings.ToLower(filepath.ToSlash(name))
+	switch lower {
+	case "img/favicon.ico", "img/jacorange.png", "img/jacorange-social-preview.png":
+		return true
+	}
+	return strings.HasPrefix(lower, "img/icon-")
+}
+
 func setStaticHeaders(w http.ResponseWriter, name string, modTime time.Time) {
 	ext := strings.ToLower(filepath.Ext(name))
 	if ct := mime.TypeByExtension(ext); ct != "" {
@@ -215,7 +227,16 @@ func setStaticHeaders(w http.ResponseWriter, name string, modTime time.Time) {
 			w.Header().Set("Cache-Control", "public, max-age=86400")
 		}
 	case ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".ttf":
-		w.Header().Set("Cache-Control", "public, max-age=86400")
+		// Branding (favicon, tab icons, the logo) is referenced by a fixed
+		// name that has no content hash, and a logo swap must be visible on
+		// the next page load instead of a day later — so it revalidates like
+		// the stylesheets do. Tracker icons under img/ico/ and the rest keep
+		// the day-long cache: their names change when their content does.
+		if isBrandAsset(name) {
+			w.Header().Set("Cache-Control", "no-cache")
+		} else {
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+		}
 	default:
 		w.Header().Set("Cache-Control", "public, max-age=300")
 	}
