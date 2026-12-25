@@ -23,7 +23,7 @@ import (
 	"github.com/anacrolix/torrent/metainfo"
 	"github.com/klauspost/compress/zstd"
 
-	"jacred/core"
+	"jacorange/core"
 )
 
 // maxPublicationBytes is the BEP 44 limit for a mutable item's value. The
@@ -240,7 +240,7 @@ func (f *Federation) publishOnce(ctx context.Context) {
 		f.n.logf("p2p: publish: encode: %v", err)
 		return
 	}
-	name := fmt.Sprintf("jacred-%s-%d.jsonl.zst", f.n.key.PublicHex()[:8], maxSeq)
+	name := fmt.Sprintf("jacorange-%s-%d.jsonl.zst", f.n.key.PublicHex()[:8], maxSeq)
 	path := filepath.Join(f.n.stateDir, "bundles", name)
 	if err := os.WriteFile(path, bundle, 0o644); err != nil {
 		f.publishErrors.Add(1)
@@ -332,7 +332,7 @@ func (f *Federation) pruneBundles(newest string) {
 	if err != nil {
 		return
 	}
-	prefix := "jacred-" + f.n.key.PublicHex()[:8] + "-"
+	prefix := "jacorange-" + f.n.key.PublicHex()[:8] + "-"
 	var mine []string
 	for _, e := range entries {
 		if !e.IsDir() && strings.HasPrefix(e.Name(), prefix) && strings.HasSuffix(e.Name(), ".jsonl.zst") {
@@ -801,7 +801,7 @@ func (f *Federation) pruneForeignBundles(keepName string) {
 	if err != nil {
 		return
 	}
-	own := "jacred-" + f.n.key.PublicHex()[:8] + "-"
+	own := "jacorange-" + f.n.key.PublicHex()[:8] + "-"
 	type item struct {
 		name string
 		mod  time.Time

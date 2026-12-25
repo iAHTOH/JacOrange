@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// TorrentInfo is the part of a BitTorrent info dictionary jacred works with:
+// TorrentInfo is the part of a BitTorrent info dictionary jacorange works with:
 // what the metadata spider needs to turn raw ut_metadata bytes into a record
 // the search API can serve.
 //

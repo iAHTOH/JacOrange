@@ -8,7 +8,7 @@ import (
 
 // Announce URLs are not inert metadata: a private tracker mints the URL per
 // account and puts the credential in it — mazepa uses `?uk=`, rutracker and
-// nnmclub pass `?pk=`, others use a 32-hex path token. jacred republishes what
+// nnmclub pass `?pk=`, others use a 32-hex path token. jacorange republishes what
 // it stores (search API, torznab, the DHT federation), so every announce URL
 // has to be cleaned before it leaves the parser and, more importantly, has to
 // be classified: only a public tracker may be promoted into the DHT.

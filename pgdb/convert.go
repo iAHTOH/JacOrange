@@ -6,12 +6,12 @@ import (
 	"strings"
 	"time"
 
-	"jacred/core"
-	"jacred/filedb"
-	"jacred/internal/p2p"
+	"jacorange/core"
+	"jacorange/filedb"
+	"jacorange/internal/p2p"
 )
 
-// This file is the seam between the two shapes a torrent has in jacred:
+// This file is the seam between the two shapes a torrent has in jacorange:
 //
 //   - filedb.TorrentDetails — the map every parser produces and every endpoint
 //     reads, unchanged from the bucket-file days;

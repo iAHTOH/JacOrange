@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"jacred/app"
-	"jacred/core"
+	"jacorange/app"
+	"jacorange/core"
 )
 
 // portal_c10_guest.html is /forum/portal.php?c=10 captured live on

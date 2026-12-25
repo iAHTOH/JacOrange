@@ -13,7 +13,7 @@ import (
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
 
-	"jacred/app"
+	"jacorange/app"
 )
 
 // fakeStore is an in-memory Store: the federation and the spider are about
@@ -225,7 +225,7 @@ func TestPruneBundlesKeepsNewestAndFresh(t *testing.T) {
 	f := newFederation(n)
 
 	dir := filepath.Join(n.stateDir, "bundles")
-	prefix := "jacred-" + n.key.PublicHex()[:8] + "-"
+	prefix := "jacorange-" + n.key.PublicHex()[:8] + "-"
 	var names []string
 	for i := 1; i <= keepBundles+4; i++ {
 		name := prefix + itoa(i) + ".jsonl.zst"
@@ -288,10 +288,10 @@ func itoa(n int) string {
 
 func TestBundleSeqParsing(t *testing.T) {
 	cases := map[string]int64{
-		"jacred-deadbeef-17.jsonl.zst":     17,
-		"jacred-00000000-100500.jsonl.zst": 100500,
-		"jacred-deadbeef-x.jsonl.zst":      0,
-		"nonsense":                         0,
+		"jacorange-deadbeef-17.jsonl.zst":     17,
+		"jacorange-00000000-100500.jsonl.zst": 100500,
+		"jacorange-deadbeef-x.jsonl.zst":      0,
+		"nonsense":                            0,
 	}
 	for name, want := range cases {
 		if got := bundleSeq(name); got != want {
@@ -421,8 +421,8 @@ func TestPruneBundlesExpiresOld(t *testing.T) {
 	f := newFederation(n)
 
 	dir := filepath.Join(n.stateDir, "bundles")
-	old := filepath.Join(dir, "jacred-"+n.key.PublicHex()[:8]+"-1.jsonl.zst")
-	fresh := filepath.Join(dir, "jacred-"+n.key.PublicHex()[:8]+"-2.jsonl.zst")
+	old := filepath.Join(dir, "jacorange-"+n.key.PublicHex()[:8]+"-1.jsonl.zst")
+	fresh := filepath.Join(dir, "jacorange-"+n.key.PublicHex()[:8]+"-2.jsonl.zst")
 	for _, p := range []string{old, fresh} {
 		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
@@ -452,7 +452,7 @@ func TestPruneForeignBundles(t *testing.T) {
 	f := newFederation(n)
 
 	dir := filepath.Join(n.stateDir, "bundles")
-	own := "jacred-" + n.key.PublicHex()[:8] + "-1.jsonl.zst"
+	own := "jacorange-" + n.key.PublicHex()[:8] + "-1.jsonl.zst"
 	if err := os.WriteFile(filepath.Join(dir, own), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}

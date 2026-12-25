@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"jacred/app"
-	"jacred/filedb"
+	"jacorange/app"
+	"jacorange/filedb"
 )
 
 // syncV2Root is the response from /sync/fdb/torrents (v2 protocol).
@@ -71,7 +71,7 @@ func formatFileTime(ft int64) string {
 	return t.Format(syncTimeFormat)
 }
 
-// RunSyncCron periodically syncs torrents from a remote jacred instance.
+// RunSyncCron periodically syncs torrents from a remote jacorange instance.
 func RunSyncCron(ctx context.Context, cfg app.Config, db filedb.Storage) {
 	_ = cfg // initial config used only for startup check
 	syncAPI := strings.TrimSpace(db.GetConfig().SyncAPI)
@@ -414,7 +414,7 @@ func httpGetJSON[T any](ctx context.Context, client *http.Client, url string) (T
 	if err != nil {
 		return zero, err
 	}
-	req.Header.Set("User-Agent", "jacred-go/sync")
+	req.Header.Set("User-Agent", "JacOrange/sync")
 
 	resp, err := client.Do(req)
 	if err != nil {

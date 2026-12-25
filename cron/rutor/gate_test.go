@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"jacred/core"
+	"jacorange/core"
 )
 
 // A tracker that refused the search page must not be asked again for the whole

@@ -51,12 +51,12 @@ func TestBuildScriptStampsSymbolsThatExist(t *testing.T) {
 			t.Errorf("-X target %q is not package.Name", sym)
 			continue
 		}
-		if pkg != "jacred/server" {
-			t.Errorf("-X targets %q; this test only knows jacred/server", pkg)
+		if pkg != "jacorange/server" {
+			t.Errorf("-X targets %q; this test only knows jacorange/server", pkg)
 			continue
 		}
 		if !declared[name] {
-			t.Errorf("build_all.sh stamps jacred/server.%s, which is not a package variable — "+
+			t.Errorf("build_all.sh stamps jacorange/server.%s, which is not a package variable — "+
 				"the linker will ignore it silently", name)
 		}
 		stamped[name] = true

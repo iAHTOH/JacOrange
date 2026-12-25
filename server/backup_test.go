@@ -13,9 +13,9 @@ import (
 	"strings"
 	"testing"
 
-	"jacred/app"
-	"jacred/filedb"
-	"jacred/tracks"
+	"jacorange/app"
+	"jacorange/filedb"
+	"jacorange/tracks"
 )
 
 // backupServer builds a Server with a throwaway Data dir and a crontab, and

@@ -38,9 +38,9 @@ func EncodeBTIH(h [20]byte) string {
 	return hex.EncodeToString(h[:])
 }
 
-// ParseMagnet pulls the parts jacred cares about out of a magnet link: the
+// ParseMagnet pulls the parts jacorange cares about out of a magnet link: the
 // info-hash (hex), the display name and every announce URL. The info-hash is
-// empty when the link carries none jacred can decode.
+// empty when the link carries none jacorange can decode.
 func ParseMagnet(raw string) (hexHash, name string, trackers []string) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

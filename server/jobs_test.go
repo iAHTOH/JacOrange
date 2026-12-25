@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"jacred/app"
-	"jacred/core"
-	"jacred/filedb"
-	"jacred/tracks"
+	"jacorange/app"
+	"jacorange/core"
+	"jacorange/filedb"
+	"jacorange/tracks"
 )
 
 func newJobTestServer(t *testing.T) *Server {

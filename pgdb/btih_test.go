@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"jacred/filedb"
-	"jacred/internal/p2p"
+	"jacorange/filedb"
+	"jacorange/internal/p2p"
 )
 
 // Two trackers, two topic urls, one info-hash: that is one torrent with two
@@ -58,10 +58,10 @@ func TestPGDBDuplicateAcrossTrackers(t *testing.T) {
 	}
 
 	var torrents, sources int
-	if err := db.pool.QueryRow(context.Background(), `SELECT count(*) FROM torrents`).Scan(&torrents); err != nil {
+	if err := db.pool.QueryRow(context.Background(), `SELECT count(*) FROM jacorange_torrents`).Scan(&torrents); err != nil {
 		t.Fatalf("count torrents: %v", err)
 	}
-	if err := db.pool.QueryRow(context.Background(), `SELECT count(*) FROM torrent_sources`).Scan(&sources); err != nil {
+	if err := db.pool.QueryRow(context.Background(), `SELECT count(*) FROM jacorange_torrent_sources`).Scan(&sources); err != nil {
 		t.Fatalf("count sources: %v", err)
 	}
 	if torrents != 1 || sources != 2 {
@@ -134,7 +134,7 @@ func TestPGDBResaveKeepsCursor(t *testing.T) {
 	var seq1 int64
 	var updated1 time.Time
 	if err := db.pool.QueryRow(context.Background(),
-		`SELECT seq_id, updated_at FROM torrents`).Scan(&seq1, &updated1); err != nil {
+		`SELECT seq_id, updated_at FROM jacorange_torrents`).Scan(&seq1, &updated1); err != nil {
 		t.Fatalf("read cursor: %v", err)
 	}
 	time.Sleep(20 * time.Millisecond)
@@ -144,7 +144,7 @@ func TestPGDBResaveKeepsCursor(t *testing.T) {
 	var seq2 int64
 	var updated2 time.Time
 	if err := db.pool.QueryRow(context.Background(),
-		`SELECT seq_id, updated_at FROM torrents`).Scan(&seq2, &updated2); err != nil {
+		`SELECT seq_id, updated_at FROM jacorange_torrents`).Scan(&seq2, &updated2); err != nil {
 		t.Fatalf("read cursor: %v", err)
 	}
 	if seq2 != seq1 {
@@ -168,7 +168,7 @@ func TestPGDBResaveKeepsCursor(t *testing.T) {
 		t.Fatalf("SaveBucket with fresh seeders: %v", err)
 	}
 	var seq3 int64
-	if err := db.pool.QueryRow(context.Background(), `SELECT seq_id FROM torrents`).Scan(&seq3); err != nil {
+	if err := db.pool.QueryRow(context.Background(), `SELECT seq_id FROM jacorange_torrents`).Scan(&seq3); err != nil {
 		t.Fatalf("read cursor: %v", err)
 	}
 	if seq3 != seq1 {
@@ -321,7 +321,7 @@ func TestPGDBP2PStore(t *testing.T) {
 func TestPGDBPeers(t *testing.T) {
 	db := newTestDB(t)
 	ctx := context.Background()
-	if _, err := db.pool.Exec(ctx, `DELETE FROM p2p_peers`); err != nil {
+	if _, err := db.pool.Exec(ctx, `DELETE FROM jacorange_p2p_peers`); err != nil {
 		t.Fatalf("clean peers: %v", err)
 	}
 	var key [32]byte

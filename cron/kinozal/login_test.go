@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"jacred/app"
-	"jacred/core"
+	"jacorange/app"
+	"jacorange/core"
 )
 
 // kinozal moved fully behind a Cloudflare managed challenge: measured

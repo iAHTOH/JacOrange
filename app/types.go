@@ -66,12 +66,12 @@ type TrackerSettings struct {
 }
 
 // PostgresSettings selects the PostgreSQL storage backend. With Enable false
-// (the default) jacred keeps using the bucket-file store under Data/fdb, so an
+// (the default) jacorange keeps using the bucket-file store under Data/fdb, so an
 // existing installation upgrades without touching init.yaml.
 type PostgresSettings struct {
 	Enable bool `json:"enable"`
 	// DSN is a standard libpq connection string, e.g.
-	// postgres://user:pass@localhost:5432/jacred?sslmode=disable
+	// postgres://user:pass@localhost:5432/jacorange?sslmode=disable
 	DSN string `json:"dsn"`
 	// MaxConns caps the pgxpool size (0 = pgx default, 4 × CPU).
 	MaxConns int `json:"max_conns"`
@@ -96,8 +96,8 @@ const (
 	DefaultFlareSolverrMaxTimeout = 90000
 )
 
-// FlareSolverrSettings points jacred at an external Byparr / FlareSolverr
-// service — the Cloudflare challenge is solved in that container, jacred only
+// FlareSolverrSettings points jacorange at an external Byparr / FlareSolverr
+// service — the Cloudflare challenge is solved in that container, jacorange only
 // speaks its HTTP API (/v1). No browser, Xvfb or driver is ever launched here.
 //
 // The legacy `flaresolverr_go` block is still parsed (see FlareSolverrGoConfig)
@@ -122,7 +122,7 @@ type FlareSolverrSettings struct {
 // DHT traffic of a home connection for a day.
 const DefaultMaxPeersCache = 500000
 
-// P2PSettings turns on the hybrid jacred node: the local DHT participant and
+// P2PSettings turns on the hybrid jacorange node: the local DHT participant and
 // the metadata spider that feed the same PostgreSQL table the trackers write
 // to, so a torrent no tracker ever handed us can still be found by info-hash,
 // by name on the DHT and through the search API.
@@ -500,7 +500,7 @@ func DefaultConfig() Config {
 		Tracks:              false,
 		TracksDelay:         20000,
 		TracksAttempt:       5,
-		TracksCategory:      "jacred",
+		TracksCategory:      "jacorange",
 		TracksInterval:      TracksIntervalConfig{Task0: 180, Task1: 60},
 		TSURI:               []string{"http://127.0.0.1:8090"},
 		LogFdbRetentionDays: 7,

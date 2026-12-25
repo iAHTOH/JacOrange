@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"jacred/filedb"
+	"jacorange/filedb"
 )
 
 // The function names below mirror filedb.DB so the /dev/* diagnostics endpoints
@@ -86,7 +86,7 @@ const bucketKeyExpr = `t.search_name || ':' || t.search_orig_name`
 // Rows the DHT produced have none, and the magnet stands in for it.
 const primaryURLJoin = `
 	LEFT JOIN LATERAL (
-		SELECT topic_url FROM torrent_sources
+		SELECT topic_url FROM jacorange_torrent_sources
 		 WHERE btih = t.btih AND topic_url <> ''
 		 ORDER BY tracker LIMIT 1
 	) src ON true`
@@ -97,7 +97,7 @@ const primaryURLExpr = `COALESCE(src.topic_url, '')`
 // spider and the federation legitimately produce such rows, so the diagnostics
 // only complain about torrents that claim to come from a tracker.
 const noTrackerExpr = `t.origin = 'tracker'
-	AND NOT EXISTS (SELECT 1 FROM torrent_sources s WHERE s.btih = t.btih AND s.tracker <> '')`
+	AND NOT EXISTS (SELECT 1 FROM jacorange_torrent_sources s WHERE s.btih = t.btih AND s.tracker <> '')`
 
 // RemoveNullValues scrubs records that carry neither a title nor a name.
 // Every other column is NOT NULL in the schema, so there is nothing else to
@@ -106,7 +106,7 @@ func (db *DB) RemoveNullValues() (int, int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	tag, err := db.pool.Exec(ctx,
-		`DELETE FROM torrents WHERE btrim(title) = '' AND btrim(name) = ''`)
+		`DELETE FROM jacorange_torrents WHERE btrim(title) = '' AND btrim(name) = ''`)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -127,7 +127,7 @@ func (db *DB) FindCorrupt(sampleSize int) map[string]any {
 	defer cancel()
 
 	var total int
-	_ = db.pool.QueryRow(ctx, `SELECT count(*) FROM torrents`).Scan(&total)
+	_ = db.pool.QueryRow(ctx, `SELECT count(*) FROM jacorange_torrents`).Scan(&total)
 
 	type section struct {
 		count  int
@@ -146,11 +146,11 @@ func (db *DB) FindCorrupt(sampleSize int) map[string]any {
 		"nullValue":           `btrim(t.title) = '' OR (t.origin = 'tracker' AND ` + primaryURLExpr + ` = '')`,
 	}
 	for name, cond := range where {
-		q := `SELECT count(*) FROM torrents t` + primaryURLJoin + ` WHERE ` + cond
+		q := `SELECT count(*) FROM jacorange_torrents t` + primaryURLJoin + ` WHERE ` + cond
 		_ = db.pool.QueryRow(ctx, q).Scan(&sections[name].count)
 
 		sampleQ := `SELECT ` + bucketKeyExpr + `, ` + primaryURLExpr + `, t.title
-		              FROM torrents t` + primaryURLJoin + `
+		              FROM jacorange_torrents t` + primaryURLJoin + `
 		             WHERE ` + cond + ` LIMIT $1`
 		rows, err := db.pool.Query(ctx, sampleQ, sampleSize)
 		if err != nil {
@@ -191,11 +191,11 @@ func (db *DB) FindDuplicateKeys(tracker string, excludeNumeric bool) map[string]
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	q := `SELECT ` + bucketKeyExpr + `, count(*)
-	        FROM torrents t
+	        FROM jacorange_torrents t
 	       WHERE t.search_name = t.search_orig_name AND t.search_name <> ''`
 	args := []any{}
 	if name := strings.TrimSpace(tracker); name != "" {
-		q += ` AND EXISTS (SELECT 1 FROM torrent_sources s WHERE s.btih = t.btih AND s.tracker = $1)`
+		q += ` AND EXISTS (SELECT 1 FROM jacorange_torrent_sources s WHERE s.btih = t.btih AND s.tracker = $1)`
 		args = append(args, name)
 	}
 	if excludeNumeric {
@@ -231,23 +231,23 @@ func (db *DB) FindEmptySearchFields(sampleSize int) map[string]any {
 	defer cancel()
 
 	var total int
-	_ = db.pool.QueryRow(ctx, `SELECT count(*) FROM torrents`).Scan(&total)
+	_ = db.pool.QueryRow(ctx, `SELECT count(*) FROM jacorange_torrents`).Scan(&total)
 
 	count := func(q string) int {
 		var n int
 		_ = db.pool.QueryRow(ctx, q).Scan(&n)
 		return n
 	}
-	emptySn := count(`SELECT count(*) FROM torrents WHERE coalesce(btrim(search_name),'') = ''`)
-	emptySo := count(`SELECT count(*) FROM torrents WHERE coalesce(btrim(search_orig_name),'') = ''`)
-	emptyBoth := count(`SELECT count(*) FROM torrents
+	emptySn := count(`SELECT count(*) FROM jacorange_torrents WHERE coalesce(btrim(search_name),'') = ''`)
+	emptySo := count(`SELECT count(*) FROM jacorange_torrents WHERE coalesce(btrim(search_orig_name),'') = ''`)
+	emptyBoth := count(`SELECT count(*) FROM jacorange_torrents
 	                    WHERE coalesce(btrim(search_name),'') = ''
 	                      AND coalesce(btrim(search_orig_name),'') = ''`)
 
 	sample := func(cond string) []map[string]any {
 		out := []map[string]any{}
 		q := `SELECT ` + bucketKeyExpr + `, ` + primaryURLExpr + `, t.title, t.name, t.original_name
-		        FROM torrents t` + primaryURLJoin + `
+		        FROM jacorange_torrents t` + primaryURLJoin + `
 		       WHERE ` + cond + ` LIMIT $1`
 		rows, err := db.pool.Query(ctx, q, sampleSize)
 		if err != nil {

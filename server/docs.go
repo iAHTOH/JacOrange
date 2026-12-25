@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strings"
 
-	"jacred/doc"
+	"jacorange/doc"
 )
 
 // The documentation is a set of markdown files embedded in the binary (package

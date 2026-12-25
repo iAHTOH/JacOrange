@@ -1,5 +1,5 @@
 /*
- * Shared shell for the jacred-go pages: one theme mechanism and one navigation.
+ * Shared shell for the JacOrange pages: one theme mechanism and one navigation.
  *
  * Loaded with `defer` from index.html, stats.html and settings.html. The
  * anti-flash part is NOT here — it has to run before the first paint, so each
@@ -122,10 +122,10 @@
 
     host.innerHTML =
       '<div class="app-shell">' +
-        '<a class="app-brand" href="/" aria-label="jacred-go — на главную">' +
+        '<a class="app-brand" href="/" aria-label="JacOrange — на главную">' +
           '<span class="app-brand-mark">' + BRAND_ICON + '</span>' +
           '<span class="app-brand-text">' +
-            '<span class="app-brand-name">jacred-go</span>' +
+            '<span class="app-brand-name">JacOrange</span>' +
             '<span class="app-brand-version" data-version></span>' +
           '</span>' +
         '</a>' +
@@ -208,7 +208,7 @@
     init();
   }
 
-  window.JacredGo = {
+  window.JacOrange = {
     toggleTheme: toggleTheme,
     isDark: isDark,
     prefersDark: prefersDark,

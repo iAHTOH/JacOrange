@@ -3,7 +3,7 @@ package pgdb
 import (
 	"testing"
 
-	"jacred/app"
+	"jacorange/app"
 )
 
 // The x.pe= address in served magnets must be the live node's view, not the

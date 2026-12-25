@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"jacred/core"
+	"jacorange/core"
 )
 
 // The login form served in place of a listing is how an unusable session is

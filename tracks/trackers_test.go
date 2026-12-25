@@ -9,7 +9,7 @@ import (
 
 // The production crash, reproduced as a unit test.
 //
-// `panic: http: != http://` killed jacred 12 times in 14 days. The stack ran
+// `panic: http: != http://` killed jacorange 12 times in 14 days. The stack ran
 // anacrolix/torrent's initTrackerClient → panicif.NotEq(u.String(), urlStr),
 // reached from our own Analyze via AddTorrentSpec. The offending announce was
 // the literal string "http://": url.Parse accepts it and String() returns
@@ -125,7 +125,7 @@ func TestADroppedTrackerIsLoggedWithoutItsPath(t *testing.T) {
 
 // The second production panic, as a test.
 //
-// `panic: piece 0 has relative availability 1` killed jacred 3 times in 14
+// `panic: piece 0 has relative availability 1` killed jacorange 3 times in 14
 // days from anacrolix/torrent's assertAllPiecesRelativeAvailabilityZero,
 // reached through (*Torrent).close <- (*Torrent).Drop <- our Analyze. The
 // assertion is the library's own invariant about its own peer bookkeeping, so

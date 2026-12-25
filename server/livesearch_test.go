@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"jacred/app"
-	"jacred/filedb"
+	"jacorange/app"
+	"jacorange/filedb"
 )
 
 // fakeQuick is a tracker that answers on demand, in a test.

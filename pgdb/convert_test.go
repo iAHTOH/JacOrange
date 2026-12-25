@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"jacred/core"
-	"jacred/filedb"
+	"jacorange/core"
+	"jacorange/filedb"
 )
 
 // parserRecord is a record as the parsers hand it over: strings for times, an

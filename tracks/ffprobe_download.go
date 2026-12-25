@@ -253,7 +253,7 @@ func downloadFFprobe(art ffprobeArtifact, dest string) error {
 			return err
 		}
 		if !strings.EqualFold(actual, art.PinnedSHA256) {
-			return fmt.Errorf("sha256 mismatch (got %s, expected %s) — please update jacred or install ffprobe manually", actual, art.PinnedSHA256)
+			return fmt.Errorf("sha256 mismatch (got %s, expected %s) — please update jacorange or install ffprobe manually", actual, art.PinnedSHA256)
 		}
 	default:
 		return fmt.Errorf("no integrity verification configured for %s", art.URL)

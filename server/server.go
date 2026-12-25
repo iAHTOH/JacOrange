@@ -20,39 +20,39 @@ import (
 	"net/http/pprof"
 	"runtime"
 
-	"jacred/app"
-	"jacred/background"
-	"jacred/cron/anibelka"
-	"jacred/cron/anidub"
-	"jacred/cron/anifilm"
-	"jacred/cron/aniliberty"
-	"jacred/cron/animelayer"
-	"jacred/cron/anistar"
-	"jacred/cron/bitru"
-	"jacred/cron/bitruapi"
-	"jacred/cron/kinozal"
-	"jacred/cron/knaben"
-	"jacred/cron/korsars"
-	"jacred/cron/leproduction"
-	"jacred/cron/lostfilm"
-	"jacred/cron/mazepa"
-	"jacred/cron/megapeer"
-	"jacred/cron/nnmclub"
-	"jacred/cron/rudub"
-	"jacred/cron/rutor"
-	"jacred/cron/rutracker"
-	"jacred/cron/selezen"
-	"jacred/cron/subsplease"
-	"jacred/cron/toloka"
-	"jacred/cron/torrentby"
-	"jacred/cron/ultradox"
-	"jacred/cron/viruseproject"
+	"jacorange/app"
+	"jacorange/background"
+	"jacorange/cron/anibelka"
+	"jacorange/cron/anidub"
+	"jacorange/cron/anifilm"
+	"jacorange/cron/aniliberty"
+	"jacorange/cron/animelayer"
+	"jacorange/cron/anistar"
+	"jacorange/cron/bitru"
+	"jacorange/cron/bitruapi"
+	"jacorange/cron/kinozal"
+	"jacorange/cron/knaben"
+	"jacorange/cron/korsars"
+	"jacorange/cron/leproduction"
+	"jacorange/cron/lostfilm"
+	"jacorange/cron/mazepa"
+	"jacorange/cron/megapeer"
+	"jacorange/cron/nnmclub"
+	"jacorange/cron/rudub"
+	"jacorange/cron/rutor"
+	"jacorange/cron/rutracker"
+	"jacorange/cron/selezen"
+	"jacorange/cron/subsplease"
+	"jacorange/cron/toloka"
+	"jacorange/cron/torrentby"
+	"jacorange/cron/ultradox"
+	"jacorange/cron/viruseproject"
 	"sync"
 
-	"jacred/core"
-	"jacred/filedb"
-	"jacred/internal/p2p"
-	"jacred/tracks"
+	"jacorange/core"
+	"jacorange/filedb"
+	"jacorange/internal/p2p"
+	"jacorange/tracks"
 )
 
 type VersionInfo struct {
@@ -63,7 +63,7 @@ type VersionInfo struct {
 }
 
 // Stamped by the linker: build_all.sh passes
-// -X 'jacred/server.Version=...' and one flag per variable below.
+// -X 'jacorange/server.Version=...' and one flag per variable below.
 //
 // These have to exist as package-level vars for that to do anything. They did
 // not, so -X silently matched no symbol — the Go linker does not fail on an
@@ -447,7 +447,7 @@ func (s *Server) handleOpenSearch(w http.ResponseWriter, r *http.Request) {
 	base := requestBaseURL(r)
 	doc := `<?xml version="1.0" encoding="UTF-8"?>
 <OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
-  <ShortName>jacred-go</ShortName>
+  <ShortName>JacOrange</ShortName>
   <Description>Поиск торрентов по нескольким трекерам</Description>
   <InputEncoding>UTF-8</InputEncoding>
   <Image width="32" height="32" type="image/png">` + xmlEscape(base+"/img/icon-32.png") + `</Image>

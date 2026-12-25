@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	"jacred/core"
+	"jacorange/core"
 )
 
 // MergeResult holds the outcome of MergeTorrent.

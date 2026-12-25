@@ -8,11 +8,11 @@ import (
 	"sort"
 	"strings"
 
-	"jacred/app"
-	"jacred/filedb"
+	"jacorange/app"
+	"jacorange/filedb"
 )
 
-// `jacred maintain` — the integrity check and bucket restore, without starting
+// `jacorange maintain` — the integrity check and bucket restore, without starting
 // the server.
 //
 // Both already exist over HTTP as /dev/findcorrupt and /dev/restorebucket, and
@@ -27,9 +27,9 @@ import (
 // should grow: the restore is the operation that, done wrong with `cp`,
 // destroys the snapshot it is restoring from.
 
-const maintainUsage = `jacred maintain — offline FileDB integrity check and restore
+const maintainUsage = `jacorange maintain — offline FileDB integrity check and restore
 
-  jacred maintain [--mode=report|restore] [--date=DD-MM-YYYY] [--key=<fdbKey>]
+  jacorange maintain [--mode=report|restore] [--date=DD-MM-YYYY] [--key=<fdbKey>]
 
   --mode=report    scan for unreadable buckets and print what could restore
                    them. Changes nothing. The default.
@@ -141,7 +141,7 @@ func runMaintain(args []string) int {
 			}
 		case len(bad) > 0:
 			// Both copies share an inode until the bucket is rewritten, so an
-			// in-place write damages them together. jacred never does that —
+			// in-place write damages them together. jacorange never does that —
 			// writeBucket replaces by rename — but an operator or an outside
 			// tool can.
 			fmt.Printf("  %s\n      NO READABLE SNAPSHOT; present but damaged in: %s\n", k, strings.Join(bad, ", "))

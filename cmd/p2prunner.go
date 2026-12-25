@@ -5,11 +5,11 @@ import (
 	"sync"
 	"time"
 
-	"jacred/app"
-	"jacred/filedb"
-	"jacred/internal/p2p"
-	"jacred/pgdb"
-	"jacred/server"
+	"jacorange/app"
+	"jacorange/filedb"
+	"jacorange/internal/p2p"
+	"jacorange/pgdb"
+	"jacorange/server"
 )
 
 // p2pAction is what the runner has to do with the node when a config arrives.
@@ -45,7 +45,7 @@ func decideP2P(running bool, applied app.P2PSettings, cfg app.Config) p2pAction 
 // p2pRunner owns the P2P node for the life of the process.
 //
 // The node is built at startup and reconciled on every config reload: the
-// settings page lets the operator flip p2p.enable without restarting jacred, so
+// settings page lets the operator flip p2p.enable without restarting jacorange, so
 // a reload has to bring the node up, take it down, or rebuild it — the node
 // reads its settings once, in p2p.New.
 type p2pRunner struct {

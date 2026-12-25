@@ -17,7 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"jacred/app"
+	"jacorange/app"
 
 	fhttp "github.com/bogdanfinn/fhttp"
 )
@@ -111,7 +111,7 @@ const (
 	// warm browser there instead of launching a fresh one per request. A
 	// service that does not implement sessions answers an error mentioning it
 	// and the client retries stateless (see byparrClient.V1).
-	flareSharedSessionID = "jacred-shared"
+	flareSharedSessionID = "jacorange-shared"
 )
 
 // InitFlareService stores the external service configuration. Call once at
@@ -120,7 +120,7 @@ const (
 // There is nothing to boot: no browser, no Xvfb, no driver download. The one
 // thing worth checking is reachability, and even that is only logged — a
 // service that is not up yet (compose starts containers in parallel) must not
-// stop jacred from serving the torrents it already has.
+// stop jacorange from serving the torrents it already has.
 func InitFlareService(cfg app.FlareSolverrSettings) {
 	serialFlareSolves.Store(cfg.MaxConcurrentSolves == 1)
 	if cfg.URL == "" {

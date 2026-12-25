@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BINARY="jacred"
+BINARY="jacorange"
 CMD="./cmd"
 OUT="./Dist"
 
@@ -12,10 +12,10 @@ BUILD_DATE=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
 VERSION=$(git describe --tags --always 2>/dev/null || echo "dev")
 
 LDFLAGS="-s -w \
-  -X 'jacred/server.GitSha=${GIT_SHA}' \
-  -X 'jacred/server.GitBranch=${GIT_BRANCH}' \
-  -X 'jacred/server.BuildDate=${BUILD_DATE}' \
-  -X 'jacred/server.Version=${VERSION}'"
+  -X 'jacorange/server.GitSha=${GIT_SHA}' \
+  -X 'jacorange/server.GitBranch=${GIT_BRANCH}' \
+  -X 'jacorange/server.BuildDate=${BUILD_DATE}' \
+  -X 'jacorange/server.Version=${VERSION}'"
 
 # Platforms: OS/ARCH
 TARGETS=(
@@ -84,7 +84,7 @@ if [[ -n "${SKIP_ARCHIVE:-}" ]]; then
   exit 0
 fi
 
-ARCHIVE="jacred-${VERSION}-${GIT_SHA}.tar.gz"
+ARCHIVE="jacorange-${VERSION}-${GIT_SHA}.tar.gz"
 
 echo ""
 echo "creating ${ARCHIVE} ..."

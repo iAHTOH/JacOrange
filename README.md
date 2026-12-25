@@ -1,4 +1,4 @@
-# jacred-go
+# JacOrange
 
 A multi-tracker torrent aggregator in a single Go binary. 25 parsers cover 24
 trackers — mostly Russian and Ukrainian, plus one English-language anime release
@@ -11,7 +11,7 @@ Three things it does that a plain indexer proxy does not:
   external service speaking the FlareSolverr `/v1` protocol (Byparr, or
   FlareSolverr itself), and per-domain detection is automatic — a tracker that
   goes behind Cloudflare starts being routed through it without a config change.
-  The browser, Xvfb and drivers live in that container, not in jacred.
+  The browser, Xvfb and drivers live in that container, not in JacOrange.
 - **One binary, and it works offline.** The web UI, every parser and the
   database engine are compiled in; there is no Node, no Python and no companion
   service at runtime. The admin UI loads nothing from a CDN, so it renders on a
@@ -53,8 +53,8 @@ port.
 
 ```bash
 # Build for current platform
-go build -o ./Dist/jacred ./cmd
-./Dist/jacred
+go build -o ./Dist/jacorange ./cmd
+./Dist/jacorange
 # Listens on :9117 by default
 
 # Health check
@@ -78,19 +78,19 @@ Builds binaries for all supported platforms into `Dist/` and creates a release a
 
 ```
 Dist/
-  jacred-linux-amd64
-  jacred-linux-arm64
-  jacred-linux-arm
-  jacred-linux-386
-  jacred-darwin-amd64
-  jacred-darwin-arm64
-  jacred-windows-amd64.exe
-  jacred-windows-arm64.exe
-  jacred-windows-386.exe
-  jacred-freebsd-amd64
-  jacred-freebsd-arm64
+  jacorange-linux-amd64
+  jacorange-linux-arm64
+  jacorange-linux-arm
+  jacorange-linux-386
+  jacorange-darwin-amd64
+  jacorange-darwin-arm64
+  jacorange-windows-amd64.exe
+  jacorange-windows-arm64.exe
+  jacorange-windows-386.exe
+  jacorange-freebsd-amd64
+  jacorange-freebsd-arm64
 
-jacred-{version}-{gitSHA}.tar.gz   ← binaries + init.yaml.example
+jacorange-{version}-{gitSHA}.tar.gz   ← binaries + init.yaml.example
                                      (the web UI is embedded into each binary via //go:embed)
 ```
 
@@ -157,7 +157,7 @@ never expires) the whole working set is in memory and the cap is ignored.
 
 CloudFlare challenges are solved by an **external** service speaking the
 FlareSolverr v1 protocol — [Byparr](https://github.com/ThePhaseless/Byparr),
-`flaresolverr/FlareSolverr`, or anything compatible. jacred no longer embeds a
+`flaresolverr/FlareSolverr`, or anything compatible. JacOrange no longer embeds a
 browser: there is no CloakBrowser/Camoufox download, no Xvfb, no WebDriver and
 no `chromedp` in the binary. It POSTs a JSON command to the service and replays
 what comes back.
@@ -349,7 +349,7 @@ era, before the native analyzer; `tsuri` still defaults to
 ### Sync (Multi-Instance)
 
 ```yaml
-syncapi: "http://other-instance:9117"   # URL of remote jacred to sync from
+syncapi: "http://other-instance:9117"   # URL of remote JacOrange to sync from
 timeSync: 60                            # Sync interval in seconds
 synctrackers:                           # Sync only these trackers (empty = all)
   - "Rutor"
@@ -958,7 +958,7 @@ Jackett-compatible API for use with Sonarr, Radarr, etc.
 | `apikey` | `apiKey` | API key (if configured) |
 
 ```bash
-curl "http://127.0.0.1:9117/api/v2.0/indexers/jacred/results?q=Dune&year=2021"
+curl "http://127.0.0.1:9117/api/v2.0/indexers/jacorange/results?q=Dune&year=2021"
 ```
 
 Response: `{ "Results": [...], "jacred": true }`
@@ -982,7 +982,7 @@ paths, so use whichever your client expects:
 | `limit` / `offset` | Page the results; default 100, max 1000 |
 | `apikey` | Passed through to the search; `apikey=rus` filters to Russian audio |
 
-`<tracker>` filters by tracker — `all`, `jacred` or empty mean every tracker.
+`<tracker>` filters by tracker — `all`, `jacorange` or empty mean every tracker.
 A request with no `q`, `title` or `title_original` answers an empty feed rather
 than running a wildcard query, which is what a client's "Test" button sends.
 
@@ -1004,7 +1004,7 @@ curl --get --data-urlencode "q=The Gilded Age" --data "t=tvsearch" \
 
 ### `GET /api/v1/indexer`, `/api/v1/indexer/{id}`, `/api/v1/search`
 
-Prowlarr's own REST API, for clients that treat jacred as a backend rather than
+Prowlarr's own REST API, for clients that treat JacOrange as a backend rather than
 a feed. One aggregated indexer with `id=1`; any other id is `404`. All three
 follow `torznab.enable`.
 
@@ -1654,13 +1654,13 @@ half of the reason: the buckets expand 4.1x when decompressed (measured), so
 
 ```bash
 # Settings and state, no credentials
-curl -s -o jacred-settings.tar.gz "http://127.0.0.1:9117/admin/backup"
+curl -s -o jacorange-settings.tar.gz "http://127.0.0.1:9117/admin/backup"
 
 # Including tracker passwords and live sessions
 curl -s -o secrets.tar.gz "http://127.0.0.1:9117/admin/backup?credentials=1"
 
 # Restore (raw body or a multipart file field, both work)
-curl -s -X POST --data-binary @jacred-settings.tar.gz \
+curl -s -X POST --data-binary @jacorange-settings.tar.gz \
   "http://127.0.0.1:9117/admin/backup/restore"
 ```
 
@@ -1669,7 +1669,7 @@ passwords in clear text and `Data/cookie/` holds live sessions — a `cf_clearan
 is a replayable credential, which is why this codebase refuses to log one. An
 archive in a downloads folder is a worse place for them than a log, so the
 default export carries none, records that in its manifest, and the full export
-is named `jacred-settings-secrets-*.tar.gz` so the two are not mixed up.
+is named `jacorange-settings-secrets-*.tar.gz` so the two are not mixed up.
 
 Restoring a **credential-free** archive onto a working instance keeps the live
 passwords and cookies in place; without that, yesterday's settings would log
@@ -1817,7 +1817,7 @@ while a full sweep can take hours.
 
 `GET /admin/scheduler` reports what is loaded, with per-job run and skip counts.
 
-Typical external crontab (`/etc/cron.d/jacred` or `Data/crontab`):
+Typical external crontab (`/etc/cron.d/jacorange` or `Data/crontab`):
 
 ```cron
 # Lightweight daily update — latest pages only
@@ -2025,9 +2025,9 @@ process will not start. The same checks run from the command line with no
 listener:
 
 ```bash
-jacred maintain                      # report only; changes nothing
-jacred maintain --mode=restore       # restore every unreadable bucket
-jacred maintain --mode=restore --key=<fdbKey> --date=09-10-2026
+jacorange maintain                      # report only; changes nothing
+jacorange maintain --mode=restore       # restore every unreadable bucket
+jacorange maintain --mode=restore --key=<fdbKey> --date=09-10-2026
 ```
 
 Run it from the directory holding `init.yaml` and `Data/`. `--mode=report` is
@@ -2038,7 +2038,7 @@ still damaged.
 The report tells a snapshot that **exists** from one that is **readable** —
 those are different facts and only the second restores anything. A bucket and
 its snapshot share an inode until the bucket is next written, so a tool that
-writes one in place damages both at once; jacred never does that, but `cp` onto
+writes one in place damages both at once; JacOrange never does that, but `cp` onto
 a live bucket would.
 
 ---

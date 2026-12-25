@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"jacred/core"
-	"jacred/filedb"
+	"jacorange/core"
+	"jacorange/filedb"
 )
 
 // ---------------------------------------------------------------- indexer filter
@@ -65,7 +65,7 @@ func TestJackettJSONHonoursTheIndexerSegment(t *testing.T) {
 	if got := filterByTracker(items, "rutor"); len(got) != 1 {
 		t.Errorf("filterByTracker(rutor) = %d rows, want 1", len(got))
 	}
-	for _, name := range []string{"all", "jacred", "status"} {
+	for _, name := range []string{"all", "jacorange", "jacred", "status"} {
 		if !aggregateIndexerNames[name] {
 			t.Errorf("%q should mean every tracker", name)
 		}

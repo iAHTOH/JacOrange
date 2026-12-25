@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"jacred/app"
+	"jacorange/app"
 )
 
 // TestConfigReloaderFiresOnWrite verifies fsnotify path picks up an

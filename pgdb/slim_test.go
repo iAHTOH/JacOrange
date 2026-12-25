@@ -9,7 +9,7 @@ import (
 )
 
 // The magnet is not a column of torrents any more: every tracker's own string
-// lives in torrent_sources, and a read rebuilds the canonical one from the
+// lives in jacorange_torrent_sources, and a read rebuilds the canonical one from the
 // info-hash, the name and the announce list. The column and its 51 MB of heap
 // went away with the 2026-12-25 slimming.
 func TestTorrentsTableHasNoMagnetColumn(t *testing.T) {
@@ -17,11 +17,11 @@ func TestTorrentsTableHasNoMagnetColumn(t *testing.T) {
 	var n int
 	if err := db.pool.QueryRow(context.Background(), `
 		SELECT count(*) FROM information_schema.columns
-		 WHERE table_schema = current_schema() AND table_name = 'torrents' AND column_name = 'magnet'`).Scan(&n); err != nil {
+		 WHERE table_schema = current_schema() AND table_name = 'jacorange_torrents' AND column_name = 'magnet'`).Scan(&n); err != nil {
 		t.Fatalf("information_schema: %v", err)
 	}
 	if n != 0 {
-		t.Fatal("torrents.magnet is back — it is a derived string, the source rows own the real one")
+		t.Fatal("jacorange_torrents.magnet is back — it is a derived string, the source rows own the real one")
 	}
 
 	// The source's own magnet still has to survive a round trip: the parsers
@@ -60,7 +60,7 @@ func TestRawMetaNeverStoresSearchAliases(t *testing.T) {
 	}
 	var raw []byte
 	if err := db.pool.QueryRow(context.Background(),
-		`SELECT raw_meta FROM torrents LIMIT 1`).Scan(&raw); err != nil {
+		`SELECT raw_meta FROM jacorange_torrents LIMIT 1`).Scan(&raw); err != nil {
 		t.Fatalf("select raw_meta: %v", err)
 	}
 	var meta map[string]any
@@ -93,7 +93,7 @@ func TestStripMetaAliases(t *testing.T) {
 	// Pretend the row came from an older build that still wrote the copies.
 	ctx := context.Background()
 	if _, err := db.pool.Exec(ctx, `
-		UPDATE torrents SET raw_meta = raw_meta || '{"_sn":"старое","_so":"old"}'::jsonb`); err != nil {
+		UPDATE jacorange_torrents SET raw_meta = raw_meta || '{"_sn":"старое","_so":"old"}'::jsonb`); err != nil {
 		t.Fatalf("age the row: %v", err)
 	}
 
@@ -102,7 +102,7 @@ func TestStripMetaAliases(t *testing.T) {
 	}
 
 	var raw []byte
-	if err := db.pool.QueryRow(ctx, `SELECT raw_meta FROM torrents LIMIT 1`).Scan(&raw); err != nil {
+	if err := db.pool.QueryRow(ctx, `SELECT raw_meta FROM jacorange_torrents LIMIT 1`).Scan(&raw); err != nil {
 		t.Fatalf("select raw_meta: %v", err)
 	}
 	var meta map[string]any
@@ -121,7 +121,7 @@ func TestStripMetaAliases(t *testing.T) {
 
 	// The columns the aliases were moved to must be untouched.
 	var sn, so string
-	if err := db.pool.QueryRow(ctx, `SELECT search_name, search_orig_name FROM torrents LIMIT 1`).Scan(&sn, &so); err != nil {
+	if err := db.pool.QueryRow(ctx, `SELECT search_name, search_orig_name FROM jacorange_torrents LIMIT 1`).Scan(&sn, &so); err != nil {
 		t.Fatalf("select aliases: %v", err)
 	}
 	if sn == "" || so == "" {
@@ -139,9 +139,9 @@ func TestObsoleteIndexesAbsent(t *testing.T) {
 	db := newTestDB(t)
 	ctx := context.Background()
 	for _, idx := range []string{
-		"torrents_title_trgm_idx", "torrents_name_trgm_idx",
-		"torrents_original_name_trgm_idx", "torrents_trackers_idx",
-		"torrent_sources_topic_url_idx",
+		"jacorange_torrents_title_trgm_idx", "jacorange_torrents_name_trgm_idx",
+		"jacorange_torrents_original_name_trgm_idx", "jacorange_torrents_trackers_idx",
+		"jacorange_torrent_sources_topic_url_idx",
 	} {
 		var name string
 		err := db.pool.QueryRow(ctx, `SELECT indexname FROM pg_indexes WHERE indexname = $1`, idx).Scan(&name)
@@ -151,8 +151,8 @@ func TestObsoleteIndexesAbsent(t *testing.T) {
 	}
 	// And the ones the search does use are there.
 	for _, idx := range []string{
-		"torrents_search_name_trgm_idx", "torrents_search_orig_name_trgm_idx",
-		"torrents_search_alias_idx", "torrents_seq_id_idx",
+		"jacorange_torrents_search_name_trgm_idx", "jacorange_torrents_search_orig_name_trgm_idx",
+		"jacorange_torrents_search_alias_idx", "jacorange_torrents_seq_id_idx",
 	} {
 		var name string
 		if err := db.pool.QueryRow(ctx, `SELECT indexname FROM pg_indexes WHERE indexname = $1`, idx).Scan(&name); err != nil {

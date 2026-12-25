@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"jacred/filedb"
+	"jacorange/filedb"
 )
 
 var _ filedb.StatsSource = (*DB)(nil)
@@ -14,7 +14,7 @@ var _ filedb.StatsSource = (*DB)(nil)
 // StorageStats answers the database card of the stats page straight from the
 // PostgreSQL catalogues: nothing is estimated, nothing is derived from what
 // this process happens to hold in memory, so the numbers stay right when a
-// second jacred, a psql session or a migration wrote to the same database.
+// second jacorange, a psql session or a migration wrote to the same database.
 //
 // The queries are cheap but not free — count(*) over 400k rows and a GROUP BY
 // tracker are two sequential scans — so the caller is expected to cache the
@@ -69,9 +69,9 @@ func (db *DB) StorageStats(ctx context.Context) (filedb.StorageStats, error) {
 		}
 		tables[i].Rows = n
 		switch tables[i].Name {
-		case "torrents":
+		case "jacorange_torrents":
 			out.Torrents = n
-		case "torrent_sources":
+		case "jacorange_torrent_sources":
 			out.Sources = n
 		}
 	}
@@ -82,7 +82,7 @@ func (db *DB) StorageStats(ctx context.Context) (filedb.StorageStats, error) {
 	}
 
 	var oldest, newest *time.Time
-	if err := db.pool.QueryRow(ctx, `SELECT min(updated_at), max(updated_at) FROM torrents`).
+	if err := db.pool.QueryRow(ctx, `SELECT min(updated_at), max(updated_at) FROM jacorange_torrents`).
 		Scan(&oldest, &newest); err != nil {
 		return filedb.StorageStats{}, fmt.Errorf("pgdb: stats: freshness: %w", err)
 	}
@@ -96,7 +96,7 @@ func (db *DB) StorageStats(ctx context.Context) (filedb.StorageStats, error) {
 	// How many releases each tracker contributed. A release carried by two
 	// trackers counts under both, which is what the tracker list is for.
 	trows, err := db.pool.Query(ctx, `
-		SELECT tracker, count(*) FROM torrent_sources
+		SELECT tracker, count(*) FROM jacorange_torrent_sources
 		GROUP BY tracker ORDER BY count(*) DESC, tracker`)
 	if err != nil {
 		return filedb.StorageStats{}, fmt.Errorf("pgdb: stats: trackers: %w", err)

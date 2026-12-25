@@ -11,8 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"jacred/core"
-	"jacred/internal/p2p"
+	"jacorange/core"
+	"jacorange/internal/p2p"
 )
 
 // FindTorrentKeyByMagnet locates the bucket a torrent is filed under. With the
@@ -28,7 +28,7 @@ func (db *DB) FindTorrentKeyByMagnet(magnet string) string {
 	if btih, ok := core.MagnetBTIH(magnet); ok {
 		var sn, so string
 		err := db.pool.QueryRow(ctx,
-			`SELECT search_name, search_orig_name FROM torrents WHERE btih = $1`,
+			`SELECT search_name, search_orig_name FROM jacorange_torrents WHERE btih = $1`,
 			btih[:]).Scan(&sn, &so)
 		if err == nil {
 			return torrentKey(sn, so)
@@ -40,8 +40,8 @@ func (db *DB) FindTorrentKeyByMagnet(magnet string) string {
 	var sn, so string
 	err := db.pool.QueryRow(ctx, `
 		SELECT t.search_name, t.search_orig_name
-		  FROM torrent_sources s
-		  JOIN torrents t ON t.btih = s.btih
+		  FROM jacorange_torrent_sources s
+		  JOIN jacorange_torrents t ON t.btih = s.btih
 		 WHERE lower(s.magnet) = lower($1)
 		 LIMIT 1`, magnet).Scan(&sn, &so)
 	if err != nil {
@@ -111,9 +111,9 @@ func (db *DB) UpdateTorrentFfprobeInfo(torrentKey, magnet string, ffprobeTryingD
 		return err
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE torrents
+		UPDATE jacorange_torrents
 		   SET raw_meta = $2, languages = $3,
-		       updated_at = now(), seq_id = nextval('torrents_seq_id_seq')
+		       updated_at = now(), seq_id = nextval('jacorange_torrents_seq_id_seq')
 		 WHERE btih = $1`, btih[:], rawMeta, emptyIfNil(rec.Languages)); err != nil {
 		return err
 	}

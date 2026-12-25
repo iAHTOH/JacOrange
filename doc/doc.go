@@ -72,7 +72,7 @@ const (
 
 	// tocPlaceholder is the paragraph the marker is turned into. A word that
 	// cannot occur in the documents themselves, so the replacement is exact.
-	tocPlaceholder = "JACREDDOCTOCPLACEHOLDER"
+	tocPlaceholder = "JACORANGEDOCTOCPLACEHOLDER"
 )
 
 var (

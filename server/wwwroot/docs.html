@@ -4,9 +4,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="Документация jacred-go: как устроены база данных, поиск и обмен" />
-  <title>Документация | jacred-go</title>
-  <link rel="icon" type="image/png" href="./img/jacred.png" />
+  <meta name="description" content="Документация JacOrange: как устроены база данных, поиск и обмен" />
+  <title>Документация | JacOrange</title>
+  <link rel="icon" type="image/png" href="./img/jacorange.png" />
   <link rel="icon" type="image/x-icon" href="./img/favicon.ico" />
   <link rel="apple-touch-icon" href="./img/icon-192.png" />
 
@@ -345,7 +345,7 @@
         class="text-xl sm:text-2xl font-bold bg-gradient-to-r from-blue-400 to-cyan-400 bg-clip-text text-transparent truncate">
         Документация
       </h1>
-      <p class="text-xs sm:text-sm text-gray-500 mt-0.5">Как устроен jacred-go: база данных, поиск, обмен</p>
+      <p class="text-xs sm:text-sm text-gray-500 mt-0.5">Как устроен JacOrange: база данных, поиск, обмен</p>
     </header>
 
     <nav id="docDocs" class="doc-docs" aria-label="Документы" hidden></nav>
@@ -519,7 +519,7 @@
         renderSwitcher(target);
 
         getJSON('/api/v1.0/docs/' + encodeURIComponent(target)).then(function (d) {
-          document.title = d.title + ' | jacred-go';
+          document.title = d.title + ' | JacOrange';
           body.innerHTML = d.html;
           renderToc(d.toc);
           if (location.hash) scrollToHash();

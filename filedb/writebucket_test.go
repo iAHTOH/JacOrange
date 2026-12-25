@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"jacred/app"
+	"jacorange/app"
 )
 
 // TestSaveBucketRunsUpdateFullDetails verifies the public SaveBucket path

@@ -103,7 +103,7 @@ jobs:
       - name: Checksums
         working-directory: Dist
         run: |
-          sha256sum $(ls jacred-* | grep -v '\.tar\.gz$') > SHA256SUMS
+          sha256sum $(ls jacorange-* | grep -v '\.tar\.gz$') > SHA256SUMS
           cat SHA256SUMS
 
       # gh is preinstalled on GitHub-hosted runners, so no third-party action is
@@ -112,7 +112,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mapfile -t assets < <(ls Dist/jacred-* | grep -v '\.tar\.gz$')
+          mapfile -t assets < <(ls Dist/jacorange-* | grep -v '\.tar\.gz$')
           assets+=(Dist/SHA256SUMS init.yaml.example)
 
           # A manual re-run targets a tag that usually already has a release,

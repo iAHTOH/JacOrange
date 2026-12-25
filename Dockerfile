@@ -7,12 +7,12 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
-    -ldflags="-s -w -X jacred/server.Version=1.4.3-home -X jacred/server.GitSha=$SOURCE_REVISION -X jacred/server.GitBranch=home-runtime" \
-    -o /out/jacred ./cmd
+    -ldflags="-s -w -X jacorange/server.Version=1.4.3-home -X jacorange/server.GitSha=$SOURCE_REVISION -X jacorange/server.GitBranch=home-runtime" \
+    -o /out/jacorange ./cmd
 
 # Runtime image.
 #
-# jacred no longer embeds a browser: Cloudflare challenges are solved by an
+# JacOrange no longer embeds a browser: Cloudflare challenges are solved by an
 # external Byparr / FlareSolverr container reached over HTTP (see the
 # `flaresolverr:` block in init.yaml). Everything that used to be installed
 # here for that -- xvfb, xauth, fonts, GTK/X11 libraries, ffmpeg -- is gone, and
@@ -29,13 +29,13 @@ ENV TZ=Europe/Moscow HOME=/data
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates tini tzdata \
     && rm -rf /var/lib/apt/lists/* \
-    && groupadd -g 1000 jacred \
-    && useradd -u 1000 -g jacred -d /data -s /usr/sbin/nologin jacred \
-    && mkdir -p /data && chown jacred:jacred /data
-COPY --from=build /out/jacred /usr/local/bin/jacred
-USER jacred
+    && groupadd -g 1000 jacorange \
+    && useradd -u 1000 -g jacorange -d /data -s /usr/sbin/nologin jacorange \
+    && mkdir -p /data && chown jacorange:jacorange /data
+COPY --from=build /out/jacorange /usr/local/bin/jacorange
+USER jacorange
 WORKDIR /data
 VOLUME ["/data"]
 EXPOSE 9117
 ENTRYPOINT ["/usr/bin/tini", "-g", "--"]
-CMD ["/usr/local/bin/jacred"]
+CMD ["/usr/local/bin/jacorange"]

@@ -1,6 +1,6 @@
 # База данных
 
-Документ о том, как jacred-go хранит раздачи в PostgreSQL: что лежит в таблицах,
+Документ о том, как JacOrange хранит раздачи в PostgreSQL: что лежит в таблицах,
 почему ключ — info-hash, как две записи с разных трекеров становятся одной, как
 устроен поиск и индексы, что делать при росте и как менять схему.
 
@@ -19,31 +19,31 @@
 
 | Таблица | Одна строка — это | Ключ | Строк |
 |---|---|---|---|
-| `torrents` | раздача, то есть один info-hash | `btih` | 411 882 |
-| `torrent_sources` | трекер, который эту раздачу знает | `btih`, `tracker` | 429 620 |
-| `p2p_peers` | узел федерации (BEP 44) | `public_key` | 0 |
+| `jacorange_torrents` | раздача, то есть один info-hash | `btih` | 411 882 |
+| `jacorange_torrent_sources` | трекер, который эту раздачу знает | `btih`, `tracker` | 429 620 |
+| `jacorange_p2p_peers` | узел федерации (BEP 44) | `public_key` | 0 |
 
 Почему так, а не «строка на трекер»: один и тот же фильм лежит на rutor,
 rutracker и nnmclub, и это одна раздача с одним info-hash. Хранить её трижды
 значит трижды искать, трижды отдавать клиенту и трижды публиковать в федерацию.
 Поэтому строка раздачи одна, а знание «кто её отдаёт» вынесено в
-`torrent_sources`.
+`jacorange_torrent_sources`.
 
 Размеры на 25.12.2025 после чистки (см. §7):
 
 | Таблица | Данные | Индексы | Всего |
 |---|---|---|---|
-| `torrents` | 200 МБ | 110 МБ | 310 МБ |
-| `torrent_sources` | 139 МБ | 31 МБ | 170 МБ |
-| `p2p_peers` | 0 | 24 КБ | 24 КБ |
+| `jacorange_torrents` | 200 МБ | 110 МБ | 310 МБ |
+| `jacorange_torrent_sources` | 139 МБ | 31 МБ | 170 МБ |
+| `jacorange_p2p_peers` | 0 | 24 КБ | 24 КБ |
 | **вся база** | | | **457 МБ** |
 
-В среднем одна строка `torrents` занимает 462 байта, а вся раздача вместе со
+В среднем одна строка `jacorange_torrents` занимает 462 байта, а вся раздача вместе со
 своими источниками — около 1,1 КБ.
 
 ## 2. Таблицы
 
-### 2.1. torrents
+### 2.1. jacorange_torrents
 
 Раздача. Все колонки заполняются из того, что отдали парсеры, DHT или
 федерация; вычисляемых колонок нет, кроме `seq_id`.
@@ -51,7 +51,7 @@ rutracker и nnmclub, и это одна раздача с одним info-hash.
 | Колонка | Тип | Что это |
 |---|---|---|
 | `btih` | `bytea`, 20 байт | info-hash, первичный ключ. Ровно 20 байт — за этим следит `CHECK` |
-| `seq_id` | `bigint` | курсор публикации: `nextval('torrents_seq_id_seq')`, растёт **только** когда изменилось содержание (см. §4.4) |
+| `seq_id` | `bigint` | курсор публикации: `nextval('jacorange_torrents_seq_id_seq')`, растёт **только** когда изменилось содержание (см. §4.4) |
 | `title` | `text` | название раздачи так, как его отдал трекер (или как его прочитал спайдер из метаданных) |
 | `name` | `text` | имя торрента (файла или папки) — то, что попадает в `dn=` магнита |
 | `original_name` | `text` | оригинальное название («The Matrix» при `name` = «Матрица») |
@@ -80,19 +80,19 @@ rutracker и nnmclub, и это одна раздача с одним info-hash.
 
 **Колонки `magnet` здесь нет намеренно.** Магнит — производная строка: он
 целиком собирается из info-hash, имени и списка announce-URL. Своя строка
-магнита у каждого трекера лежит в `torrent_sources.magnet`, а клиенту магнит
+магнита у каждого трекера лежит в `jacorange_torrent_sources.magnet`, а клиенту магнит
 собирается заново при выдаче (с чисткой учётных данных и с `x.pe=` — адресом
-этого узла). Хранить его ещё и в `torrents` значило дублировать 125 символов на
+этого узла). Хранить его ещё и в `jacorange_torrents` значило дублировать 125 символов на
 каждую строку: до 25.12.2025 это была отдельная колонка, занимавшая 51 МБ.
 
-### 2.2. torrent_sources
+### 2.2. jacorange_torrent_sources
 
 Знание «этот трекер знает эту раздачу». Первичный ключ — пара `(btih, tracker)`,
 то есть у раздачи не больше одной строки на трекер.
 
 | Колонка | Тип | Что это |
 |---|---|---|
-| `btih` | `bytea`, 20 байт | ссылка на `torrents.btih` с `ON DELETE CASCADE` |
+| `btih` | `bytea`, 20 байт | ссылка на `jacorange_torrents.btih` с `ON DELETE CASCADE` |
 | `tracker` | `text` | имя трекера: `rutor`, `nnmclub`, `rutracker`, `kinozal`, `anidub` |
 | `topic_url` | `text` | ссылка на страницу раздачи на трекере — по ней клиент идёт скачивать торрент-файл |
 | `magnet` | `text` | магнит ровно в том виде, в каком его отдал парсер: по нему парсер узнаёт, что раздача не изменилась |
@@ -108,7 +108,7 @@ rutracker — 16 212, kinozal — 200, anidub — 15.
 больше. Сейчас таких немного: подавляющая часть раздач приходит с одного
 трекера.
 
-Три правила, которые держат эту таблицу в согласии с `torrents`:
+Три правила, которые держат эту таблицу в согласии с `jacorange_torrents`:
 
 * `topic_url` принадлежит одному трекеру: если у раздачи сменилось имя
   трекера, старая строка удаляется, иначе клиент получил бы одну и ту же
@@ -118,7 +118,7 @@ rutracker — 16 212, kinozal — 200, anidub — 15.
   удаляются;
 * `magnet` пустым не бывает — это то, чем парсер опознаёт раздачу.
 
-### 2.3. p2p_peers
+### 2.3. jacorange_p2p_peers
 
 Узлы федерации обмена (BEP 44). Появляется, только когда включён `p2p`.
 
@@ -169,7 +169,7 @@ rutracker — 16 212, kinozal — 200, anidub — 15.
 5. если содержание не изменилось — строка не переписывается вовсе
    (кроме счётчиков сидов).
 
-Инвариант: **в `torrents` не может быть двух строк с одним `btih`**, и любая
+Инвариант: **в `jacorange_torrents` не может быть двух строк с одним `btih`**, и любая
 поисковая выдача проходит через склейку дублей (`filedb.MergeDuplicateMagnets`),
 потому что одна раздача может быть найдена под двумя разными
 `search_name`/`search_orig_name` (например, если трекер позже поменял
@@ -273,7 +273,7 @@ DHT-спайдер и федерация так не делают: они при
 превращается в «найди всё».
 
 Найденные ключи корзин идут в кэш ключей, а содержимое корзин читается из
-`torrents`/`torrent_sources` и собирается в ответ API (§5.4).
+`jacorange_torrents`/`jacorange_torrent_sources` и собирается в ответ API (§5.4).
 
 ### 5.3. Индексы и план запроса
 
@@ -283,7 +283,7 @@ DHT-спайдер и федерация так не делают: они при
 
 ```sql
 EXPLAIN (ANALYZE, BUFFERS)
-SELECT DISTINCT search_name, search_orig_name FROM torrents
+SELECT DISTINCT search_name, search_orig_name FROM jacorange_torrents
  WHERE search_name LIKE '%интерстеллар%' OR search_orig_name LIKE '%интерстеллар%';
 ```
 
@@ -295,7 +295,7 @@ SELECT DISTINCT search_name, search_orig_name FROM torrents
 Перед выдачей клиенту магнит собирается заново: announce-URL чистятся от
 логинов и паролей (`core.CleanAnnounceList`), а к списку добавляется
 `x.pe=<ip:port>` — адрес этого узла, чтобы клиент мог дотянуться до DHT-кэша
-jacred, даже когда все трекеры в списке заблокированы.
+jacorange, даже когда все трекеры в списке заблокированы.
 
 ### 5.4. Кэш ключей в памяти
 
@@ -314,17 +314,17 @@ jacred, даже когда все трекеры в списке заблоки
 
 | Индекс | Определение | Размер | Кто использует |
 |---|---|---|---|
-| `torrents_search_name_trgm_idx` | GIN (`search_name gin_trgm_ops`) | 33 МБ | подстрока и префикс в поиске |
-| `torrents_search_orig_name_trgm_idx` | GIN (`search_orig_name gin_trgm_ops`) | 32 МБ | то же по оригинальному названию |
-| `torrents_search_alias_idx` | btree (`search_name`, `search_orig_name`) | 16 МБ | точное совпадение, дедупликация корзины |
-| `torrents_pkey` | btree (`btih`) | 16 МБ | первичный ключ: чтение и upsert по info-hash |
-| `torrents_seq_id_idx` | btree (`seq_id`) | 9.7 МБ | дельта федерации (`Delta(afterSeq, limit)`) |
-| `torrents_updated_at_idx` | btree (`updated_at`) | 3.2 МБ | свежесть, статистика |
-| `torrent_sources_pkey` | btree (`btih`, `tracker`) | 28 МБ | первичный ключ источников |
-| `torrent_sources_tracker_idx` | btree (`tracker`) | 3.1 МБ | фильтр «только этот трекер» |
-| `torrents_kp_id_idx` | btree (`kp_id`) WHERE `kp_id <> ''` | 8 КБ | поиск по Кинопоиску (задел) |
-| `torrents_imdb_id_idx` | btree (`imdb_id`) WHERE `imdb_id <> ''` | 8 КБ | поиск по IMDb (задел) |
-| `p2p_peers_pkey`, `p2p_peers_valid_until_idx` | btree | 16 КБ | федерация |
+| `jacorange_torrents_search_name_trgm_idx` | GIN (`search_name gin_trgm_ops`) | 33 МБ | подстрока и префикс в поиске |
+| `jacorange_torrents_search_orig_name_trgm_idx` | GIN (`search_orig_name gin_trgm_ops`) | 32 МБ | то же по оригинальному названию |
+| `jacorange_torrents_search_alias_idx` | btree (`search_name`, `search_orig_name`) | 16 МБ | точное совпадение, дедупликация корзины |
+| `jacorange_torrents_pkey` | btree (`btih`) | 16 МБ | первичный ключ: чтение и upsert по info-hash |
+| `jacorange_torrents_seq_id_idx` | btree (`seq_id`) | 9.7 МБ | дельта федерации (`Delta(afterSeq, limit)`) |
+| `jacorange_torrents_updated_at_idx` | btree (`updated_at`) | 3.2 МБ | свежесть, статистика |
+| `jacorange_torrent_sources_pkey` | btree (`btih`, `tracker`) | 28 МБ | первичный ключ источников |
+| `jacorange_torrent_sources_tracker_idx` | btree (`tracker`) | 3.1 МБ | фильтр «только этот трекер» |
+| `jacorange_torrents_kp_id_idx` | btree (`kp_id`) WHERE `kp_id <> ''` | 8 КБ | поиск по Кинопоиску (задел) |
+| `jacorange_torrents_imdb_id_idx` | btree (`imdb_id`) WHERE `imdb_id <> ''` | 8 КБ | поиск по IMDb (задел) |
+| `jacorange_p2p_peers_pkey`, `jacorange_p2p_peers_valid_until_idx` | btree | 16 КБ | федерация |
 
 Триграммные индексы — самая дорогая часть базы: каждое изменение строки
 переписывает и их. Если поиск по подстроке когда-нибудь станет не нужен,
@@ -337,11 +337,11 @@ jacred, даже когда все трекеры в списке заблоки
 
 | Индекс | Почему не нужен |
 |---|---|
-| `torrents_title_trgm_idx` | по `title` не ищут: поиск идёт по `search_name`/`search_orig_name` |
-| `torrents_name_trgm_idx` | то же, по `name` |
-| `torrents_original_name_trgm_idx` | то же, по `original_name` |
-| `torrent_sources_topic_url_idx` | `topic_url` всегда ищется вместе с `btih`, а это первичный ключ |
-| `torrents_trackers_idx` | по массиву `trackers` ничего не фильтруется; «этот трекер» — это `torrent_sources.tracker` |
+| `jacorange_torrents_title_trgm_idx` | по `title` не ищут: поиск идёт по `search_name`/`search_orig_name` |
+| `jacorange_torrents_name_trgm_idx` | то же, по `name` |
+| `jacorange_torrents_original_name_trgm_idx` | то же, по `original_name` |
+| `jacorange_torrent_sources_topic_url_idx` | `topic_url` всегда ищется вместе с `btih`, а это первичный ключ |
+| `jacorange_torrents_trackers_idx` | по массиву `trackers` ничего не фильтруется; «этот трекер» — это `jacorange_torrent_sources.tracker` |
 
 Их дропает `obsoleteIdxSQL` при старте, а списки создания (`btreeIdxSQL`,
 `trgmIdxSQL`) их больше не содержат — на чистой базе они не появятся.
@@ -357,7 +357,7 @@ jacred, даже когда все трекеры в списке заблоки
 | Что | Сколько | Почему лишнее |
 |---|---|---|
 | пять индексов из §6.2 | 220 МБ | ноль обращений |
-| колонка `torrents.magnet` | 51 МБ | производная строка, дублирует `torrent_sources.magnet` |
+| колонка `jacorange_torrents.magnet` | 51 МБ | производная строка, дублирует `jacorange_torrent_sources.magnet` |
 | `_sn`/`_so` в `raw_meta` | 33 МБ | копии `search_name`/`search_orig_name`, которые уже есть колонками |
 
 ### 7.2. Чистка 25.12.2025
@@ -367,10 +367,10 @@ jacred, даже когда все трекеры в списке заблоки
 | дроп пяти индексов | 371 МБ индексов → 151 МБ | `obsoleteIdxSQL` |
 | удаление колонки `magnet` | освобождает место в строках | `fixupSQL` |
 | вычистка `_sn`/`_so` из `raw_meta` | 410 476 строк, ~60 с, батчами по 20k | `stripMetaAliases` |
-| `VACUUM (FULL, ANALYZE) torrents` | heap 301 → 187 МБ, индексы 151 → 130 МБ | вручную после деплоя |
+| `VACUUM (FULL, ANALYZE) jacorange_torrents` | heap 301 → 187 МБ, индексы 151 → 130 МБ | вручную после деплоя |
 
 Итог: 791 МБ → **457 МБ**, 1,9 КБ на раздачу → 1,1 КБ. Дальше база растёт
-пропорционально числу раздач: новая раздача — около 700 байт в `torrents`
+пропорционально числу раздач: новая раздача — около 700 байт в `jacorange_torrents`
 плюс байты в двух триграммных индексах.
 
 `VACUUM FULL` в миграцию не встроен: он берёт `ACCESS EXCLUSIVE` на таблицу и
@@ -396,7 +396,7 @@ SELECT relname,
        pg_size_pretty(pg_relation_size(oid))       AS heap,
        pg_size_pretty(pg_total_relation_size(oid)) AS total
   FROM pg_class
- WHERE relname IN ('torrents', 'torrent_sources', 'p2p_peers');
+ WHERE relname IN ('jacorange_torrents', 'jacorange_torrent_sources', 'jacorange_p2p_peers');
 
 -- индексы по размеру и числу использований (idx_scan)
 SELECT indexrelname,
@@ -416,22 +416,29 @@ SELECT indexrelname,
 `pgdb.migrate()` выполняется на каждом старте и обязан быть идемпотентным. Шаги
 идут в таком порядке:
 
-1. `migrateLegacyTable` — если найдена таблица старой схемы (ключ — `url`),
-   она переезжает в `torrents_old`, чтобы освободить имя;
-2. `CREATE EXTENSION IF NOT EXISTS pg_trgm` — без него не будет триграммных
+1. `renameLegacyObjects` — объекты, созданные прошлой версией, переезжают на
+   текущие имена на месте, без копирования строк: таблицы (`torrents` →
+   `jacorange_torrents`, `torrent_sources`, `p2p_peers`, `torrents_legacy`),
+   их индексы (префикс `jacorange_`) и последовательность
+   `torrents_seq_id_seq`. Шаг идемпотентен: если новое имя уже занято, ничего
+   не переименовывается;
+2. `renameLegacyTable` — если найдена таблица схемы до `btih` (ключ — `url`),
+   она переезжает в `jacorange_torrents_legacy`, чтобы освободить имя, а её
+   индексы получают префикс `legacy_`;
+3. `CREATE EXTENSION IF NOT EXISTS pg_trgm` — без него не будет триграммных
    индексов;
-3. `schemaSQL` — `CREATE TABLE IF NOT EXISTS` для трёх таблиц и
+4. `schemaSQL` — `CREATE TABLE IF NOT EXISTS` для трёх таблиц и
    последовательности;
-4. `fixupSQL` — точечные правки уже существующих таблиц:
+5. `fixupSQL` — точечные правки уже существующих таблиц:
    `ALTER TABLE … ADD COLUMN IF NOT EXISTS`, `DROP COLUMN IF EXISTS`;
-5. `obsoleteIdxSQL` — `DROP INDEX IF EXISTS` для индексов, которые больше не
+6. `obsoleteIdxSQL` — `DROP INDEX IF EXISTS` для индексов, которые больше не
    нужны;
-6. `btreeIdxSQL` — btree-индексы;
-7. `trgmIdxSQL` — триграммные индексы (ошибка здесь — предупреждение в лог, а
+7. `btreeIdxSQL` — btree-индексы;
+8. `trgmIdxSQL` — триграммные индексы (ошибка здесь — предупреждение в лог, а
    не отказ старта: без них стор работает, просто медленнее ищет);
-8. `stripMetaAliases` — разовая чистка `raw_meta`, проверка: один `EXISTS`-запрос,
+9. `stripMetaAliases` — разовая чистка `raw_meta`, проверка: один `EXISTS`-запрос,
    работа — только если что-то нашлось;
-9. `migrateLegacyRows` — перенос строк из `torrents_old` в новую схему
+10. `migrateLegacyRows` — перенос строк из `jacorange_torrents_legacy` в новую схему
    (info-hash достаётся из магнита; строки без магнита пропускаются с записью
    в лог).
 
@@ -455,8 +462,8 @@ SELECT indexrelname,
 Вернуть место на диске после удаления колонки или массовой правки:
 
 ```sql
-VACUUM (FULL, ANALYZE) torrents;   -- ACCESS EXCLUSIVE на время перезаписи
-VACUUM (FULL, ANALYZE) torrent_sources;
+VACUUM (FULL, ANALYZE) jacorange_torrents;   -- ACCESS EXCLUSIVE на время перезаписи
+VACUUM (FULL, ANALYZE) jacorange_torrent_sources;
 ```
 
 Перед `VACUUM FULL` нужно свободное место на диске примерно в размер таблицы с
@@ -468,7 +475,7 @@ VACUUM (FULL, ANALYZE) torrent_sources;
   `VACUUM` не нужен. После массовых `UPDATE` (как в §7.2) имеет смысл один раз
   прогнать `VACUUM (ANALYZE)` руками, чтобы статистика планировщика
   обновилась сразу.
-* **Бэкап** — обычный `pg_dump` базы jacred (или штатный `/admin/backup`, если
+* **Бэкап** — обычный `pg_dump` базы jacorange (или штатный `/admin/backup`, если
   он настроен на PostgreSQL). Данные восстановимы и из парсеров, но история
   сидов и найденных DHT раздач — только в базе.
 * **Мониторинг размера** — `/stats/db`, поле `bytes`. Резкий рост без роста
@@ -482,7 +489,7 @@ VACUUM (FULL, ANALYZE) torrent_sources;
 ```yaml
 postgres:
   enable: true
-  dsn: "postgres://jacred:pass@10.16.88.3:5433/jacred?sslmode=disable"
+  dsn: "postgres://jacorange:pass@10.16.88.3:5433/jacorange?sslmode=disable"
   max_conns: 15
 ```
 
@@ -505,18 +512,18 @@ postgres:
 
 ## 11. Частые вопросы
 
-**Почему в `torrents` нет колонки `magnet`?**
+**Почему в `jacorange_torrents` нет колонки `magnet`?**
 Магнит — производная строка (info-hash + имя + announce-URL). Своя строка
-каждого трекера лежит в `torrent_sources.magnet`, а клиенту магнит собирается
+каждого трекера лежит в `jacorange_torrent_sources.magnet`, а клиенту магнит собирается
 при выдаче: с чисткой учётных данных и с адресом этого узла (`x.pe=`).
 
 **Почему одна и та же раздача встречается в выдаче несколько раз?**
 Значит, у раздач разные info-hash: разный набор файлов, разная озвучка или
-качество — это разные торренты. Один и тот же info-hash в `torrents` всегда
-одна строка; два трекера дают две строки в `torrent_sources` и одну в выдаче.
+качество — это разные торренты. Один и тот же info-hash в `jacorange_torrents` всегда
+одна строка; два трекера дают две строки в `jacorange_torrent_sources` и одну в выдаче.
 
 **Как найти раздачу по Кинопоиску или IMDb?**
-Колонки и индексы готовы (`torrents_kp_id_idx`, `torrents_imdb_id_idx`), но
+Колонки и индексы готовы (`jacorange_torrents_kp_id_idx`, `jacorange_torrents_imdb_id_idx`), но
 нынешние парсеры эти поля не заполняют — значения приходят только из бандлов
 федерации. Практически: ищите по названию, `search_name` нормализует и русское,
 и оригинальное название.

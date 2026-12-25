@@ -10,7 +10,7 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
-	"jacred/app"
+	"jacorange/app"
 )
 
 // ConfigReloader watches init.yaml and reloads it on change.

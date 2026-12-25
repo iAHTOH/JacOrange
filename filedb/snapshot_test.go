@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"jacred/app"
+	"jacorange/app"
 )
 
 func seedBucket(t *testing.T, db *DB, name, url, title string) string {
@@ -279,7 +279,7 @@ func TestWholeDatabaseRestoreRebuildsTheIndex(t *testing.T) {
 
 // The limitation, pinned so it is never a surprise: a hard-link snapshot shares
 // an inode with the live file, so anything that writes a bucket **in place**
-// damages the backup at the same instant. jacred never does — writeBucket
+// damages the backup at the same instant. jacorange never does — writeBucket
 // replaces by rename — but an operator or an outside tool editing a bucket
 // would, and the backup would look fine until the day it was needed.
 func TestInPlaceWriteAlsoDamagesTheSnapshot(t *testing.T) {

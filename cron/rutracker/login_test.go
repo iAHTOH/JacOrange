@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"jacred/core"
+	"jacorange/core"
 )
 
 // The real login form as rutracker served it on 2026-09-26, once its

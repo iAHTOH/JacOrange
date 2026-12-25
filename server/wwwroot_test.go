@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"jacred/app"
+	"jacorange/app"
 )
 
 // pages are the documents served to a browser.
@@ -155,7 +155,7 @@ func TestAdvertisedSearchDescriptionIsServed(t *testing.T) {
 	srv := &Server{}
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, m[1], nil)
-	req.Host = "jacred.local:9117"
+	req.Host = "jacorange.local:9117"
 	srv.handleOpenSearch(rec, req)
 
 	if rec.Code != http.StatusOK {
@@ -178,7 +178,7 @@ func TestAdvertisedSearchDescriptionIsServed(t *testing.T) {
 	}
 	// The template must be absolute and built from the host the client used —
 	// a self-hosted instance has no canonical address.
-	want := "http://jacred.local:9117/?s={searchTerms}"
+	want := "http://jacorange.local:9117/?s={searchTerms}"
 	if doc.URL.Template != want {
 		t.Errorf("template = %q, want %q", doc.URL.Template, want)
 	}
@@ -192,10 +192,10 @@ func TestOpenSearchHonoursForwardedHeaders(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/opensearch.xml", nil)
 	req.Host = "127.0.0.1:9117"
 	req.Header.Set("X-Forwarded-Proto", "https")
-	req.Header.Set("X-Forwarded-Host", "jacred.example.org")
+	req.Header.Set("X-Forwarded-Host", "jacorange.example.org")
 	srv.handleOpenSearch(rec, req)
 
-	if !strings.Contains(rec.Body.String(), `template="https://jacred.example.org/?s={searchTerms}"`) {
+	if !strings.Contains(rec.Body.String(), `template="https://jacorange.example.org/?s={searchTerms}"`) {
 		t.Errorf("forwarded host ignored:\n%s", rec.Body.String())
 	}
 }

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"jacred/internal/p2p"
+	"jacorange/internal/p2p"
 )
 
 // p2pView is the JSON shape of a federation subscription. p2p.Peer holds a

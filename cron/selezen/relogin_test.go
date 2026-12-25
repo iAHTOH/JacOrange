@@ -7,8 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"jacred/app"
-	"jacred/core"
+	"jacorange/app"
+	"jacorange/core"
 )
 
 // The give-up path of the retry loop must report an authorization failure, not

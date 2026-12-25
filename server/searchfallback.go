@@ -3,7 +3,7 @@ package server
 import (
 	"strings"
 
-	"jacred/core"
+	"jacorange/core"
 )
 
 // Query fallbacks, in one place because there are three search paths and they

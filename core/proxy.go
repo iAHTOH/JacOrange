@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"jacred/app"
+	"jacorange/app"
 )
 
 // FetchProfile identifies the network path a request takes: which proxy (if

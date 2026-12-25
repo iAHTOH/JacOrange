@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"jacred/app"
+	"jacorange/app"
 )
 
 func p2pTestConfig(enable, pgEnable bool, mutate func(*app.P2PSettings)) app.Config {

@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	"jacred/app"
-	"jacred/core"
+	"jacorange/app"
+	"jacorange/core"
 )
 
 // mazepaStub is the tracker as the re-login path meets it: a forum that serves

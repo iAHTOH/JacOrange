@@ -10,14 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"jacred/filedb"
+	"jacorange/filedb"
 )
 
 // Prowlarr's own REST API, next to the Torznab XML it also speaks.
 //
 // Torznab alone is enough to add this server as a "Generic Torznab" indexer,
 // which is why it came first. These three endpoints are what Prowlarr uses when
-// it treats jacred as a *backend* rather than a feed: it lists indexers, reads
+// it treats jacorange as a *backend* rather than a feed: it lists indexers, reads
 // one, and pulls results as JSON release resources instead of RSS. Clients
 // built on Prowlarr's API (and anything pointed at a Prowlarr-compatible
 // backend) need them.
@@ -32,8 +32,8 @@ import (
 
 const (
 	prowlarrIndexerID   = 1
-	prowlarrIndexerName = "jacred (all trackers)"
-	prowlarrIndexerDesc = "Aggregated jacred search across all configured trackers"
+	prowlarrIndexerName = "jacorange (all trackers)"
+	prowlarrIndexerDesc = "Aggregated jacorange search across all configured trackers"
 )
 
 var prowlarrIndexerIDRe = regexp.MustCompile(`^/api/v1/indexer/(\d+)/?$`)

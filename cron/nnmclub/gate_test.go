@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"jacred/core"
-	"jacred/filedb"
+	"jacorange/core"
+	"jacorange/filedb"
 )
 
 // nnmclub refuses .torrent downloads (503) when they come too fast. The window

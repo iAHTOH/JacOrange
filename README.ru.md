@@ -1,4 +1,4 @@
-# jacred-go
+# JacOrange
 
 Мульти-трекерный торрент-агрегатор одним бинарником на Go. 25 парсеров покрывают
 24 трекера — в основном русскоязычные и украинские, плюс одна англоязычная
@@ -12,7 +12,7 @@ API поиска, синхронизации и статистики, а так�
   (Byparr / FlareSolverr) по протоколу `/v1`, а определение работает по доменам
   автоматически: трекер, уехавший за Cloudflare, начинает ходить через него без
   правки конфига. Браузер, Xvfb и драйверы живут в том контейнере, а не в
-  jacred.
+  JacOrange.
 - **Один бинарник, и он работает без интернета.** Веб-интерфейс, все парсеры и
   движок базы вкомпилированы внутрь; ни Node, ни Python, ни сопутствующей службы
   в рантайме нет. Админка ничего не грузит с CDN и открывается на машине без
@@ -53,8 +53,8 @@ API поиска, синхронизации и статистики, а так�
 
 ```bash
 # Сборка под текущую платформу
-go build -o ./Dist/jacred ./cmd
-./Dist/jacred
+go build -o ./Dist/jacorange ./cmd
+./Dist/jacorange
 # Слушает на :9117 по умолчанию
 
 # Проверка здоровья
@@ -78,19 +78,19 @@ chmod +x build_all.sh
 
 ```
 Dist/
-  jacred-linux-amd64
-  jacred-linux-arm64
-  jacred-linux-arm
-  jacred-linux-386
-  jacred-darwin-amd64
-  jacred-darwin-arm64
-  jacred-windows-amd64.exe
-  jacred-windows-arm64.exe
-  jacred-windows-386.exe
-  jacred-freebsd-amd64
-  jacred-freebsd-arm64
+  jacorange-linux-amd64
+  jacorange-linux-arm64
+  jacorange-linux-arm
+  jacorange-linux-386
+  jacorange-darwin-amd64
+  jacorange-darwin-arm64
+  jacorange-windows-amd64.exe
+  jacorange-windows-arm64.exe
+  jacorange-windows-386.exe
+  jacorange-freebsd-amd64
+  jacorange-freebsd-arm64
 
-jacred-{version}-{gitSHA}.tar.gz   ← бинарники + init.yaml.example
+jacorange-{version}-{gitSHA}.tar.gz   ← бинарники + init.yaml.example
                                      (веб-интерфейс встроен в каждый бинарник через //go:embed)
 ```
 
@@ -157,7 +157,7 @@ gcpercent: 50    # Go GOGC: 50 = GC при +50% роста кучи (по умо
 
 Челленджи CloudFlare решает **внешний** сервис, говорящий на протоколе
 FlareSolverr v1 — [Byparr](https://github.com/ThePhaseless/Byparr),
-`flaresolverr/FlareSolverr` или любой совместимый. Встроенного браузера в jacred
+`flaresolverr/FlareSolverr` или любой совместимый. Встроенного браузера в JacOrange
 больше нет: ни скачивания CloakBrowser/Camoufox, ни Xvfb, ни WebDriver, ни
 `chromedp`. Бинарь отправляет JSON-команду сервису и переиспользует то, что
 получил в ответ.
@@ -344,7 +344,7 @@ tracksinterval:
 ### Синхронизация (мульти-инстанс)
 
 ```yaml
-syncapi: "http://other-instance:9117"   # URL удалённого jacred для синхронизации
+syncapi: "http://other-instance:9117"   # URL удалённого JacOrange для синхронизации
 timeSync: 60                            # Интервал синхронизации в секундах
 synctrackers:                           # Синхронизировать только эти трекеры (пусто = все)
   - "Rutor"
@@ -954,7 +954,7 @@ Jackett-совместимый API для использования с Sonarr, 
 | `apikey` | `apiKey` | API-ключ (если настроен) |
 
 ```bash
-curl "http://127.0.0.1:9117/api/v2.0/indexers/jacred/results?q=Dune&year=2021"
+curl "http://127.0.0.1:9117/api/v2.0/indexers/jacorange/results?q=Dune&year=2021"
 ```
 
 Ответ: `{ "Results": [...], "jacred": true }`
@@ -978,7 +978,7 @@ Torznab XML — для Sonarr, Radarr и Prowlarr. Один обработчик
 | `limit` / `offset` | Постраничная выдача; по умолчанию 100, максимум 1000 |
 | `apikey` | Передаётся в поиск; `apikey=rus` оставляет только русскую озвучку |
 
-`<трекер>` фильтрует по трекеру — `all`, `jacred` или пусто означают все.
+`<трекер>` фильтрует по трекеру — `all`, `jacorange` или пусто означают все.
 Запрос без `q`, `title` и `title_original` отдаёт пустую выдачу, а не поиск по
 всей базе: именно такой запрос посылает кнопка «Test» у клиента.
 
@@ -1000,7 +1000,7 @@ curl --get --data-urlencode "q=The Gilded Age" --data "t=tvsearch" \
 
 ### `GET /api/v1/indexer`, `/api/v1/indexer/{id}`, `/api/v1/search`
 
-Собственный REST API Prowlarr — для клиентов, которые работают с jacred как с
+Собственный REST API Prowlarr — для клиентов, которые работают с JacOrange как с
 бэкендом, а не как с лентой. Один агрегированный индексатор с `id=1`; любой
 другой id отдаёт `404`. Все три подчиняются `torznab.enable`.
 
@@ -1652,13 +1652,13 @@ jq '.log = true' current.json | curl -X POST -H 'Content-Type: application/json'
 
 ```bash
 # Настройки и состояние, без credentials
-curl -s -o jacred-settings.tar.gz "http://127.0.0.1:9117/admin/backup"
+curl -s -o jacorange-settings.tar.gz "http://127.0.0.1:9117/admin/backup"
 
 # Вместе с паролями трекеров и живыми сессиями
 curl -s -o secrets.tar.gz "http://127.0.0.1:9117/admin/backup?credentials=1"
 
 # Восстановление (работает и сырое тело, и multipart-поле с файлом)
-curl -s -X POST --data-binary @jacred-settings.tar.gz \
+curl -s -X POST --data-binary @jacorange-settings.tar.gz \
   "http://127.0.0.1:9117/admin/backup/restore"
 ```
 
@@ -1667,7 +1667,7 @@ curl -s -X POST --data-binary @jacred-settings.tar.gz \
 `cf_clearance` — воспроизводимый credential, именно поэтому этот код
 отказывается его логировать. Архив в папке загрузок — место хуже лога, поэтому
 обычный экспорт их не несёт, пишет это в манифест, а полный называется
-`jacred-settings-secrets-*.tar.gz`, чтобы два файла не перепутались.
+`jacorange-settings-secrets-*.tar.gz`, чтобы два файла не перепутались.
 
 Восстановление архива **без паролей** на работающем инстансе оставляет живые
 пароли и cookie на месте: иначе вчерашние настройки разлогинили бы все трекеры
@@ -1819,7 +1819,7 @@ middleware, которое строит состояние парсеров на
 `GET /admin/scheduler` показывает загруженное расписание со счётчиками запусков
 и пропусков.
 
-Типичный внешний crontab (`/etc/cron.d/jacred` или `Data/crontab`):
+Типичный внешний crontab (`/etc/cron.d/jacorange` или `Data/crontab`):
 
 ```cron
 # Лёгкое ежедневное обновление — только последние страницы
@@ -2029,9 +2029,9 @@ GET /settings        → settings.html (если web: true)
 слушателя:
 
 ```bash
-jacred maintain                      # только отчёт, ничего не меняет
-jacred maintain --mode=restore       # восстановить все нечитаемые бакеты
-jacred maintain --mode=restore --key=<fdbKey> --date=09-10-2026
+jacorange maintain                      # только отчёт, ничего не меняет
+jacorange maintain --mode=restore       # восстановить все нечитаемые бакеты
+jacorange maintain --mode=restore --key=<fdbKey> --date=09-10-2026
 ```
 
 Запускать из каталога, где лежат `init.yaml` и `Data/`. `--mode=report`
@@ -2042,7 +2042,7 @@ jacred maintain --mode=restore --key=<fdbKey> --date=09-10-2026
 Отчёт отличает снимок, который **существует**, от снимка, который **читается**:
 это разные факты, и восстанавливает только второй. Бакет и его снимок делят
 inode до следующей перезаписи бакета, поэтому инструмент, пишущий в бакет на
-месте, портит сразу оба; jacred так не делает, а `cp` поверх живого бакета —
+месте, портит сразу оба; JacOrange так не делает, а `cp` поверх живого бакета —
 делает.
 
 ---

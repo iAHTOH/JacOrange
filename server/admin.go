@@ -20,12 +20,12 @@ import (
 
 	"regexp"
 
-	"jacred/app"
-	"jacred/core"
-	"jacred/cron/bitruapi"
-	"jacred/cron/knaben"
-	"jacred/filedb"
-	"jacred/tracks"
+	"jacorange/app"
+	"jacorange/core"
+	"jacorange/cron/bitruapi"
+	"jacorange/cron/knaben"
+	"jacorange/filedb"
+	"jacorange/tracks"
 )
 
 var jsonDBSaveWork atomic.Bool
@@ -2113,7 +2113,7 @@ func (s *Server) enrichTorrentWithTracks(t filedb.TorrentDetails) filedb.Torrent
 	return t
 }
 
-// handleSyncTracks serves the /sync/tracks endpoint for remote jacred instances
+// handleSyncTracks serves the /sync/tracks endpoint for remote jacorange instances
 // to pull ffprobe data. Currently returns 404 — downstream consumers fall back
 // to enrichment via the /sync/fdb/torrents payload which already includes
 // ffprobe via enrichTorrentWithTracks.

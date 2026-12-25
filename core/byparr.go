@@ -2,9 +2,9 @@ package core
 
 // HTTP client for an external Byparr / FlareSolverr service.
 //
-// jacred used to embed a browser (flaresolverr-go + CloakBrowser/Camoufox +
+// jacorange used to embed a browser (flaresolverr-go + CloakBrowser/Camoufox +
 // Xvfb). That is gone: the challenge is solved by a sidecar container that
-// speaks the FlareSolverr v1 protocol, and this file is the whole of jacred's
+// speaks the FlareSolverr v1 protocol, and this file is the whole of jacorange's
 // side of it — a JSON POST to /v1, and the response's `solution` unpacked into
 // the cookies and User-Agent the HTTP fast path replays.
 //
@@ -29,7 +29,7 @@ import (
 	"strings"
 	"time"
 
-	"jacred/app"
+	"jacorange/app"
 )
 
 // V1Cookie is one cookie in the FlareSolverr request/response schema.

@@ -15,13 +15,13 @@ import (
 	"syscall"
 	"time"
 
-	"jacred/app"
-	"jacred/background"
-	"jacred/core"
-	"jacred/filedb"
-	"jacred/pgdb"
-	"jacred/server"
-	"jacred/tracks"
+	"jacorange/app"
+	"jacorange/background"
+	"jacorange/core"
+	"jacorange/filedb"
+	"jacorange/pgdb"
+	"jacorange/server"
+	"jacorange/tracks"
 )
 
 func setupLog(logDir string) (*os.File, error) {
@@ -99,7 +99,7 @@ func main() {
 	}
 
 	// External Cloudflare solver (Byparr / FlareSolverr sidecar). There is no
-	// embedded browser any more: jacred only points at the service's /v1 URL.
+	// embedded browser any more: jacorange only points at the service's /v1 URL.
 	// max_concurrent_solves still lives in the retired flaresolverr_go block
 	// for existing init.yaml files, so it is honoured as a fallback.
 	flareCfg := cfg.FlareSolverr
@@ -236,7 +236,7 @@ func main() {
 
 	// Запуск HTTP-сервера в горутине
 	go func() {
-		log.Printf("jacred listening on %s", addr)
+		log.Printf("jacorange listening on %s", addr)
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("http server error: %v", err)
 		}
@@ -309,5 +309,5 @@ func main() {
 		log.Println("database saved successfully")
 	}
 
-	log.Println("jacred stopped")
+	log.Println("jacorange stopped")
 }

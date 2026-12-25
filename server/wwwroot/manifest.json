@@ -1,6 +1,6 @@
 {
-  "name": "jacred-go — поиск торрентов",
-  "short_name": "jacred-go",
+  "name": "JacOrange — поиск торрентов",
+  "short_name": "JacOrange",
   "description": "Торрент агрегатор. Поиск торрентов",
   "start_url": "/",
   "display": "standalone",

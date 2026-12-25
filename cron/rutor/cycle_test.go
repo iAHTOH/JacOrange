@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"jacred/core"
+	"jacorange/core"
 )
 
 func newTestParser(t *testing.T) *Parser {

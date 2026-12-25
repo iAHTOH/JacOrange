@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"jacred/app"
-	"jacred/core"
+	"jacorange/app"
+	"jacorange/core"
 )
 
 func TestCronPathParts(t *testing.T) {

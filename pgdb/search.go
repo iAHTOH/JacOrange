@@ -3,8 +3,8 @@ package pgdb
 import (
 	"strings"
 
-	"jacred/core"
-	"jacred/filedb"
+	"jacorange/core"
+	"jacorange/filedb"
 )
 
 // The search algorithms (exact alias lookup, year/type matching, duplicate

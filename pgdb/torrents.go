@@ -10,14 +10,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"jacred/internal/p2p"
+	"jacorange/internal/p2p"
 )
 
 // torrentColumns is the SELECT/INSERT column order used everywhere in this
 // package. Keep it in sync with insertTorrentSQL's parameters.
 // There is no magnet column: the string is derived from the info-hash, the
 // display name and the announce list, and every tracker's own copy of it lives
-// in torrent_sources.magnet, where the parser put it. Storing it on the torrent
+// in jacorange_torrent_sources.magnet, where the parser put it. Storing it on the torrent
 // as well duplicated 125 characters on every source row for 51 MB of heap that
 // nothing read back.
 const torrentColumns = `btih, title, name, original_name, search_name, search_orig_name,
@@ -31,9 +31,9 @@ const torrentColumns = `btih, title, name, original_name, search_name, search_or
 // does updated_at move and a new seq_id get handed out, which is what keeps
 // the federation delta and /stats honest.
 const insertTorrentSQL = `
-INSERT INTO torrents (` + torrentColumns + `)
+INSERT INTO jacorange_torrents (` + torrentColumns + `)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
-        nextval('torrents_seq_id_seq'))
+        nextval('jacorange_torrents_seq_id_seq'))
 ON CONFLICT (btih) DO UPDATE SET
 	title            = EXCLUDED.title,
 	name             = EXCLUDED.name,
@@ -58,22 +58,22 @@ ON CONFLICT (btih) DO UPDATE SET
 	imdb_id          = EXCLUDED.imdb_id,
 	origin           = EXCLUDED.origin,
 	raw_meta         = EXCLUDED.raw_meta,
-	updated_at       = CASE WHEN $27 THEN EXCLUDED.updated_at ELSE torrents.updated_at END,
-	seq_id           = CASE WHEN $27 THEN nextval('torrents_seq_id_seq') ELSE torrents.seq_id END`
+	updated_at       = CASE WHEN $27 THEN EXCLUDED.updated_at ELSE jacorange_torrents.updated_at END,
+	seq_id           = CASE WHEN $27 THEN nextval('jacorange_torrents_seq_id_seq') ELSE jacorange_torrents.seq_id END`
 
 // insertSourceSQL records that a tracker carries the torrent. The topic url and
 // the magnet belong to the source, not to the torrent: when a second tracker
 // picks the same info-hash up, it adds its own row here and the torrent row
 // gains an announce URL.
 const insertSourceSQL = `
-INSERT INTO torrent_sources (btih, tracker, topic_url, magnet, seeders, leechers, extra, first_seen, checked_at)
+INSERT INTO jacorange_torrent_sources (btih, tracker, topic_url, magnet, seeders, leechers, extra, first_seen, checked_at)
 VALUES ($1,$2,$3,$4,$5,$6,$7,now(),now())
 ON CONFLICT (btih, tracker) DO UPDATE SET
-	topic_url  = CASE WHEN EXCLUDED.topic_url <> '' THEN EXCLUDED.topic_url ELSE torrent_sources.topic_url END,
-	magnet     = CASE WHEN EXCLUDED.magnet <> '' THEN EXCLUDED.magnet ELSE torrent_sources.magnet END,
+	topic_url  = CASE WHEN EXCLUDED.topic_url <> '' THEN EXCLUDED.topic_url ELSE jacorange_torrent_sources.topic_url END,
+	magnet     = CASE WHEN EXCLUDED.magnet <> '' THEN EXCLUDED.magnet ELSE jacorange_torrent_sources.magnet END,
 	seeders    = EXCLUDED.seeders,
 	leechers   = EXCLUDED.leechers,
-	extra      = torrent_sources.extra || EXCLUDED.extra,
+	extra      = jacorange_torrent_sources.extra || EXCLUDED.extra,
 	checked_at = now()`
 
 // rowScanner is what pgx.Row and pgx.Rows share.
@@ -101,7 +101,7 @@ func scanRecord(row rowScanner) (p2p.Record, error) {
 		return rec, err
 	}
 	if len(btih) != 20 {
-		return rec, errors.New("pgdb: torrents.btih is not 20 bytes")
+		return rec, errors.New("pgdb: jacorange_torrents.btih is not 20 bytes")
 	}
 	copy(rec.Btih[:], btih)
 	rec.Origin = p2p.Origin(origin)
@@ -184,7 +184,7 @@ func loadRecords(ctx context.Context, tx pgx.Tx, hashes [][20]byte) (map[[20]byt
 		copy(b, h[:])
 		raw = append(raw, b)
 	}
-	rows, err := tx.Query(ctx, `SELECT `+torrentColumns+` FROM torrents WHERE btih = ANY($1)`, raw)
+	rows, err := tx.Query(ctx, `SELECT `+torrentColumns+` FROM jacorange_torrents WHERE btih = ANY($1)`, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -418,7 +418,7 @@ func mergeRecord(cur, incoming p2p.Record, now time.Time) p2p.Record {
 	out.ImdbID = pickText(cur.ImdbID, incoming.ImdbID)
 	// rec.Magnet is not merged: it is derived from the info-hash, the name and
 	// the announce list, rebuild on the way out (convert.go), and the tracker's
-	// own string lives in torrent_sources.
+	// own string lives in jacorange_torrent_sources.
 	out.Origin = p2p.BetterOrigin(cur.Origin, incoming.Origin)
 	out.IsPrivate = cur.IsPrivate || incoming.IsPrivate
 	out.Voices = unionStrings(cur.Voices, incoming.Voices)

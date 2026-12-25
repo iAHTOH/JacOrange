@@ -6,7 +6,7 @@ import (
 )
 
 // A tracker mints the announce URL per account. Whatever the credential is
-// called, it must not survive into something jacred republishes.
+// called, it must not survive into something jacorange republishes.
 func TestCleanAnnounceURLDropsCredentials(t *testing.T) {
 	cases := []struct {
 		name string

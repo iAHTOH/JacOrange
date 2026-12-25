@@ -1,4 +1,4 @@
-module jacred
+module jacorange
 
 go 1.26
 

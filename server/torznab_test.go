@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"jacred/filedb"
+	"jacorange/filedb"
 )
 
 // The regression this whole file exists for. Measured against production on
@@ -52,7 +52,7 @@ func TestTorznabPathsAreRecognised(t *testing.T) {
 }
 
 func TestCapsIsWellFormedAndClaimsOnlyWhatWeDo(t *testing.T) {
-	caps := torznabCapsXML("https://jacred.example/torznab/api")
+	caps := torznabCapsXML("https://jacorange.example/torznab/api")
 	if err := xml.Unmarshal([]byte(caps), new(struct{})); err != nil {
 		t.Fatalf("caps is not well-formed XML: %v\n%s", err, caps)
 	}
@@ -176,7 +176,7 @@ func TestIndexerSegmentFiltersByTracker(t *testing.T) {
 		t.Errorf("unknown tracker returned %d rows", len(got))
 	}
 	// And the aggregate names must not be mistaken for a tracker.
-	for _, name := range []string{"", "all", "jacred", "ALL"} {
+	for _, name := range []string{"", "all", "jacorange", "jacred", "ALL"} {
 		if !aggregateIndexerNames[strings.ToLower(name)] {
 			t.Errorf("%q should mean every tracker", name)
 		}
@@ -360,8 +360,8 @@ func TestFeedURLComesFromTheRequest(t *testing.T) {
 		t.Errorf("absoluteURL = %q", got)
 	}
 	r.Header.Set("X-Forwarded-Proto", "https")
-	r.Header.Set("X-Forwarded-Host", "jacred.example, inner")
-	if got := absoluteURL(r, r.URL.Path); got != "https://jacred.example/torznab/api" {
+	r.Header.Set("X-Forwarded-Host", "jacorange.example, inner")
+	if got := absoluteURL(r, r.URL.Path); got != "https://jacorange.example/torznab/api" {
 		t.Errorf("behind a proxy absoluteURL = %q", got)
 	}
 }
@@ -447,7 +447,7 @@ func TestTheCacheKeyIncludesTheIndexer(t *testing.T) {
 // offset and total have to be stated. Taken from PR #1, which had this where
 // the first version of this endpoint did not.
 func TestFeedReportsOffsetAndTotal(t *testing.T) {
-	body := torznabRSS("", "https://jacred.example", "https://jacred.example/torznab/api", 100, 250)
+	body := torznabRSS("", "https://jacorange.example", "https://jacorange.example/torznab/api", 100, 250)
 	if err := xml.Unmarshal([]byte(body), new(struct{})); err != nil {
 		t.Fatalf("not well-formed: %v", err)
 	}

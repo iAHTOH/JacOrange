@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"jacred/filedb"
+	"jacorange/filedb"
 )
 
 // masterRefreshInterval bounds how often the in-memory bucket index is rebuilt
@@ -34,7 +34,7 @@ func (db *DB) queryMaster() (map[string]filedb.TorrentInfo, error) {
 	defer cancel()
 	rows, err := db.pool.Query(ctx,
 		`SELECT search_name, search_orig_name, max(updated_at)
-		   FROM torrents
+		   FROM jacorange_torrents
 		  GROUP BY search_name, search_orig_name`)
 	if err != nil {
 		return nil, err
@@ -136,7 +136,7 @@ func (db *DB) OrderedMasterEntries() []filedb.MasterEntry {
 func (db *DB) FastDB() map[string][]string {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	rows, err := db.pool.Query(ctx, `SELECT DISTINCT search_name, search_orig_name FROM torrents`)
+	rows, err := db.pool.Query(ctx, `SELECT DISTINCT search_name, search_orig_name FROM jacorange_torrents`)
 	if err != nil {
 		log.Printf("pgdb: FastDB: %v", err)
 		return map[string][]string{}
@@ -174,7 +174,7 @@ func (db *DB) LastUpdateDB() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var max *time.Time
-	if err := db.pool.QueryRow(ctx, `SELECT max(updated_at) FROM torrents`).Scan(&max); err != nil || max == nil {
+	if err := db.pool.QueryRow(ctx, `SELECT max(updated_at) FROM jacorange_torrents`).Scan(&max); err != nil || max == nil {
 		return "01.01.2000 01:01"
 	}
 	return max.UTC().Format("02.01.2006 15:04")
@@ -242,11 +242,11 @@ func (db *DB) MatchingKeys(terms []string, partial bool, limit int) map[string]s
 			out[torrentKey(sn, so)] = struct{}{}
 		}
 	}
-	const selectKeys = `SELECT DISTINCT search_name, search_orig_name FROM torrents
+	const selectKeys = `SELECT DISTINCT search_name, search_orig_name FROM jacorange_torrents
 	                     WHERE search_name LIKE $1 OR search_orig_name LIKE $1`
 
 	// Exact aliases.
-	collect(`SELECT DISTINCT search_name, search_orig_name FROM torrents
+	collect(`SELECT DISTINCT search_name, search_orig_name FROM jacorange_torrents
 	         WHERE search_name = ANY($1) OR search_orig_name = ANY($1)`, clean)
 	if !partial {
 		return out

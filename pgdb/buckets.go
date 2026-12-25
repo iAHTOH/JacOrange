@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"jacred/filedb"
-	"jacred/internal/p2p"
+	"jacorange/filedb"
+	"jacorange/internal/p2p"
 )
 
 // The parsers and the shared search code were written against a store that
@@ -107,7 +107,7 @@ func (db *DB) OpenReadOrEmptyLocked(key string) (map[string]filedb.TorrentDetail
 // recordsByAlias returns the torrents filed under a search-alias pair.
 func (db *DB) recordsByAlias(ctx context.Context, sn, so string) ([]p2p.Record, error) {
 	rows, err := db.pool.Query(ctx,
-		`SELECT `+torrentColumns+` FROM torrents
+		`SELECT `+torrentColumns+` FROM jacorange_torrents
 		  WHERE search_name = $1 AND search_orig_name = $2
 		  ORDER BY created_at, btih`, sn, so)
 	if err != nil {
@@ -136,7 +136,7 @@ func (db *DB) loadSources(ctx context.Context, hashes [][20]byte) (map[[20]byte]
 	raw := hashBytes(hashes)
 	rows, err := db.pool.Query(ctx, `
 		SELECT btih, tracker, topic_url, magnet, seeders, leechers, extra
-		  FROM torrent_sources
+		  FROM jacorange_torrent_sources
 		 WHERE btih = ANY($1)
 		 ORDER BY (topic_url <> '') DESC, tracker`, raw)
 	if err != nil {
@@ -267,7 +267,7 @@ func (db *DB) saveBucketLocked(key string, bucket map[string]filedb.TorrentDetai
 	// one and OpenRead would hand out the same url twice.
 	for _, o := range owners {
 		if _, err := tx.Exec(ctx, `
-			DELETE FROM torrent_sources
+			DELETE FROM jacorange_torrent_sources
 			 WHERE btih = $1 AND topic_url = $2 AND tracker <> $3`,
 			o.btih[:], o.url, o.tracker); err != nil {
 			return err
@@ -277,9 +277,9 @@ func (db *DB) saveBucketLocked(key string, bucket map[string]filedb.TorrentDetai
 	// key it saves.
 	if len(saved) == 0 {
 		_, err = tx.Exec(ctx,
-			`DELETE FROM torrents WHERE search_name = $1 AND search_orig_name = $2`, sn, so)
+			`DELETE FROM jacorange_torrents WHERE search_name = $1 AND search_orig_name = $2`, sn, so)
 	} else {
-		_, err = tx.Exec(ctx, `DELETE FROM torrents
+		_, err = tx.Exec(ctx, `DELETE FROM jacorange_torrents
 		                        WHERE search_name = $1 AND search_orig_name = $2
 		                          AND NOT (btih = ANY($3))`, sn, so, hashBytes(saved))
 	}
@@ -325,7 +325,7 @@ func (db *DB) RemoveKeyFromMasterDb(key string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := db.pool.Exec(ctx,
-		`DELETE FROM torrents WHERE search_name = $1 AND search_orig_name = $2`, sn, so); err == nil {
+		`DELETE FROM jacorange_torrents WHERE search_name = $1 AND search_orig_name = $2`, sn, so); err == nil {
 		db.invalidateMaster()
 	}
 }

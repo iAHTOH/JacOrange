@@ -5,16 +5,16 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="description"
-    content="jacred-go — торрент-агрегатор. Поиск торрентов по нескольким трекерам в BDRip и HDRip качестве" />
+    content="JacOrange — торрент-агрегатор. Поиск торрентов по нескольким трекерам в BDRip и HDRip качестве" />
   <meta name="theme-color" content="#0a0a0f" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>Поиск торрентов | jacred-go</title>
-  <link rel="icon" type="image/png" href="./img/jacred.png" />
+  <title>Поиск торрентов | JacOrange</title>
+  <link rel="icon" type="image/png" href="./img/jacorange.png" />
   <link rel="icon" type="image/x-icon" href="./img/favicon.ico" />
   <link rel="apple-touch-icon" href="./img/icon-192.png" />
   <link rel="manifest" href="./manifest.json" />
-  <link rel="search" type="application/opensearchdescription+xml" title="jacred-go" href="/opensearch.xml" />
+  <link rel="search" type="application/opensearchdescription+xml" title="JacOrange" href="/opensearch.xml" />
 
   <script>
     // Runs before first paint, so the page never flashes the wrong theme. It has
@@ -535,15 +535,15 @@
     <footer class="mt-16 bg-white dark:bg-gray-900 rounded-2xl p-6 border border-gray-200 dark:border-gray-800">
       <div class="flex flex-wrap items-center justify-between gap-4">
         <div class="social flex items-center gap-3">
-          <a href="https://github.com/trinity-aml/jacred-go" target="_blank" rel="noopener noreferrer"
+          <a href="https://github.com/iAHTOH/JacOrange" target="_blank" rel="noopener noreferrer"
             class="text-gray-600 dark:text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
             aria-label="GitHub">
             <svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5A11.5 11.5 0 00.5 12a11.5 11.5 0 007.86 10.92c.58.1.79-.25.79-.56 v-2c-3.2.7-3.88-1.37-3.88-1.37-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.2 1.77 1.2 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55 -2.55-.29-5.24-1.28-5.24-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11 11 0 015.8 0c2.2-1.5 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05 .74.81 1.19 1.84 1.19 3.1 0 4.43-2.7 5.4-5.27 5.69.42.36.79 1.07.79 2.16v3.2 c0 .31.2.67.8.56A11.5 11.5 0 0023.5 12 11.5 11.5 0 0012 .5z"></path></svg>
           </a>
         </div>
         <div class="text-sm text-gray-600 dark:text-gray-400">
-          Работает на <a href="https://github.com/trinity-aml/jacred-go" target="_blank" rel="noopener noreferrer"
-            class="text-blue-600 dark:text-blue-400 hover:underline font-medium">Jacred</a>
+          Работает на <a href="https://github.com/iAHTOH/JacOrange" target="_blank" rel="noopener noreferrer"
+            class="text-blue-600 dark:text-blue-400 hover:underline font-medium">JacOrange</a>
         </div>
       </div>
     </footer>
@@ -725,7 +725,7 @@
           elements.filterContainer.setAttribute('aria-hidden', state.filtersVisible ? 'false' : 'true');
           if (elements.filterToggleIcon) elements.filterToggleIcon.style.transform = state.filtersVisible ? 'rotate(180deg)' : 'rotate(0deg)';
           if (elements.filterToggle) elements.filterToggle.setAttribute('aria-expanded', String(state.filtersVisible));
-          LS.set('jacredFiltersOpen', state.filtersVisible ? '1' : '0');
+          LS.set('jacorangeFiltersOpen', state.filtersVisible ? '1' : '0');
         };
 
         const setResultsDisabled = (disabled) => {
@@ -1054,7 +1054,7 @@
             state.filteredItems = applyClientFilters(state.allItems);
             state.displayCount = PAGE_SIZE;
             elements.resultsDiv.innerHTML = buildResultsFromJson(state.filteredItems, PAGE_SIZE).html;
-            document.title = `Скачать торрент - ${query} | jacred-go`;
+            document.title = `Скачать торрент - ${query} | JacOrange`;
             try { history.replaceState({}, document.title, '/'); } catch (_) { }
           } catch (error) {
             let msg = 'Ошибка выполнения поиска';
@@ -1151,7 +1151,7 @@
           elements.clear.addEventListener('click', handleClear);
           elements.filterToggle.addEventListener('click', toggleFilters);
 
-          if (LS.get('jacredFiltersOpen') === '1') {
+          if (LS.get('jacorangeFiltersOpen') === '1') {
             state.filtersVisible = true;
             elements.filterContainer.classList.add('show');
             elements.filterContainer.setAttribute('aria-hidden', 'false');
@@ -1246,9 +1246,9 @@
           openTorServerModal = () => {
             if (!torServerModal || !torServerUrlInput) return;
             torServerModalTrigger = document.getElementById('torServerBtn');
-            torServerUrlInput.value = LS.get('jacredTorServerUrl');
-            if (torServerLoginInput) torServerLoginInput.value = LS.get('jacredTorServerLogin');
-            if (torServerPasswordInput) torServerPasswordInput.value = LS.get('jacredTorServerPassword');
+            torServerUrlInput.value = LS.get('jacorangeTorServerUrl');
+            if (torServerLoginInput) torServerLoginInput.value = LS.get('jacorangeTorServerLogin');
+            if (torServerPasswordInput) torServerPasswordInput.value = LS.get('jacorangeTorServerPassword');
             torServerModalError.classList.add('hidden');
             torServerModalError.textContent = '';
             torServerModal.classList.remove('hidden');
@@ -1272,9 +1272,9 @@
               if (torServerModalError) { torServerModalError.textContent = 'Некорректный URL'; torServerModalError.classList.remove('hidden'); }
               return;
             }
-            LS.set('jacredTorServerUrl', url);
-            LS.set('jacredTorServerLogin', login);
-            LS.set('jacredTorServerPassword', password);
+            LS.set('jacorangeTorServerUrl', url);
+            LS.set('jacorangeTorServerLogin', login);
+            LS.set('jacorangeTorServerPassword', password);
             if (torServerModalError) { torServerModalError.classList.add('hidden'); torServerModalError.textContent = ''; }
             closeTorServerModal();
           };
@@ -1332,10 +1332,10 @@
             if (btn.disabled || btn.classList.contains('is-loading')) return;
             const magnet = btn.getAttribute('data-magnet');
             if (!magnet) return;
-            const baseUrl = LS.get('jacredTorServerUrl').trim();
+            const baseUrl = LS.get('jacorangeTorServerUrl').trim();
             if (!baseUrl) { openTorServerModal(); return; }
-            const login = LS.get('jacredTorServerLogin').trim();
-            const password = LS.get('jacredTorServerPassword').trim();
+            const login = LS.get('jacorangeTorServerLogin').trim();
+            const password = LS.get('jacorangeTorServerPassword').trim();
             const origTitle = btn.getAttribute('title');
 
             const setFeedback = (msg) => { btn.setAttribute('title', msg); setTimeout(() => btn.setAttribute('title', origTitle), 3000); };

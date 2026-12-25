@@ -3,7 +3,7 @@ package core
 import (
 	"testing"
 
-	"jacred/app"
+	"jacorange/app"
 )
 
 // A scoped proxy entry must not become the default for any tracker that sets

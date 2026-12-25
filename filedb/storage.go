@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"jacred/app"
+	"jacorange/app"
 )
 
 // Storage is the storage contract the rest of the application (HTTP handlers,
@@ -12,7 +12,7 @@ import (
 // written against. Two implementations exist:
 //
 //   - *DB        — the historical bucket-file store (Data/fdb/*.gz + masterDb.bz)
-//   - *pgdb.DB   — PostgreSQL backend (jacred/pgdb)
+//   - *pgdb.DB   — PostgreSQL backend (jacorange/pgdb)
 //
 // Keeping callers on this interface means a deployment can switch the backend
 // with one config flag (`postgres.enable`) and no code path is duplicated:

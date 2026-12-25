@@ -181,7 +181,7 @@ func TestASecondStartDoesNotClobberARunningJob(t *testing.T) {
 // name ever changes, this fails rather than progress silently going nowhere.
 func TestCyclePathRoundTripsTheTrackerName(t *testing.T) {
 	for _, tracker := range []string{"rutracker", "nnmclub", "torrentby", "a"} {
-		path := ParseAllCyclePath("/srv/jacred/Data", tracker)
+		path := ParseAllCyclePath("/srv/jacorange/Data", tracker)
 		if got := TrackerFromCyclePath(path); got != tracker {
 			t.Errorf("TrackerFromCyclePath(%q) = %q, want %q", path, got, tracker)
 		}

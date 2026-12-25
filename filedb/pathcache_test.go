@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"testing"
 
-	"jacred/app"
+	"jacorange/app"
 )
 
 // TestPathCacheBounded floods the cache past its cap and verifies the size

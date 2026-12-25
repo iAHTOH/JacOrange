@@ -346,7 +346,7 @@ func (h discardHandler) WithGroup(string) slog.Handler           { return h }
 // `panicif.NotEq(u.String(), string(urlStr))` — the parsed URL must serialise
 // back to exactly the string it came from — and a failed assertion is a
 // **panic that takes the whole process down**. Measured on the production box:
-// `panic: http: != http://` killed jacred **12 times in 14 days**, six of them
+// `panic: http: != http://` killed jacorange **12 times in 14 days**, six of them
 // in one day, with the stack running
 // `initTrackerClient` ← `startScrapingTrackerWithInfohash` ← our Analyze.
 // The offending announce was the literal string `http://`: `url.Parse` accepts
@@ -436,7 +436,7 @@ func redactTracker(raw string) string {
 // `(*Torrent).close` ends with `assertAllPiecesRelativeAvailabilityZero`, which
 // **panics** — killing the process — if any piece still has a non-zero relative
 // availability after every peer has been closed. Measured on the production box:
-// `panic: piece 0 has relative availability 1` killed jacred **3 times in 14
+// `panic: piece 0 has relative availability 1` killed jacorange **3 times in 14
 // days**, with the stack running
 // `assertAllPiecesRelativeAvailabilityZero` (torrent.go:1153) ← `(*Torrent).close`
 // ← `(*Torrent).Drop` ← this function's caller.

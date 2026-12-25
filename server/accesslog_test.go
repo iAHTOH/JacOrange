@@ -6,7 +6,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"jacred/app"
+	"jacorange/app"
 )
 
 // The opt-in request log must not disturb the response: same status, same

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"jacred/filedb"
+	"jacorange/filedb"
 )
 
 // Torznab XML — the format Sonarr, Radarr and Prowlarr actually speak.
@@ -66,13 +66,15 @@ func torznabIndexerFromPath(path string) (indexer string, ok bool) {
 
 // aggregateIndexerNames are the segment values that mean "all trackers" rather
 // than a tracker called that. "all" is what the original's own indexer id is,
-// and Jackett's convention; "jacred" is what this project's README has always
-// used in its example URL.
+// and Jackett's convention; "jacorange" is this project's own id, and
+// "jacred" is the id earlier releases answered to — kept so a client URL
+// written against it keeps working.
 var aggregateIndexerNames = map[string]bool{
-	"":       true,
-	"all":    true,
-	"jacred": true,
-	"status": true, // Jackett's /indexers/status:healthy/results spelling
+	"":          true,
+	"all":       true,
+	"jacorange": true,
+	"jacred":    true,
+	"status":    true, // Jackett's /indexers/status:healthy/results spelling
 }
 
 func (s *Server) handleTorznab(w http.ResponseWriter, r *http.Request) {
@@ -261,7 +263,7 @@ const (
 
 func torznabCapsXML(apiURL string) string {
 	return xmlHeader + `<caps>
-  <server version="1.0" title="jacred" strapline="Native Torznab API" email="info@localhost" url="` + xmlEscape(strings.TrimRight(apiURL, "/")) + `"/>
+  <server version="1.0" title="JacOrange" strapline="Native Torznab API" email="info@localhost" url="` + xmlEscape(strings.TrimRight(apiURL, "/")) + `"/>
   <limits max="` + strconv.Itoa(torznabMaxLimit) + `" default="` + strconv.Itoa(torznabDefaultLimit) + `"/>
   <searching>
     <search available="yes" supportedParams="q"/>
@@ -286,11 +288,11 @@ func torznabCapsXML(apiURL string) string {
 func torznabIndexersXML(trackers []string) string {
 	var b strings.Builder
 	b.WriteString(xmlHeader + "<indexers>\n")
-	b.WriteString(torznabIndexerEntry("all", "jacred (all trackers)", "Aggregated jacred search across all configured trackers"))
+	b.WriteString(torznabIndexerEntry("all", "JacOrange (all trackers)", "Aggregated JacOrange search across all configured trackers"))
 	names := append([]string(nil), trackers...)
 	sort.Strings(names)
 	for _, name := range names {
-		b.WriteString(torznabIndexerEntry(name, name, "jacred tracker: "+name))
+		b.WriteString(torznabIndexerEntry(name, name, "JacOrange tracker: "+name))
 	}
 	b.WriteString("</indexers>")
 	return b.String()
@@ -300,7 +302,7 @@ func torznabIndexerEntry(id, title, description string) string {
 	return `  <indexer id="` + xmlEscape(id) + `" configured="true">
     <title>` + xmlEscape(title) + `</title>
     <description>` + xmlEscape(description) + `</description>
-    <link>https://github.com/jacred-fdb/jacred</link>
+    <link>https://github.com/iAHTOH/JacOrange</link>
     <language>ru-RU</language>
     <type>public</type>
   </indexer>
@@ -315,7 +317,7 @@ func torznabRSS(itemsXML, origin, apiURL string, offset, total int) string {
 	return xmlHeader + `<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:torznab="http://torznab.com/schemas/2015/feed">
   <channel>
     <atom:link href="` + xmlEscape(strings.TrimRight(apiURL, "/")) + `" rel="self" type="application/rss+xml"/>
-    <title>jacred</title>
+    <title>JacOrange</title>
     <description>Torznab API</description>
     <link>` + xmlEscape(strings.TrimRight(origin, "/")) + `/</link>
     <language>en-us</language>
@@ -362,7 +364,7 @@ func (s *Server) torznabItem(src filedb.TorrentDetails, rqnum bool, assignedCat 
 	details := asString(normalizeDetailURL(t["url"]))
 	tracker := asString(t["trackerName"])
 	if tracker == "" {
-		tracker = "jacred"
+		tracker = "JacOrange"
 	}
 
 	seeders := asInt(t["sid"])

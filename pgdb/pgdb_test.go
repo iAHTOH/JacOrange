@@ -6,18 +6,18 @@ import (
 	"testing"
 	"time"
 
-	"jacred/app"
-	"jacred/filedb"
+	"jacorange/app"
+	"jacorange/filedb"
 )
 
-// newTestDB connects to the database named by JACRED_PG_DSN and wipes the
+// newTestDB connects to the database named by JACORANGE_PG_DSN and wipes the
 // torrents table. Tests that need PostgreSQL are skipped when the variable is
 // unset, so `go test ./...` stays hermetic on a machine without a server.
 func newTestDB(t *testing.T) *DB {
 	t.Helper()
-	dsn := os.Getenv("JACRED_PG_DSN")
+	dsn := os.Getenv("JACORANGE_PG_DSN")
 	if dsn == "" {
-		t.Skip("JACRED_PG_DSN is not set — skipping PostgreSQL integration test")
+		t.Skip("JACORANGE_PG_DSN is not set — skipping PostgreSQL integration test")
 	}
 	cfg := app.DefaultConfig()
 	cfg.Postgres.Enable = true
@@ -27,7 +27,7 @@ func newTestDB(t *testing.T) *DB {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if _, err := db.pool.Exec(context.Background(), `DELETE FROM torrents`); err != nil {
+	if _, err := db.pool.Exec(context.Background(), `DELETE FROM jacorange_torrents`); err != nil {
 		db.Close()
 		t.Fatalf("clean table: %v", err)
 	}
@@ -134,7 +134,7 @@ func TestPGDBUpsertDedup(t *testing.T) {
 		t.Fatalf("SaveBucket second: %v", err)
 	}
 	var count int
-	if err := db.pool.QueryRow(context.Background(), `SELECT count(*) FROM torrents`).Scan(&count); err != nil {
+	if err := db.pool.QueryRow(context.Background(), `SELECT count(*) FROM jacorange_torrents`).Scan(&count); err != nil {
 		t.Fatalf("count: %v", err)
 	}
 	if count != 1 {

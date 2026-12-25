@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"jacred/core"
+	"jacorange/core"
 )
 
 // The pages in testdata/ were captured from ultradox.onl (which redirects to a

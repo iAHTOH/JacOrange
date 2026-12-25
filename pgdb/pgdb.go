@@ -1,4 +1,4 @@
-// Package pgdb is the PostgreSQL backend for jacred's torrent store.
+// Package pgdb is the PostgreSQL backend for jacorange's torrent store.
 //
 // It implements filedb.Storage, so the HTTP API, the Torznab/Jackett
 // endpoints, the parsers and the background jobs work unchanged regardless of
@@ -6,11 +6,11 @@
 //
 // # Design notes
 //
-// The schema is keyed by info-hash (`torrents.btih`, 20 bytes). An info-hash is
+// The schema is keyed by info-hash (`jacorange_torrents.btih`, 20 bytes). An info-hash is
 // the one identifier every source agrees on, which is what makes dedup a
 // property of the data rather than of a code path: a torrent a second tracker
 // also carries does not get a second row, it gets a second row in
-// `torrent_sources` and its announce list grows. The DHT spider and the BEP 44
+// `jacorange_torrent_sources` and its announce list grows. The DHT spider and the BEP 44
 // federation (internal/p2p) write the same table.
 //
 // Search aliases ("searchName:searchOriginal", see core.NameToHash) survive as
@@ -31,9 +31,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"jacred/app"
-	"jacred/core"
-	"jacred/filedb"
+	"jacorange/app"
+	"jacorange/core"
+	"jacorange/filedb"
 )
 
 // DB is a PostgreSQL-backed filedb.Storage.

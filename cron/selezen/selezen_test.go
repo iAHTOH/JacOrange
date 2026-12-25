@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"jacred/app"
+	"jacorange/app"
 )
 
 // relizy_guest.html is /relizy-ot-selezen/ captured from selezen.top on

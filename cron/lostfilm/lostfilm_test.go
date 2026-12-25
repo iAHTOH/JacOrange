@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"jacred/app"
-	"jacred/core"
+	"jacorange/app"
+	"jacorange/core"
 )
 
 // The check is deliberately stricter than "is the value non-empty", which is

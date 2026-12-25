@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"jacred/app"
+	"jacorange/app"
 )
 
 func TestLastUpdateDBReturnsUTC(t *testing.T) {

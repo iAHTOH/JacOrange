@@ -4,10 +4,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="Расписание задач jacred-go" />
+  <meta name="description" content="Расписание задач JacOrange" />
   <meta name="theme-color" content="#0a0a0f" />
-  <title>Расписание | jacred-go</title>
-  <link rel="icon" type="image/png" href="./img/jacred.png" />
+  <title>Расписание | JacOrange</title>
+  <link rel="icon" type="image/png" href="./img/jacorange.png" />
   <link rel="icon" type="image/x-icon" href="./img/favicon.ico" />
   <link rel="apple-touch-icon" href="./img/icon-192.png" />
 
@@ -366,7 +366,7 @@
             var on = jobs.filter(function (e) { return !e.disabled; }).length;
             el.subtitle.textContent = 'Файл ' + state.path + ' · задач ' + jobs.length +
               ' (включено ' + on + ') · ' + (state.enabled
-                ? 'выполняет сам jacred'
+                ? 'выполняет сам jacorange'
                 : 'выполняет системный cron');
 
             if (!d.ok) {
@@ -376,7 +376,7 @@
                 d.warnings.map(esc).join('<br>'));
             } else if (!state.enabled) {
               setNote('warn', 'Встроенный планировщик выключен — этот файл выполняет системный cron. ' +
-                'Правки здесь меняют тот же файл. Чтобы задачи выполнял сам jacred, включите <code>scheduler</code> в ' +
+                'Правки здесь меняют тот же файл. Чтобы задачи выполнял сам jacorange, включите <code>scheduler</code> в ' +
                 '<a class="underline" href="/settings">настройках</a> и уберите запись из системного cron.');
             } else {
               setNote(null);

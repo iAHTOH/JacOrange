@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"jacred/app"
-	"jacred/core"
-	"jacred/filedb"
+	"jacorange/app"
+	"jacorange/core"
+	"jacorange/filedb"
 )
 
 const trackerName = "viruseproject"

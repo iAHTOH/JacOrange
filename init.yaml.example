@@ -1,4 +1,4 @@
-# jacred-go configuration example
+# JacOrange configuration example
 # Copy to init.yaml and fill in credentials for trackers you want to use.
 # Trackers without credentials can still be parsed for publicly available data.
 #
@@ -7,7 +7,7 @@
 # after a space put the value in double quotes (`p: "pa # word"`).
 # Comments are written on their own line throughout this file for readability.
 #
-# Note: parsing is NOT scheduled by jacred itself. Use the `crontab` file in the
+# Note: parsing is NOT scheduled by jacorange itself. Use the `crontab` file in the
 # repo root (system cron -> curl to /cron/<tracker>/...) to drive parse runs.
 
 # ── Server ────────────────────────────────────────────────────────────────────
@@ -117,7 +117,7 @@ evercache:
 #                  "Title | [voice1 voice2].rus". Sonarr and Radarr match on the
 #                  title, and for a Russian release the dub is most of what
 #                  tells two otherwise identical rows apart.
-#   The <tracker> segment of the path filters by tracker; "all" (or "jacred")
+#   The <tracker> segment of the path filters by tracker; "all" (or "jacorange")
 #   means every tracker.
 
 torznab:
@@ -127,7 +127,7 @@ torznab:
 # ── CloudFlare bypass (external Byparr / FlareSolverr) ───────────────────────
 # Cloudflare challenges are solved by an EXTERNAL service speaking the
 # FlareSolverr v1 protocol (Byparr, flaresolverr/FlareSolverr, or anything
-# compatible). jacred itself launches no browser, no Xvfb and no driver — it
+# compatible). jacorange itself launches no browser, no Xvfb and no driver — it
 # POSTs {"cmd":"request.get","url":...,"maxTimeout":...} to `url` and replays
 # the returned cookies + User-Agent over plain HTTP.
 #
@@ -167,7 +167,7 @@ flaresolverr:
 
 # ── PostgreSQL storage ───────────────────────────────────────────────────────
 # With enable: true torrents live in PostgreSQL instead of the bucket files
-# under Data/fdb. On startup jacred creates the schema and indexes itself
+# under Data/fdb. On startup jacorange creates the schema and indexes itself
 # (including CREATE EXTENSION IF NOT EXISTS pg_trgm) and seeds the table from an
 # existing Data/fdb on the first run, so an upgrade keeps its data.
 #
@@ -179,7 +179,7 @@ flaresolverr:
 #
 #   postgres:
 #     enable: true
-#     dsn: "postgres://user:pass@localhost:5432/jacred?sslmode=disable"
+#     dsn: "postgres://user:pass@localhost:5432/jacorange?sslmode=disable"
 #     max_conns: 15
 
 postgres:
@@ -217,7 +217,7 @@ p2p:
     bundle_ttl: "168h"
 
 # ── Multi-instance sync ───────────────────────────────────────────────────────
-# Pull torrent data from another jacred instance running elsewhere.
+# Pull torrent data from another jacorange instance running elsewhere.
 
 # URL of the remote instance, e.g. "http://192.168.1.10:9117"
 syncapi: ""
@@ -241,7 +241,7 @@ disable_trackers: []
 #  - "Mazepa"
 
 # ── Media tracks (ffprobe enrichment) ─────────────────────────────────────────
-# When enabled, jacred downloads a static ffprobe into Data/ and inspects
+# When enabled, jacorange downloads a static ffprobe into Data/ and inspects
 # torrent contents to record audio/subtitle track info on each record.
 # Disabled by default — it costs bandwidth and CPU.
 #
@@ -263,7 +263,7 @@ tracksinterval:
 
 # Deprecated, kept for init.yaml back-compat — unused since the native ffprobe
 # analyzer replaced the TorrServer round-trip:
-# trackscategory: "jacred"
+# trackscategory: "jacorange"
 # tsuri:
 #   - "http://127.0.0.1:8090"
 

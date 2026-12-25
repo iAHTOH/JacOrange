@@ -6,8 +6,8 @@ import (
 	"strings"
 	"unicode"
 
-	"jacred/core"
-	"jacred/filedb"
+	"jacorange/core"
+	"jacorange/filedb"
 )
 
 // fileKind is what a torrent's file list says it is: the spider refuses

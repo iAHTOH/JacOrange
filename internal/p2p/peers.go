@@ -17,7 +17,7 @@ const peersPerHash = 50
 // peerCache is the btih → []AddrPort map behind two things:
 //
 //   - answering a client's get_peers with peers it can actually connect to,
-//     which is how jacred helps a Lampa/TorrServer user whose trackers are
+//     which is how jacorange helps a Lampa/TorrServer user whose trackers are
 //     blocked;
 //   - telling the metadata spider where to look for a new info-hash.
 //

@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"jacred/app"
-	"jacred/background"
+	"jacorange/app"
+	"jacorange/background"
 )
 
 // Settings and state backup — the half of this installation that nothing can
@@ -60,7 +60,7 @@ type BackupManifest struct {
 	Files       []string  `json:"files"`
 }
 
-const backupKind = "jacred-settings"
+const backupKind = "jacorange-settings"
 
 // backupStatePatterns are the state files worth carrying. Each is matched
 // against the base name inside Data/temp.
@@ -299,9 +299,9 @@ func (s *Server) handleAdminBackup(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	name := fmt.Sprintf("jacred-settings-%s.tar.gz", time.Now().Format("02-01-2006"))
+	name := fmt.Sprintf("jacorange-settings-%s.tar.gz", time.Now().Format("02-01-2006"))
 	if withCreds {
-		name = fmt.Sprintf("jacred-settings-secrets-%s.tar.gz", time.Now().Format("02-01-2006"))
+		name = fmt.Sprintf("jacorange-settings-secrets-%s.tar.gz", time.Now().Format("02-01-2006"))
 	}
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
@@ -581,7 +581,7 @@ func readUploadedArchive(r *http.Request) ([]byte, error) {
 // There is no parser that works on bytes, and adding a second one is how two
 // parsers drift apart, so this writes a temp file and uses the real loader.
 func loadConfigFromBytes(raw []byte) (app.Config, error) {
-	f, err := os.CreateTemp("", "jacred-init-*.yaml")
+	f, err := os.CreateTemp("", "jacorange-init-*.yaml")
 	if err != nil {
 		return app.Config{}, err
 	}

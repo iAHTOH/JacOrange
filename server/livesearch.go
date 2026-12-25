@@ -12,9 +12,9 @@ import (
 	"time"
 	"unicode"
 
-	"jacred/app"
-	"jacred/core"
-	"jacred/filedb"
+	"jacorange/app"
+	"jacorange/core"
+	"jacorange/filedb"
 )
 
 // On-demand search.
@@ -23,7 +23,7 @@ import (
 // asking for a title nobody parsed yet got an empty answer — the request never
 // left the process. Jackett answered the same question by asking the trackers
 // right then, holding the client's request open for a few seconds and keeping
-// whatever came back; this file is that behaviour for jacred.
+// whatever came back; this file is that behaviour for jacorange.
 //
 // The shape matters in three places:
 //

@@ -19,9 +19,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"jacred/app"
-	"jacred/core"
-	"jacred/filedb"
+	"jacorange/app"
+	"jacorange/core"
+	"jacorange/filedb"
 )
 
 const trackerName = "kinozal"

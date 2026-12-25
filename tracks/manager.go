@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"jacred/app"
-	"jacred/filedb"
+	"jacorange/app"
+	"jacorange/filedb"
 )
 
 // Candidate holds only the fields ProcessOnce actually reads.

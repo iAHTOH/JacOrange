@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"jacred/app"
-	"jacred/core"
+	"jacorange/app"
+	"jacorange/core"
 )
 
 // torrentbyStub is the tracker as the page path meets it: a catalog served in

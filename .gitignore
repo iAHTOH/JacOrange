@@ -14,4 +14,4 @@ go.work.sum
 node_modules
 
 # Task prompt for the P2P hybrid phase (local only)
-jacred-pg-p2p-prompt.md
+jacorange-p2p-prompt.md

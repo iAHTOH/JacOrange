@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"jacred/internal/p2p"
+	"jacorange/internal/p2p"
 )
 
 // p2p.Store: the persistence the DHT spider and the BEP 44 federation need.
@@ -25,7 +25,7 @@ func (db *DB) KnownInfoHashes(hashes [][20]byte) ([]bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	rows, err := db.pool.Query(ctx,
-		`SELECT btih FROM torrents WHERE btih = ANY($1)`, hashBytes(hashes))
+		`SELECT btih FROM jacorange_torrents WHERE btih = ANY($1)`, hashBytes(hashes))
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +58,7 @@ func (db *DB) KnownInfoHashes(hashes [][20]byte) ([]bool, error) {
 func (db *DB) InfoHashes(fn func(hash [20]byte, private bool) error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	rows, err := db.pool.Query(ctx, `SELECT btih, is_private FROM torrents`)
+	rows, err := db.pool.Query(ctx, `SELECT btih, is_private FROM jacorange_torrents`)
 	if err != nil {
 		return err
 	}
@@ -91,7 +91,7 @@ func (db *DB) FreshInfoHashes(limit int) ([][20]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	rows, err := db.pool.Query(ctx, `
-		SELECT btih FROM torrents
+		SELECT btih FROM jacorange_torrents
 		 WHERE NOT is_private
 		 ORDER BY updated_at DESC
 		 LIMIT $1`, limit)
@@ -120,7 +120,7 @@ func (db *DB) InfoHashCount() (int64, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var n int64
-	err := db.pool.QueryRow(ctx, `SELECT count(*) FROM torrents`).Scan(&n)
+	err := db.pool.QueryRow(ctx, `SELECT count(*) FROM jacorange_torrents`).Scan(&n)
 	return n, err
 }
 
@@ -135,7 +135,7 @@ func (db *DB) Delta(afterSeq int64, limit int) ([]p2p.Record, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	rows, err := db.pool.Query(ctx,
-		`SELECT `+torrentColumns+` FROM torrents
+		`SELECT `+torrentColumns+` FROM jacorange_torrents
 		  WHERE seq_id > $1 ORDER BY seq_id LIMIT $2`, afterSeq, limit)
 	if err != nil {
 		return nil, err
@@ -161,7 +161,7 @@ func (db *DB) Peers(limit int) ([]p2p.Peer, error) {
 	defer cancel()
 	rows, err := db.pool.Query(ctx, `
 		SELECT public_key, addr, name, seq, last_seen, valid_until, active, trust_level
-		  FROM p2p_peers
+		  FROM jacorange_p2p_peers
 		 ORDER BY last_seen DESC
 		 LIMIT $1`, limit)
 	if err != nil {
@@ -193,15 +193,15 @@ func (db *DB) UpsertPeer(peer p2p.Peer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_, err := db.pool.Exec(ctx, `
-		INSERT INTO p2p_peers (public_key, addr, name, seq, last_seen, valid_until, active, trust_level)
+		INSERT INTO jacorange_p2p_peers (public_key, addr, name, seq, last_seen, valid_until, active, trust_level)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
 		ON CONFLICT (public_key) DO UPDATE SET
-			addr        = CASE WHEN EXCLUDED.seq >= p2p_peers.seq THEN EXCLUDED.addr ELSE p2p_peers.addr END,
-			name        = CASE WHEN EXCLUDED.seq >= p2p_peers.seq THEN EXCLUDED.name ELSE p2p_peers.name END,
-			seq         = GREATEST(p2p_peers.seq, EXCLUDED.seq),
+			addr        = CASE WHEN EXCLUDED.seq >= jacorange_p2p_peers.seq THEN EXCLUDED.addr ELSE jacorange_p2p_peers.addr END,
+			name        = CASE WHEN EXCLUDED.seq >= jacorange_p2p_peers.seq THEN EXCLUDED.name ELSE jacorange_p2p_peers.name END,
+			seq         = GREATEST(jacorange_p2p_peers.seq, EXCLUDED.seq),
 			last_seen   = EXCLUDED.last_seen,
-			valid_until = CASE WHEN EXCLUDED.seq >= p2p_peers.seq
-			                   THEN EXCLUDED.valid_until ELSE p2p_peers.valid_until END,
+			valid_until = CASE WHEN EXCLUDED.seq >= jacorange_p2p_peers.seq
+			                   THEN EXCLUDED.valid_until ELSE jacorange_p2p_peers.valid_until END,
 			active      = EXCLUDED.active,
 			trust_level = EXCLUDED.trust_level`,
 		peer.PublicKey[:], peer.Addr, peer.Name, peer.Seq, peer.LastSeen, peer.ValidUntil, peer.Active, trustLevel(peer.TrustLevel))
@@ -223,6 +223,6 @@ func (db *DB) DeletePeer(publicKey []byte) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_, err := db.pool.Exec(ctx, `DELETE FROM p2p_peers WHERE public_key = $1`, publicKey)
+	_, err := db.pool.Exec(ctx, `DELETE FROM jacorange_p2p_peers WHERE public_key = $1`, publicKey)
 	return err
 }

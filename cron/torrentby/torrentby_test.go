@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"jacred/app"
+	"jacorange/app"
 )
 
 // films_guest.html is /films/?page=1 captured from torrent.by on 2026-08-28

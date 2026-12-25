@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"jacred/core"
+	"jacorange/core"
 )
 
 // russianInterstitial is the distinguishing markup of the body bitru answered
@@ -18,7 +18,7 @@ const russianInterstitial = `<!DOCTYPE html><html lang="ru-RU"><head><title>Од
 </body></html>`
 
 // TestACloudflareInterstitialIsRecognisedInAnyLanguage is the behavioural half:
-// jacred's own detector must not depend on the English title either, because
+// jacorange's own detector must not depend on the English title either, because
 // everything downstream of it — keep the session or drop it, render or replay —
 // is decided from this answer.
 func TestACloudflareInterstitialIsRecognisedInAnyLanguage(t *testing.T) {

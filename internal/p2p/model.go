@@ -1,6 +1,6 @@
-// Package p2p is jacred's own participant in the BitTorrent network: a DHT
+// Package p2p is jacorange's own participant in the BitTorrent network: a DHT
 // node, a ut_metadata spider that turns info-hashes into searchable records,
-// and a BEP 44 federation that exchanges those records with other jacred
+// and a BEP 44 federation that exchanges those records with other jacorange
 // nodes.
 //
 // It is only available on the btih-keyed PostgreSQL schema: a torrent nobody

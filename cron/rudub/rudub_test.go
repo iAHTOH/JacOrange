@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"jacred/core"
+	"jacorange/core"
 )
 
 // listing_vf4.html is a trimmed anonymous capture of browse.php (2026-09-25).

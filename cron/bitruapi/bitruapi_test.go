@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"jacred/app"
-	"jacred/core"
+	"jacorange/app"
+	"jacorange/core"
 )
 
 // A Cloudflare interstitial and a rate-limit page arrive as ordinary 200-or-403

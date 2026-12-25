@@ -92,7 +92,7 @@ func TestParseSTUNTruncated(t *testing.T) {
 func TestParseSTUNNoAddress(t *testing.T) {
 	txid := []byte{5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5}
 	// A response with only SOFTWARE (0x8022) carries no address at all.
-	val := []byte("jacred")
+	val := []byte("jacorange")
 	msg := make([]byte, 20)
 	binary.BigEndian.PutUint16(msg[0:2], stunBindingResponse)
 	binary.BigEndian.PutUint16(msg[2:4], uint16(4+len(val)))

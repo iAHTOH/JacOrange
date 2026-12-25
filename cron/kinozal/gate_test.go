@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"jacred/core"
-	"jacred/filedb"
+	"jacorange/core"
+	"jacorange/filedb"
 )
 
 // The daily view cap belongs to the account, not to the sweep: an on-demand

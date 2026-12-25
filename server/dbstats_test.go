@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"jacred/app"
-	"jacred/filedb"
+	"jacorange/app"
+	"jacorange/filedb"
 )
 
 // countingStore is a Storage whose only real method is StorageStats: it counts
@@ -30,7 +30,7 @@ func (c *countingStore) StorageStats(ctx context.Context) (filedb.StorageStats, 
 	return filedb.StorageStats{
 		Backend:    "postgresql",
 		Version:    "18.0",
-		Database:   "jacred",
+		Database:   "jacorange",
 		Torrents:   410875,
 		Sources:    428385,
 		Bytes:      829_000_000,

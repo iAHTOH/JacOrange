@@ -10,8 +10,8 @@ import (
 
 	"github.com/anacrolix/dht/v2"
 
-	"jacred/app"
-	"jacred/internal/p2p"
+	"jacorange/app"
+	"jacorange/internal/p2p"
 )
 
 // p2pTestStore is the smallest Store the engine accepts: the admin endpoints
