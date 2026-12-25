@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -59,6 +60,8 @@ type Node struct {
 	inbound     atomic.Int64
 	inboundLast atomic.Int64 // unix nanos
 	inboundHash atomic.Int64 // get_peers/announce_peer queries seen
+
+	routing routingFile
 
 	started time.Time
 }
@@ -121,6 +124,7 @@ func New(cfg Config) (*Node, error) {
 		cfg:      cfg,
 		logf:     logf,
 		stateDir: stateDir,
+		routing:  routingFile{path: routingTablePath(cfg.Settings, stateDir)},
 		peers:    newPeerCache(cfg.Settings.CacheSize(), 2*time.Hour),
 		known:    newKnownSet(),
 		started:  time.Now(),
@@ -465,27 +469,45 @@ func (n *Node) lookupPeers(ctx context.Context, hash [20]byte, budget time.Durat
 }
 
 // routingPath is where the DHT routing table lives between restarts.
-func (n *Node) routingPath() string {
-	if v := strings.TrimSpace(n.cfg.Settings.RoutingFile); v != "" {
+func routingTablePath(settings app.P2PSettings, stateDir string) string {
+	if v := strings.TrimSpace(settings.RoutingFile); v != "" {
 		return v
 	}
-	return filepath.Join(n.stateDir, "dht_routing.gob")
+	return filepath.Join(stateDir, "dht_routing.gob")
 }
+
+func (n *Node) routingPath() string { return n.routing.path }
 
 func (n *Node) saveRouting() {
 	nodes := n.srv.Nodes()
 	if len(nodes) == 0 {
 		return
 	}
-	path := n.routingPath()
-	tmp := path + ".tmp"
+	if err := n.routing.save(nodes); err != nil {
+		n.logf("p2p: save routing: %v", err)
+	}
+}
+
+// routingFile is the persisted DHT routing table. The periodic saver and the
+// shutdown both write it, and they share one temp name, so the writes are
+// serialized here: without that the second rename lost the file the first had
+// just written, and every stop of the node logged "no such file or directory".
+//
+// The replacement itself is atomic: a reader never sees a half-written table
+// and a crash mid-write leaves the old one in place.
+type routingFile struct {
+	mu   sync.Mutex
+	path string
+}
+
+func (f *routingFile) save(nodes []krpc.NodeInfo) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	tmp := f.path + ".tmp"
 	if err := dht.WriteNodesToFile(nodes, tmp); err != nil {
-		n.logf("p2p: save routing: %v", err)
-		return
+		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		n.logf("p2p: save routing: %v", err)
-	}
+	return os.Rename(tmp, f.path)
 }
 
 func (n *Node) restoreRouting() {

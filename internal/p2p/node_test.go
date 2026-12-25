@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/anacrolix/dht/v2"
+	"github.com/anacrolix/dht/v2/krpc"
 	"github.com/anacrolix/torrent/metainfo"
 
 	"jacred/app"
@@ -182,5 +186,46 @@ func TestNodeCloseIsIdempotent(t *testing.T) {
 	}
 	if err := n.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
+	}
+}
+
+// The periodic routing save and the shutdown save share one temp file name.
+// On a reload they fire back to back, and the second rename lost the file the
+// first one had just written — logged as "no such file or directory" on every
+// stop of the node.
+func TestRoutingFileConcurrentSaves(t *testing.T) {
+	dir := t.TempDir()
+	rf := routingFile{path: filepath.Join(dir, "dht_routing.gob")}
+	nodes := []krpc.NodeInfo{{Addr: krpc.NodeAddr{IP: net.IPv4(203, 0, 113, 9), Port: 6881}}}
+
+	var wg sync.WaitGroup
+	errs := make([]error, 16)
+	for i := range errs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = rf.save(nodes)
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("save #%d: %v", i, err)
+		}
+	}
+	if _, err := os.Stat(rf.path); err != nil {
+		t.Fatalf("routing file missing: %v", err)
+	}
+	if _, err := os.Stat(rf.path + ".tmp"); !os.IsNotExist(err) {
+		t.Fatalf("temp file left behind: %v", err)
+	}
+}
+
+// A save that cannot write must report an error instead of hiding it: the
+// path is the operator's, and a typo in routing_file has to be visible.
+func TestRoutingFileSaveReportsBadPath(t *testing.T) {
+	rf := routingFile{path: filepath.Join(t.TempDir(), "no-such-dir", "dht_routing.gob")}
+	if err := rf.save(nil); err == nil {
+		t.Fatal("save into a missing directory reported success")
 	}
 }
