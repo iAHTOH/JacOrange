@@ -73,24 +73,29 @@
 }
 
 :root.dark {
+  /* Every ramp runs pale (50) → deep (950), in both themes alike: the pages
+     read 50-400 as text ("dark:text-indigo-100" is the heading of the database
+     card), 500-700 as the accent, and 800-950 as a tinted panel or border. An
+     inverted low end — 100 as a near-black fill — makes those headings the same
+     colour as the card they sit on. */
   /* surfaces: #0d0503 page · #120805 panel · #191b1c card · #1d1410 hint */
-  --c-gray-50: 244 236 220; --c-gray-100: 223 206 180; --c-gray-200: 205 185 154; --c-gray-300: 189 167 137; --c-gray-400: 163 144 116; --c-gray-500: 138 122 99; --c-gray-600: 82 57 42; --c-gray-700: 58 36 23; --c-gray-800: 38 29 23; --c-gray-900: 25 27 28; --c-gray-950: 13 5 3;
+  --c-gray-50: 246 238 222; --c-gray-100: 230 216 192; --c-gray-200: 214 197 170; --c-gray-300: 194 175 145; --c-gray-400: 172 153 124; --c-gray-500: 150 133 108; --c-gray-600: 82 57 42; --c-gray-700: 58 36 23; --c-gray-800: 38 29 23; --c-gray-900: 25 27 28; --c-gray-950: 13 5 3;
   /* blue is the interactive colour → the EOPDS accent #f15a23, hover #df460e */
-  --c-blue-50: 29 20 16; --c-blue-100: 255 217 201; --c-blue-200: 255 199 174; --c-blue-300: 255 181 154; --c-blue-400: 241 90 35; --c-blue-500: 241 90 35; --c-blue-600: 241 90 35; --c-blue-700: 223 70 14; --c-blue-800: 184 61 12; --c-blue-900: 58 28 16; --c-blue-950: 42 20 16;
+  --c-blue-50: 255 233 224; --c-blue-100: 255 217 201; --c-blue-200: 255 199 174; --c-blue-300: 255 181 154; --c-blue-400: 245 131 90; --c-blue-500: 241 90 35; --c-blue-600: 232 80 27; --c-blue-700: 223 70 14; --c-blue-800: 184 61 12; --c-blue-900: 122 45 22; --c-blue-950: 42 20 16;
   /* second stop of the headings' blue→cyan gradient: orange → amber */
-  --c-cyan-50: 29 20 16; --c-cyan-100: 42 24 16; --c-cyan-200: 74 42 20; --c-cyan-300: 255 207 174; --c-cyan-400: 240 163 65; --c-cyan-500: 232 144 47; --c-cyan-600: 201 116 32; --c-cyan-700: 162 90 24; --c-cyan-800: 127 70 20; --c-cyan-900: 53 32 15; --c-cyan-950: 42 24 16;
-  --c-indigo-50: 29 20 16; --c-indigo-100: 42 20 16; --c-indigo-200: 74 35 21; --c-indigo-300: 255 181 154; --c-indigo-400: 245 131 90; --c-indigo-500: 241 90 35; --c-indigo-600: 241 90 35; --c-indigo-700: 223 70 14; --c-indigo-800: 184 61 12; --c-indigo-900: 58 28 16; --c-indigo-950: 42 20 16;
+  --c-cyan-50: 255 240 226; --c-cyan-100: 255 228 203; --c-cyan-200: 255 214 176; --c-cyan-300: 250 196 143; --c-cyan-400: 240 163 65; --c-cyan-500: 226 140 47; --c-cyan-600: 201 116 32; --c-cyan-700: 162 90 24; --c-cyan-800: 127 70 20; --c-cyan-900: 66 40 20; --c-cyan-950: 42 24 16;
+  --c-indigo-50: 255 233 224; --c-indigo-100: 255 217 201; --c-indigo-200: 255 199 174; --c-indigo-300: 255 181 154; --c-indigo-400: 245 131 90; --c-indigo-500: 241 90 35; --c-indigo-600: 232 80 27; --c-indigo-700: 223 70 14; --c-indigo-800: 184 61 12; --c-indigo-900: 122 45 22; --c-indigo-950: 42 20 16;
   /* alerts: EOPDS alert-text #ffb59a on alert-bg #2a1410, border #7a2d16 */
-  --c-red-50: 29 15 12; --c-red-100: 42 20 16; --c-red-200: 58 26 18; --c-red-300: 255 181 154; --c-red-400: 245 154 128; --c-red-500: 239 122 90; --c-red-600: 212 86 58; --c-red-700: 168 68 42; --c-red-800: 122 45 22; --c-red-900: 74 28 20; --c-red-950: 42 20 16;
+  --c-red-50: 255 234 227; --c-red-100: 255 217 206; --c-red-200: 255 199 184; --c-red-300: 255 181 160; --c-red-400: 245 154 128; --c-red-500: 239 122 90; --c-red-600: 212 86 58; --c-red-700: 168 68 42; --c-red-800: 122 45 22; --c-red-900: 74 28 20; --c-red-950: 42 20 16;
   /* success: EOPDS #7fce85 */
-  --c-green-50: 19 32 21; --c-green-100: 23 37 26; --c-green-200: 31 58 37; --c-green-300: 168 221 172; --c-green-400: 127 206 133; --c-green-500: 98 185 108; --c-green-600: 79 158 87; --c-green-700: 61 125 69; --c-green-800: 44 94 52; --c-green-900: 26 44 28; --c-green-950: 20 32 20;
-  --c-emerald-50: 19 32 21; --c-emerald-100: 23 37 26; --c-emerald-200: 31 58 37; --c-emerald-300: 168 221 172; --c-emerald-400: 127 206 133; --c-emerald-500: 98 185 108; --c-emerald-600: 79 158 87; --c-emerald-700: 61 125 69; --c-emerald-800: 44 94 52; --c-emerald-900: 26 44 28; --c-emerald-950: 20 32 20;
+  --c-green-50: 236 250 237; --c-green-100: 214 240 216; --c-green-200: 189 229 193; --c-green-300: 168 221 172; --c-green-400: 127 206 133; --c-green-500: 98 185 108; --c-green-600: 79 158 87; --c-green-700: 61 125 69; --c-green-800: 44 94 52; --c-green-900: 26 44 28; --c-green-950: 20 32 20;
+  --c-emerald-50: 236 250 237; --c-emerald-100: 214 240 216; --c-emerald-200: 189 229 193; --c-emerald-300: 168 221 172; --c-emerald-400: 127 206 133; --c-emerald-500: 98 185 108; --c-emerald-600: 79 158 87; --c-emerald-700: 61 125 69; --c-emerald-800: 44 94 52; --c-emerald-900: 26 44 28; --c-emerald-950: 20 32 20;
   /* warnings and stars: EOPDS star-fill #cf6a30 */
-  --c-amber-50: 29 20 16; --c-amber-100: 42 26 16; --c-amber-200: 58 37 20; --c-amber-300: 240 192 136; --c-amber-400: 232 162 92; --c-amber-500: 217 130 46; --c-amber-600: 207 106 48; --c-amber-700: 168 83 34; --c-amber-800: 122 61 26; --c-amber-900: 58 32 16; --c-amber-950: 36 20 8;
-  --c-yellow-50: 29 20 16; --c-yellow-100: 42 26 16; --c-yellow-200: 58 37 20; --c-yellow-300: 240 192 136; --c-yellow-400: 232 162 92; --c-yellow-500: 217 130 46; --c-yellow-600: 207 106 48; --c-yellow-700: 168 83 34; --c-yellow-800: 122 61 26; --c-yellow-900: 58 32 16; --c-yellow-950: 36 20 8;
-  --c-orange-50: 29 20 16; --c-orange-100: 42 20 16; --c-orange-200: 74 35 21; --c-orange-300: 255 181 154; --c-orange-400: 245 131 90; --c-orange-500: 241 90 35; --c-orange-600: 241 90 35; --c-orange-700: 223 70 14; --c-orange-800: 184 61 12; --c-orange-900: 58 28 16; --c-orange-950: 42 20 16;
-  --c-violet-50: 29 20 16; --c-violet-100: 42 20 16; --c-violet-200: 74 35 21; --c-violet-300: 255 181 154; --c-violet-400: 245 131 90; --c-violet-500: 241 90 35; --c-violet-600: 241 90 35; --c-violet-700: 223 70 14; --c-violet-800: 184 61 12; --c-violet-900: 58 28 16; --c-violet-950: 42 20 16;
-  --c-purple-50: 29 20 16; --c-purple-100: 42 26 16; --c-purple-200: 58 37 20; --c-purple-300: 240 192 136; --c-purple-400: 232 162 92; --c-purple-500: 217 130 46; --c-purple-600: 207 106 48; --c-purple-700: 168 83 34; --c-purple-800: 122 61 26; --c-purple-900: 58 32 16; --c-purple-950: 36 20 8;
+  --c-amber-50: 255 241 226; --c-amber-100: 255 228 203; --c-amber-200: 252 213 176; --c-amber-300: 245 194 137; --c-amber-400: 232 162 92; --c-amber-500: 217 130 46; --c-amber-600: 200 112 40; --c-amber-700: 168 83 34; --c-amber-800: 122 61 26; --c-amber-900: 58 32 16; --c-amber-950: 36 20 8;
+  --c-yellow-50: 255 241 226; --c-yellow-100: 255 228 203; --c-yellow-200: 252 213 176; --c-yellow-300: 245 194 137; --c-yellow-400: 232 162 92; --c-yellow-500: 217 130 46; --c-yellow-600: 200 112 40; --c-yellow-700: 168 83 34; --c-yellow-800: 122 61 26; --c-yellow-900: 58 32 16; --c-yellow-950: 36 20 8;
+  --c-orange-50: 255 233 224; --c-orange-100: 255 217 201; --c-orange-200: 255 199 174; --c-orange-300: 255 181 154; --c-orange-400: 245 131 90; --c-orange-500: 241 90 35; --c-orange-600: 232 80 27; --c-orange-700: 223 70 14; --c-orange-800: 184 61 12; --c-orange-900: 122 45 22; --c-orange-950: 42 20 16;
+  --c-violet-50: 255 233 224; --c-violet-100: 255 217 201; --c-violet-200: 255 199 174; --c-violet-300: 255 181 154; --c-violet-400: 245 131 90; --c-violet-500: 241 90 35; --c-violet-600: 232 80 27; --c-violet-700: 223 70 14; --c-violet-800: 184 61 12; --c-violet-900: 122 45 22; --c-violet-950: 42 20 16;
+  --c-purple-50: 255 241 226; --c-purple-100: 255 228 203; --c-purple-200: 252 213 176; --c-purple-300: 245 194 137; --c-purple-400: 232 162 92; --c-purple-500: 217 130 46; --c-purple-600: 200 112 40; --c-purple-700: 168 83 34; --c-purple-800: 122 61 26; --c-purple-900: 58 32 16; --c-purple-950: 36 20 8;
 }
 
 /* --------------------------------------------------------------- tokens --

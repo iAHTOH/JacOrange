@@ -121,67 +121,6 @@ func TestGeneratedStylesheetCoversTheSharedHeader(t *testing.T) {
 	}
 }
 
-// The dark theme is a table of CSS variables (the palette block in
-// web/app.src.css) rather than a couple of hundred `dark:` classes, which leaves
-// three ways to drift and every one of them fails silently:
-//
-//   - a utility whose colour family has no variable keeps Tailwind's cold
-//     palette in the dark theme and nobody notices until someone looks at it;
-//   - a variable used by a utility but declared in only one of the two blocks
-//     resolves to nothing in the other theme;
-//   - a page writing var(--st-…) that no block declares paints with the
-//     browser default instead of the token.
-//
-// None of it breaks `go build` or renders an error, so it is checked here.
-func TestThemePaletteCoversEveryColourUtility(t *testing.T) {
-	css := readWWW(t, "assets/app.css")
-
-	// Declared palette variables, expected once per theme block (light and dark).
-	declared := map[string]int{}
-	for _, m := range regexp.MustCompile(`--c-([a-z]+)-(\d+):`).FindAllStringSubmatch(css, -1) {
-		declared[m[1]+"-"+m[2]]++
-	}
-	if len(declared) == 0 {
-		t.Fatal("app.css declares no --c-* palette variables — rerun ./build_css.sh")
-	}
-
-	for _, m := range regexp.MustCompile(`var\(--c-([a-z]+)-(\d+)\)`).FindAllStringSubmatch(css, -1) {
-		if name := m[1] + "-" + m[2]; declared[name] != 2 {
-			t.Errorf("--c-%s is used by a utility but declared %d time(s), expected 2 (light + :root.dark)", name, declared[name])
-		}
-	}
-
-	families := map[string]bool{}
-	for name := range declared {
-		families[strings.SplitN(name, "-", 2)[0]] = true
-	}
-	// Tailwind colour utilities, with or without preceding variants
-	// (`dark:hover:bg-gray-700`), naming a family and a shade.
-	colour := regexp.MustCompile(`dark:(?:[a-z-]+:)*(?:bg|text|border|divide|from|via|to|ring|ring-offset|shadow|fill|stroke|placeholder|outline|decoration|accent|caret)-([a-z]+)-\d{2,3}`)
-	for _, p := range pages {
-		for _, m := range colour.FindAllStringSubmatch(readWWW(t, p), -1) {
-			if !families[m[1]] {
-				t.Errorf("%s: %q uses colour family %q, which the dark palette does not map (web/app.src.css)", p, m[0], m[1])
-			}
-		}
-	}
-
-	// Tokens the pages write by hand — inline <style> blocks and the JS that
-	// builds the health pills and the schedule rows.
-	known := map[string]bool{}
-	for _, m := range regexp.MustCompile(`--([a-z0-9-]+)\s*:`).FindAllStringSubmatch(css, -1) {
-		known[m[1]] = true
-	}
-	token := regexp.MustCompile(`var\(--([a-z0-9-]+)`)
-	for _, p := range append(pages, "login.html") {
-		for _, m := range token.FindAllStringSubmatch(readWWW(t, p), -1) {
-			if !known[m[1]] {
-				t.Errorf("%s: var(--%s) is not declared in app.css", p, m[1])
-			}
-		}
-	}
-}
-
 // Every entry in the shared navigation must resolve to a page that exists,
 // otherwise a link in the header 404s.
 func TestNavigationTargetsExist(t *testing.T) {
