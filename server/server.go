@@ -49,6 +49,8 @@ import (
 	"jacorange/cron/viruseproject"
 	"sync"
 
+	selfupdater "github.com/iAHTOH/go-selfupdater"
+
 	"jacorange/core"
 	"jacorange/filedb"
 	"jacorange/internal/p2p"
@@ -151,6 +153,19 @@ type Server struct {
 	// give in-flight stats generation a chance to finish writing
 	// stats.json before the binary exits.
 	bgWG sync.WaitGroup
+
+	// Self-update (OTA), see update.go / update_docker.go. updater is rebuilt
+	// by syncUpdater when the settings baked into it change (prerelease,
+	// github_token), so the cached status is handed over via updTransferred.
+	updMu          sync.RWMutex
+	updater        *selfupdater.Updater
+	updSig         string
+	updCheckedAt   time.Time
+	updFailed      string
+	updTransferred selfupdater.Status
+	// otaMu serializes Docker OTA operations: held from the start until the
+	// helper finishes (or, after `prepared`, until the process is replaced).
+	otaMu sync.Mutex
 }
 
 // jobLimitsFor is the watchdog policy this server applies to a cron op.
@@ -182,7 +197,9 @@ func New(cfg app.Config, db filedb.Storage, tracksDB *tracks.DB, wwwroot string)
 		tracksDB = tracks.New("Data")
 		_ = tracksDB.Load()
 	}
-	return &Server{Config: cfg, DB: db, WWWRoot: wwwroot, Version: buildVersion(), KnabenParser: knaben.New(cfg, db), AnidubParser: anidub.New(cfg, db), AnilibertyParser: aniliberty.New(cfg, db), AnimelayerParser: animelayer.New(cfg, db), AnistarParser: anistar.New(cfg, db, "Data"), AnifilmParser: anifilm.New(cfg, db, "Data"), BitruParser: bitru.New(cfg, db, "Data"), BitruAPIParser: bitruapi.New(cfg, db, "Data"), RutorParser: rutor.New(cfg, db, "Data"), MegapeerParser: megapeer.New(cfg, db), TorrentByParser: torrentby.New(cfg, db, "Data"), NNMClubParser: nnmclub.New(cfg, db, "Data"), LostfilmParser: lostfilm.New(cfg, db), RutrackerParser: rutracker.New(cfg, db, "Data"), KinozalParser: kinozal.New(cfg, db, "Data"), TolokaParser: toloka.New(cfg, db, "Data"), SelezenParser: selezen.New(cfg, db, "Data"), LeproductionParser: leproduction.New(cfg, db, "Data"), MazepaParser: mazepa.New(cfg, db, "Data"), KorsarsParser: korsars.New(cfg, db, "Data"), UltradoxParser: ultradox.New(cfg, db, "Data"), ViruseprojectParser: viruseproject.New(cfg, db, "Data"), AnibelkaParser: anibelka.New(cfg, db, "Data"), SubsPleaseParser: subsplease.New(cfg, db, "Data"), RudubParser: rudub.New(cfg, db, "Data"), TracksDB: tracksDB, Runs: newRunStore(db.DataDirPath()), cache: newSearchCache(5*time.Minute, 10000)}
+	s := &Server{Config: cfg, DB: db, WWWRoot: wwwroot, Version: buildVersion(), KnabenParser: knaben.New(cfg, db), AnidubParser: anidub.New(cfg, db), AnilibertyParser: aniliberty.New(cfg, db), AnimelayerParser: animelayer.New(cfg, db), AnistarParser: anistar.New(cfg, db, "Data"), AnifilmParser: anifilm.New(cfg, db, "Data"), BitruParser: bitru.New(cfg, db, "Data"), BitruAPIParser: bitruapi.New(cfg, db, "Data"), RutorParser: rutor.New(cfg, db, "Data"), MegapeerParser: megapeer.New(cfg, db), TorrentByParser: torrentby.New(cfg, db, "Data"), NNMClubParser: nnmclub.New(cfg, db, "Data"), LostfilmParser: lostfilm.New(cfg, db), RutrackerParser: rutracker.New(cfg, db, "Data"), KinozalParser: kinozal.New(cfg, db, "Data"), TolokaParser: toloka.New(cfg, db, "Data"), SelezenParser: selezen.New(cfg, db, "Data"), LeproductionParser: leproduction.New(cfg, db, "Data"), MazepaParser: mazepa.New(cfg, db, "Data"), KorsarsParser: korsars.New(cfg, db, "Data"), UltradoxParser: ultradox.New(cfg, db, "Data"), ViruseprojectParser: viruseproject.New(cfg, db, "Data"), AnibelkaParser: anibelka.New(cfg, db, "Data"), SubsPleaseParser: subsplease.New(cfg, db, "Data"), RudubParser: rudub.New(cfg, db, "Data"), TracksDB: tracksDB, Runs: newRunStore(db.DataDirPath()), cache: newSearchCache(5*time.Minute, 10000)}
+	s.initUpdater()
+	return s
 }
 
 // GetConfig returns a thread-safe copy of the current config.
@@ -200,6 +217,10 @@ func (s *Server) UpdateConfig(cfg app.Config) {
 	s.cfgMu.Unlock()
 
 	s.DB.SetConfig(cfg)
+
+	// Самообновление: остальные поля update читаются на лету из конфига,
+	// а prerelease и github_token вшиты в апдейтер — пересобираем при смене.
+	s.syncUpdater(cfg.Update)
 
 	s.KnabenParser.Config = cfg
 	s.KnabenParser.Fetcher.UpdateConfig(cfg)
@@ -318,6 +339,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/cf-domains", s.handleAdminCFDomains)
 	mux.HandleFunc("/admin/backup", s.handleAdminBackup)
 	mux.HandleFunc("/admin/backup/restore", s.handleAdminBackupRestore)
+	// Self-update (OTA): статус, проверка релиза, применение. Как и прочие
+	// /admin/*, локальные только — middleware режет их по IP (isLocalOnlyPath).
+	mux.HandleFunc("/admin/update", s.handleAdminUpdateStatus)
+	mux.HandleFunc("/admin/update/check", s.handleAdminUpdateCheck)
+	mux.HandleFunc("/admin/update/apply", s.handleAdminUpdateApply)
 
 	// pprof: live heap/goroutine/CPU profiling. Routes are gated by the
 	// middleware's local-only check (see isLocalOnlyPath: "/debug/") and by

@@ -243,6 +243,55 @@ Megapeer:
 
 If a previously-flagged site stops using CF, either wait 30 days or `curl -X DELETE 'http://127.0.0.1:9117/admin/cf-domains?domain=megapeer.vip'`. A circuit breaker also puts a domain into a 3-minute cooldown after a flaresolverr solve failure to prevent retry storms.
 
+### Self-Update (OTA)
+
+jacorange can update itself from the GitHub releases of `iAHTOH/JacOrange`. Once
+per `check_interval` it asks the GitHub API for the latest tag, compares it with
+the version stamped into the binary (`server.Version`, set by `build_all.sh`)
+and shows the result on the settings page. The downloaded asset
+(`jacorange-<os>-<arch>`) is verified against `checksums.txt` of the same
+release before anything is replaced.
+
+How an update is applied depends on where the process runs:
+
+* **In a container with `/var/run/docker.sock`** (Docker OTA): a short-lived
+  helper container runs `docker compose pull` and `docker compose up -d
+  --no-deps <service>` for the compose service the running container belongs
+  to. Docker recreates the container and the process comes back on the new
+  image. Requires an image from a registry (a locally built `jacorange:local`
+  has nothing to pull) and the socket reachable by the container user, e.g.
+  `group_add: ["<docker gid>"]`. The compose project directory and `/data` must
+  be bind mounts — the helper reads the compose file by its host path and
+  reports progress through `/data/.ota-status`.
+* **On a host** (binary): the executable is replaced in place and the process
+  re-executes itself (same PID, systemd sees no restart).
+* **In a container without the socket**: nothing to replace — the panel only
+  reports that a newer version exists.
+
+```yaml
+update:
+  enable: true             # periodic background check; off = only the "Проверить" button
+  check_interval: 6h       # pause between checks ("6h", "30m"); < 1m is clamped to 1m
+  prerelease: false        # also consider alpha/beta/rc releases
+  github_token: ""         # raises the 60 req/h anonymous GitHub API limit; hidden from SafeConfigJSON
+  docker: true             # allow Docker OTA through /var/run/docker.sock
+  auto: false              # install without asking, in the 03:00–05:00 window; a failed version is not retried
+```
+
+Endpoints (local requests only, like every `/admin/*`):
+
+| Endpoint | Description |
+|---|---|
+| `GET /admin/update` | Updater status: versions, `update_available`, changelog, `update_mode` (`docker` / `binary` / `container`), `ota.phase` |
+| `POST /admin/update/check` | Ask GitHub now; answers with the updater status JSON |
+| `POST /admin/update/apply` | Start the update: `202 {"status":"restarting","mode":"docker"}` for Docker OTA, or the binary swap; errors come back as `{"error":"no_update"\|"in_container"\|"not_writable"\|"local_image"\|"no_docker"\|"busy"}` |
+
+```bash
+curl "http://127.0.0.1:9117/admin/update"
+curl -X POST "http://127.0.0.1:9117/admin/update/check"
+curl -X POST "http://127.0.0.1:9117/admin/update/apply"
+```
+
 ### Evercache (In-Memory Bucket Cache)
 
 Keeps recently opened buckets in RAM to reduce disk reads on repeated searches.

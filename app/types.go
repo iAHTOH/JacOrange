@@ -122,6 +122,73 @@ type FlareSolverrSettings struct {
 // DHT traffic of a home connection for a day.
 const DefaultMaxPeersCache = 500000
 
+// UpdateSettings configures self-update (OTA). Releases come from the GitHub
+// releases of UpdateRepoOwner/UpdateRepoName; the asset for the running
+// platform is `jacorange-<os>-<arch>`, published by the release workflow
+// together with `checksums.txt` — the only validator the updater accepts.
+//
+// Applying an update takes one of two paths, and the environment picks it:
+//   - in a container with a mounted Docker socket — the new image is pulled
+//     and the compose service is recreated by a short-lived helper container
+//     (Docker OTA); the process that comes up runs the new image;
+//   - on a host — the running executable is replaced and the process
+//     re-executes itself (exec(2)), so a systemd unit sees no restart.
+//
+// In a container without the socket there is nothing to replace, and the
+// panel only reports that a newer version exists.
+type UpdateSettings struct {
+	// Enable turns the periodic release check on. The manual "Проверить"
+	// button works regardless.
+	Enable bool `json:"enable"`
+	// CheckInterval is the pause between background checks ("6h", "30m").
+	// Read live, so a change takes effect without a restart.
+	CheckInterval string `json:"check_interval"`
+	// Prerelease also considers alpha/beta/rc releases.
+	Prerelease bool `json:"prerelease"`
+	// GitHubToken is an optional personal access token. The anonymous GitHub
+	// API allows 60 requests per hour per IP; a token raises that and is
+	// required for a private fork.
+	GitHubToken string `json:"github_token"`
+	// Docker allows applying an update in a container through the Docker
+	// socket. Off — the app only reports the available version.
+	Docker bool `json:"docker"`
+	// Auto applies a new release without asking, inside the nightly window
+	// (03:00–05:00 by the container's local time). A version that already
+	// failed is not retried.
+	Auto bool `json:"auto"`
+}
+
+const (
+	// UpdateRepoOwner / UpdateRepoName identify the GitHub repository whose
+	// releases are the update source. Constants on purpose: the downloaded
+	// binary is verified against the checksums of the same release, and a
+	// configurable repository would turn a config field into a way to run
+	// arbitrary code.
+	UpdateRepoOwner = "iAHTOH"
+	UpdateRepoName  = "JacOrange"
+
+	// DefaultUpdateCheckInterval is the pause between background checks used
+	// when check_interval is absent or unparsable. Six hours sits well inside
+	// the anonymous GitHub API quota (60/h) and is frequent enough that a
+	// fresh release shows up the same day.
+	DefaultUpdateCheckInterval = 6 * time.Hour
+)
+
+// Interval is the effective pause between background checks: an absent or
+// unparsable value falls back to DefaultUpdateCheckInterval, and anything under
+// a minute is clamped — a tighter poll would only burn the GitHub API quota
+// without learning about a release any sooner.
+func (s UpdateSettings) Interval() time.Duration {
+	d, err := time.ParseDuration(strings.TrimSpace(s.CheckInterval))
+	if err != nil || d <= 0 {
+		return DefaultUpdateCheckInterval
+	}
+	if d < time.Minute {
+		return time.Minute
+	}
+	return d
+}
+
 // P2PSettings turns on the hybrid jacorange node: the local DHT participant and
 // the metadata spider that feed the same PostgreSQL table the trackers write
 // to, so a torrent no tracker ever handed us can still be found by info-hash,
@@ -447,6 +514,7 @@ type Config struct {
 	LiveSearch          LiveSearchSettings   `json:"livesearch"`      // On-demand tracker search for queries the index does not hold
 	FlareSolverr        FlareSolverrSettings `json:"flaresolverr"`    // External Byparr / FlareSolverr service
 	FlareSolverrGo      FlareSolverrGoConfig `json:"flaresolverr_go"` // Deprecated: embedded browser settings, ignored
+	Update              UpdateSettings       `json:"update"`          // Self-update (OTA) from GitHub releases
 	Rutor               TrackerSettings      `json:"Rutor"`
 	Megapeer            TrackerSettings      `json:"Megapeer"`
 	TorrentBy           TrackerSettings      `json:"TorrentBy"`
@@ -507,6 +575,7 @@ func DefaultConfig() Config {
 		Postgres:            PostgresSettings{Enable: false, MaxConns: 15},
 		LiveSearch:          LiveSearchSettings{Enable: false, TimeoutMs: DefaultLiveSearchTimeoutMs, CacheSeconds: DefaultLiveSearchCacheSeconds},
 		FlareSolverr:        FlareSolverrSettings{Enable: true, URL: DefaultFlareSolverrURL, MaxTimeout: DefaultFlareSolverrMaxTimeout},
+		Update:              UpdateSettings{Enable: true, CheckInterval: DefaultUpdateCheckInterval.String(), Docker: true},
 		Rutor:               TrackerSettings{Host: "https://rutor.is", ReqMinute: 8, ParseDelay: 7000},
 		Megapeer:            TrackerSettings{Host: "https://megapeer.vip", ReqMinute: 8, ParseDelay: 7000},
 		TorrentBy:           TrackerSettings{Host: "https://torrent.by", ReqMinute: 8, ParseDelay: 7000, InsecureSkipVerify: true},

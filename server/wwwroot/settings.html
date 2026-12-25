@@ -386,6 +386,67 @@
           </div>
         </details>
 
+        <!-- Самообновление (OTA) из GitHub Releases -->
+        <details class="section">
+          <summary>
+            <span>update — самообновление из GitHub Releases</span>
+            <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
+          </summary>
+          <div class="body space-y-4">
+            <p class="text-sm text-gray-500 dark:text-gray-400">
+              jacorange раз в <code>check_interval</code> спрашивает релизы
+              <code>iAHTOH/JacOrange</code> на GitHub и сравнивает тег с версией сборки.
+              Скачанный файл сверяется с <code>checksums.txt</code> того же релиза.
+              В контейнере с смонтированным <code>/var/run/docker.sock</code> обновление
+              идёт через Docker: helper тянет новый образ и пересоздаёт compose-сервис.
+              На хосте бинарник заменяется на месте, процесс перезапускается сам.
+              В контейнере без сокета остаётся только уведомление.
+            </p>
+            <div class="grid-fields">
+              <div class="checkbox-row">
+                <input type="checkbox" id="cb_up_enable" data-path="update.enable" data-default="true"/>
+                <label for="cb_up_enable" title="Выключено — фоновая проверка не идёт, панель узнает о релизе только по кнопке «Проверить».">enable — проверять релизы в фоне</label>
+              </div>
+              <div>
+                <label class="field-label" title="Пауза между фоновыми проверками, формат Go: 6h, 30m. Меньше минуты прижимается к минуте — это квота GitHub API.">check_interval</label>
+                <input class="field-input" data-path="update.check_interval" placeholder="6h"/>
+              </div>
+              <div class="checkbox-row">
+                <input type="checkbox" id="cb_up_pre" data-path="update.prerelease" data-default="false"/>
+                <label for="cb_up_pre" title="Учитывать alpha/beta/rc-релизы.">prerelease</label>
+              </div>
+              <div>
+                <label class="field-label" title="Токен GitHub: анонимно API даёт 60 запросов в час на IP, с токеном лимит выше. Нужен и для приватного форка.">github_token</label>
+                <input class="field-input" data-path="update.github_token" type="password" autocomplete="off" placeholder="необязательно"/>
+              </div>
+              <div class="checkbox-row">
+                <input type="checkbox" id="cb_up_docker" data-path="update.docker" data-default="true"/>
+                <label for="cb_up_docker" title="Разрешить пересоздание контейнера через Docker-сокет. Выключено — в контейнере остаётся только уведомление.">docker — обновлять контейнер (Docker OTA)</label>
+              </div>
+              <div class="checkbox-row">
+                <input type="checkbox" id="cb_up_auto" data-path="update.auto" data-default="false"/>
+                <label for="cb_up_auto" title="Устанавливать новый релиз без спроса, в окно 03:00–05:00 по локальному времени. Версия, на которой установка не удалась, не повторяется.">auto — ставить ночью без спроса (03:00–05:00)</label>
+              </div>
+            </div>
+
+            <div id="updatePanel" class="rounded-lg border border-gray-200 dark:border-gray-700 p-4 space-y-2">
+              <div id="updateStatusLine" class="text-sm text-gray-500 dark:text-gray-400">загрузка состояния…</div>
+              <div id="updateProgress" class="text-sm text-amber-600 dark:text-amber-400 hidden"></div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" id="updateCheckBtn"
+                  class="inline-flex items-center gap-1.5 px-4 h-9 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 text-sm font-medium transition-colors disabled:opacity-50">
+                  Проверить обновление
+                </button>
+                <button type="button" id="updateApplyBtn"
+                  class="hidden items-center gap-1.5 px-4 h-9 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
+                  Установить
+                </button>
+              </div>
+              <pre id="updateNotes" class="hidden text-xs bg-gray-100 dark:bg-gray-800 rounded-lg p-3 overflow-x-auto max-h-64"></pre>
+            </div>
+          </div>
+        </details>
+
         <!-- P2P: DHT + spider + BEP 44 federation -->
         <details class="section">
           <summary>
@@ -893,6 +954,175 @@
       });
 
 
+      // Самообновление: панель статуса и кнопки «Проверить» / «Установить».
+      // Живёт отдельно от формы: кнопки не сохраняют конфиг (для этого общая
+      // «Сохранить»), а применение пересоздаёт процесс — поэтому, пока идёт
+      // установка, страница опрашивает /admin/update и перезагружается, когда
+      // вернувшийся процесс сообщает уже новую версию.
+      const updLine = document.getElementById('updateStatusLine');
+      const updProgress = document.getElementById('updateProgress');
+      const updNotes = document.getElementById('updateNotes');
+      const updCheckBtn = document.getElementById('updateCheckBtn');
+      const updApplyBtn = document.getElementById('updateApplyBtn');
+      const UPD_PHASES = {
+        starting: 'подготовка обновления…',
+        pulling: 'загрузка нового образа…',
+        prepared: 'пересоздание контейнера…',
+        done: 'контейнер пересоздан'
+      };
+      let updPollTimer = null;
+      let updApplying = false;
+      let updStartVersion = '';
+      let updCurVersion = '';
+
+      function updFmtTime(iso) {
+        const d = new Date(iso);
+        return isNaN(d.getTime()) ? String(iso) : d.toLocaleString('ru-RU');
+      }
+
+      function renderUpdate(js) {
+        updCurVersion = js.current_version || '';
+        const cur = updCurVersion || '—';
+        const latest = js.latest_version || '';
+        let line = 'Текущая версия: <strong>' + escapeHtml(cur) + '</strong>';
+        if (js.update_available && latest) line += ' · доступна <strong>' + escapeHtml(latest) + '</strong>';
+        else if (latest) line += ' · последний релиз ' + escapeHtml(latest);
+        if (js.last_checked_at && !String(js.last_checked_at).startsWith('0001')) {
+          line += ' · проверено ' + escapeHtml(updFmtTime(js.last_checked_at));
+        }
+        if (!js.enabled) line += ' · <span class="text-amber-600 dark:text-amber-400">самообновление недоступно</span>';
+        else if (js.update_mode === 'container') line += ' · <span class="text-amber-600 dark:text-amber-400">в контейнере нет Docker-сокета: установка только вручную</span>';
+        if (js.last_error) line += '<div class="text-xs text-red-500 mt-1">' + escapeHtml(js.last_error) + '</div>';
+        updLine.innerHTML = line;
+
+        const ota = js.ota || {};
+        const phase = ota.phase || 'idle';
+        // «done» от прежнего запуска — это уже установленная версия, а не
+        // идущая операция: показываем прогресс только для активных фаз и для
+        // той установки, которую запустили мы сами.
+        const active = phase !== 'idle' && phase !== 'done' && phase !== 'failed' || (phase === 'done' && updApplying);
+        if (phase === 'failed') {
+          updProgress.textContent = 'ошибка обновления: ' + (ota.message || 'подробности в журнале контейнера');
+          updProgress.className = 'text-sm text-red-500';
+          updProgress.classList.remove('hidden');
+        } else if (active) {
+          updProgress.textContent = UPD_PHASES[phase] || phase;
+          updProgress.className = 'text-sm text-amber-600 dark:text-amber-400';
+          updProgress.classList.remove('hidden');
+        } else {
+          updProgress.classList.add('hidden');
+        }
+
+        const mode = js.update_mode || '';
+        const canApply = !!js.update_available && (mode === 'docker' || mode === 'binary');
+        updApplyBtn.dataset.mode = mode;
+        updApplyBtn.classList.toggle('hidden', !canApply);
+        updApplyBtn.classList.toggle('inline-flex', canApply);
+        updApplyBtn.disabled = updApplying;
+        if (canApply) {
+          updApplyBtn.textContent = mode === 'docker'
+            ? 'Обновить образ до ' + latest
+            : 'Установить ' + latest;
+        }
+
+        if (js.changelog) {
+          updNotes.textContent = js.changelog;
+          updNotes.classList.remove('hidden');
+        } else {
+          updNotes.classList.add('hidden');
+        }
+      }
+
+      function updPoll() {
+        clearTimeout(updPollTimer);
+        updPollTimer = setTimeout(loadUpdate, 2500);
+      }
+
+      async function loadUpdate() {
+        clearTimeout(updPollTimer);
+        try {
+          const r = await fetch('/admin/update');
+          const js = await r.json();
+          const running = js.current_version || '';
+          // Процесс уже на новой версии — установка завершена (работает и для
+          // Docker OTA, и для подмены бинарника: в обоих случаях версия в
+          // ответе меняется).
+          if (updApplying && updStartVersion && running && running !== updStartVersion) {
+            updApplying = false;
+            showToast('Обновление установлено: ' + running, 'success');
+            setTimeout(() => window.location.reload(), 800);
+            return;
+          }
+          renderUpdate(js);
+          const phase = (js.ota || {}).phase || 'idle';
+          if (updApplying) {
+            if (phase === 'failed') {
+              updApplying = false;
+              updCheckBtn.disabled = false;
+              showToast('Обновление не удалось', 'error');
+            } else {
+              updPoll();
+            }
+          } else if (phase === 'starting' || phase === 'pulling' || phase === 'prepared') {
+            // Операцию запустили из другой вкладки или до перезагрузки страницы.
+            updPoll();
+          }
+        } catch (e) {
+          if (updApplying) {
+            // Сервер перезапускается — ждём, пока поднимется.
+            updProgress.textContent = 'процесс перезапускается…';
+            updProgress.className = 'text-sm text-amber-600 dark:text-amber-400';
+            updProgress.classList.remove('hidden');
+            updPoll();
+          } else {
+            updLine.textContent = 'не удалось получить состояние: ' + e.message;
+          }
+        }
+      }
+
+      updCheckBtn.addEventListener('click', async () => {
+        updCheckBtn.disabled = true;
+        updLine.textContent = 'спрашиваю GitHub…';
+        try {
+          const r = await fetch('/admin/update/check', { method: 'POST' });
+          const js = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(js.error || ('HTTP ' + r.status));
+          showToast(js.update_available ? 'Есть обновление: ' + js.latest_version : 'Обновлений нет', 'success');
+        } catch (e) {
+          showToast('Проверка не удалась: ' + e.message, 'error');
+        } finally {
+          updCheckBtn.disabled = false;
+          await loadUpdate();
+        }
+      });
+
+      updApplyBtn.addEventListener('click', async () => {
+        const mode = updApplyBtn.dataset.mode || '';
+        const question = mode === 'docker'
+          ? 'Скачать новый образ и пересоздать контейнер?\n\nПриложение перезапустится на новой версии (обычно меньше минуты).'
+          : 'Скачать и установить обновление?\n\nПроцесс перезапустится на новой версии.';
+        if (!confirm(question)) return;
+        updApplying = true;
+        updStartVersion = updCurVersion;
+        updApplyBtn.disabled = true;
+        updCheckBtn.disabled = true;
+        try {
+          const r = await fetch('/admin/update/apply', { method: 'POST' });
+          const js = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(js.detail || js.error || ('HTTP ' + r.status));
+          updProgress.textContent = js.mode === 'docker' ? 'запущено обновление контейнера…' : 'обновление применено, процесс перезапускается…';
+          updProgress.className = 'text-sm text-amber-600 dark:text-amber-400';
+          updProgress.classList.remove('hidden');
+          updPoll();
+        } catch (e) {
+          updApplying = false;
+          updApplyBtn.disabled = false;
+          updCheckBtn.disabled = false;
+          showToast('Установка не удалась: ' + e.message, 'error');
+          await loadUpdate();
+        }
+      });
+
       // P2P panel: live status, the port check and the subscription table.
       // Independent of the config form: the form fields above save with the
       // rest of the settings, the peer table lives in PostgreSQL and is edited
@@ -1027,6 +1257,7 @@
 
       load();
       loadP2P();
+      loadUpdate();
     })();
   </script>
 </body>

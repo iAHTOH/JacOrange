@@ -157,6 +157,16 @@ func MarshalYAML(cfg Config) string {
 	}
 	b.WriteString("\n")
 
+	// Self-update (OTA) from GitHub releases.
+	b.WriteString("update:\n")
+	writeIndented(&b, 2, "enable", cfg.Update.Enable)
+	writeIndented(&b, 2, "check_interval", cfg.Update.CheckInterval)
+	writeIndented(&b, 2, "prerelease", cfg.Update.Prerelease)
+	writeIndented(&b, 2, "github_token", cfg.Update.GitHubToken)
+	writeIndented(&b, 2, "docker", cfg.Update.Docker)
+	writeIndented(&b, 2, "auto", cfg.Update.Auto)
+	b.WriteString("\n")
+
 	// Trackers (same order as types.go)
 	writeTracker(&b, "Rutor", cfg.Rutor)
 	writeTracker(&b, "Megapeer", cfg.Megapeer)

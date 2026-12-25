@@ -220,6 +220,10 @@ func main() {
 	go reloader.Run(ctx)
 
 	srv.Background(func() { srv.RunStatsLoop(ctx) })
+	// Самообновление (OTA): плановая проверка релизов GitHub и ночная
+	// автоустановка. Настройки читаются из конфига на каждом тике, поэтому
+	// переключатели в init.yaml и форме настроек применяются без перезапуска.
+	go srv.RunUpdateLoop(ctx)
 	srv.WarmDBStats(ctx)
 	go background.RunSyncCron(ctx, cfg, db)
 	go background.RunSyncSpidr(ctx, cfg, db)

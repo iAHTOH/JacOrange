@@ -241,6 +241,53 @@ Megapeer:
 
 Если ранее залаженный сайт перестал использовать CF — либо ждём 30 дней, либо `curl -X DELETE 'http://127.0.0.1:9117/admin/cf-domains?domain=megapeer.vip'`. Также есть circuit breaker: домен ставится в 3-минутный cooldown после неудачного flaresolverr-solve, чтобы не было retry-шторма.
 
+### Самообновление (OTA)
+
+jacorange умеет обновляться из релизов `iAHTOH/JacOrange` на GitHub: раз в
+`check_interval` спрашивает API, сравнивает тег с версией, вшитой в бинарник
+(`server.Version`, ставит `build_all.sh`), и показывает результат на странице
+настроек. Скачанный ассет (`jacorange-<os>-<arch>`) сверяется с `checksums.txt`
+того же релиза.
+
+Способ применения зависит от окружения:
+
+* **Контейнер с `/var/run/docker.sock`** (Docker OTA): helper-контейнер делает
+  `docker compose pull` и `docker compose up -d --no-deps <service>` для того
+  compose-сервиса, которому принадлежит наш контейнер; Docker пересоздаёт
+  контейнер, процесс поднимается уже на новом образе. Нужен образ из реестра
+  (локально собранный `jacorange:local` тянуть нечего) и доступ к сокету у
+  пользователя контейнера — например `group_add: ["<gid docker>"]`. Каталог
+  compose-проекта и `/data` должны быть bind-mount'ами: helper читает compose
+  по хостовому пути и пишет прогресс в `/data/.ota-status`.
+* **Хост** (бинарник): исполняемый файл заменяется на месте, процесс
+  перезапускает себя через exec(2) (PID тот же, systemd перезапуска не видит).
+* **Контейнер без сокета**: заменять нечего — панель только сообщает, что
+  доступна новая версия.
+
+```yaml
+update:
+  enable: true             # фоновая проверка; выключено — только кнопка «Проверить»
+  check_interval: 6h       # пауза между проверками ("6h", "30m"); меньше минуты прижимается к минуте
+  prerelease: false        # учитывать alpha/beta/rc
+  github_token: ""         # поднимает лимит GitHub API (60/час анонимно); скрыт из SafeConfigJSON
+  docker: true             # разрешить Docker OTA через /var/run/docker.sock
+  auto: false              # ставить без спроса в окне 03:00–05:00; неудачная версия не повторяется
+```
+
+Эндпоинты (только локальные запросы, как все `/admin/*`):
+
+| Эндпоинт | Назначение |
+|---|---|
+| `GET /admin/update` | Статус: версии, `update_available`, changelog, `update_mode` (`docker` / `binary` / `container`), `ota.phase` |
+| `POST /admin/update/check` | Спросить GitHub сейчас; в ответе — статус апдейтера |
+| `POST /admin/update/apply` | Запустить обновление: `202 {"status":"restarting","mode":"docker"}` для Docker OTA либо подмена бинарника; ошибки — `{"error":"no_update"\|"in_container"\|"not_writable"\|"local_image"\|"no_docker"\|"busy"}` |
+
+```bash
+curl "http://127.0.0.1:9117/admin/update"
+curl -X POST "http://127.0.0.1:9117/admin/update/check"
+curl -X POST "http://127.0.0.1:9117/admin/update/apply"
+```
+
 ### Поиск по запросу (livesearch)
 
 Индекс хранит только то, что уже прошёл парсинг. Клиент, спрашивающий тайтл,

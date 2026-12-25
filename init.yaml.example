@@ -165,6 +165,36 @@ flaresolverr:
   url: "http://flaresolverr:8191/v1"
   max_timeout: 90000
 
+# ── Self-update (OTA) ────────────────────────────────────────────────────────
+# Checks the GitHub releases of iAHTOH/JacOrange and offers (or installs) a
+# newer version. The downloaded binary is verified against checksums.txt of the
+# same release. Settings are read on every tick, so enable/check_interval/auto
+# changes apply without a restart; prerelease and github_token are baked into
+# the updater and rebuilt when they change.
+#
+#   enable         — periodic background check. Off: the panel only learns
+#                    about a release from the "Проверить" button.
+#   check_interval — pause between checks, Go duration ("6h", "30m"); anything
+#                    under a minute is clamped to a minute (GitHub API quota).
+#   prerelease     — also consider alpha/beta/rc releases.
+#   github_token   — optional token: raises the 60 req/h anonymous API limit and
+#                    is required for a private fork. Hidden from SafeConfigJSON.
+#   docker         — allow applying an update inside a container through
+#                    /var/run/docker.sock: a helper container pulls the new
+#                    image and recreates the compose service. Without the
+#                    socket (or with this off) a container only gets notified.
+#   auto           — install a new release without asking, inside the nightly
+#                    window 03:00–05:00 local time. A version that already
+#                    failed is not retried.
+
+update:
+  enable: true
+  check_interval: 6h
+  prerelease: false
+  github_token: ""
+  docker: true
+  auto: false
+
 # ── PostgreSQL storage ───────────────────────────────────────────────────────
 # With enable: true torrents live in PostgreSQL instead of the bucket files
 # under Data/fdb. On startup jacorange creates the schema and indexes itself

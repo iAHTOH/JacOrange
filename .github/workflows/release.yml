@@ -100,11 +100,15 @@ jobs:
       # Only the bare binaries are checksummed and published. The glob excludes
       # archives so that flipping SKIP_ARCHIVE off later cannot quietly add a
       # 130 MB tarball of every platform to the release.
+      #
+      # The file name is checksums.txt because that is the one the built-in
+      # self-updater (server/update.go, go-selfupdater) downloads and verifies
+      # the binary against — a release without it is not applicable.
       - name: Checksums
         working-directory: Dist
         run: |
-          sha256sum $(ls jacorange-* | grep -v '\.tar\.gz$') > SHA256SUMS
-          cat SHA256SUMS
+          sha256sum $(ls jacorange-* | grep -v '\.tar\.gz$') > checksums.txt
+          cat checksums.txt
 
       # gh is preinstalled on GitHub-hosted runners, so no third-party action is
       # needed to cut the release.
@@ -113,7 +117,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mapfile -t assets < <(ls Dist/jacorange-* | grep -v '\.tar\.gz$')
-          assets+=(Dist/SHA256SUMS init.yaml.example)
+          assets+=(Dist/checksums.txt init.yaml.example)
 
           # A manual re-run targets a tag that usually already has a release,
           # and `gh release create` refuses to overwrite one. Replace the assets
