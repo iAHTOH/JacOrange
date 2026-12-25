@@ -300,3 +300,28 @@ func TestSearchWithQueryKeepsNewestURLAndSkipsKPK(t *testing.T) {
 		t.Errorf("tracker = %v, want newer kinozal record", got[0]["trackerName"])
 	}
 }
+
+// MergeDuplicateMagnets must keep the input order (which is already sorted by
+// freshness): iterating the folding map directly made Torznab feeds swap items
+// randomly between requests.
+func TestMergeDuplicateMagnetsPreservesInputOrder(t *testing.T) {
+	items := make([]storage.TorrentDetails, 12)
+	for i := range items {
+		items[i] = storage.TorrentDetails{
+			"trackerName": string(rune('a' + i)),
+			"magnet":      "magnet:?xt=urn:btih:" + string(rune('a'+i)),
+			"title":       "T",
+		}
+	}
+	for iter := 0; iter < 20; iter++ {
+		got := MergeDuplicateMagnets(items)
+		if len(got) != len(items) {
+			t.Fatalf("iter %d: len = %d, want %d", iter, len(got), len(items))
+		}
+		for i := range got {
+			if got[i]["trackerName"] != items[i]["trackerName"] {
+				t.Fatalf("iter %d: item %d tracker = %v, want %v", iter, i, got[i]["trackerName"], items[i]["trackerName"])
+			}
+		}
+	}
+}

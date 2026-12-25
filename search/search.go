@@ -677,6 +677,7 @@ func mergeDuplicateMagnets(items []storage.TorrentDetails) []storage.TorrentDeta
 		name         string
 		announceURLs []string
 	}, len(items))
+	order := make([]string, 0, len(items))
 	for _, torrent := range items {
 		hex, name, announces := parseMagnet(asString(torrent["magnet"]))
 		if hex == "" {
@@ -693,6 +694,7 @@ func mergeDuplicateMagnets(items []storage.TorrentDetails) []storage.TorrentDeta
 				entry.title = asString(torrent["title"])
 			}
 			temp[hex] = entry
+			order = append(order, hex)
 			continue
 		}
 		entry := temp[hex]
@@ -729,8 +731,8 @@ func mergeDuplicateMagnets(items []storage.TorrentDetails) []storage.TorrentDeta
 		temp[hex] = entry
 	}
 	out := make([]storage.TorrentDetails, 0, len(temp))
-	for _, v := range temp {
-		out = append(out, v.torrent)
+	for _, hex := range order {
+		out = append(out, temp[hex].torrent)
 	}
 	return out
 }
