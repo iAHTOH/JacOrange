@@ -1,17 +1,15 @@
 package tracks
 
 import (
-	"encoding/base32"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 
+	"jacorange/core"
 	"jacorange/internal/atomicfile"
 )
 
@@ -170,61 +168,18 @@ func (db *DB) Put(infohash string, model FFProbeModel) error {
 	return nil
 }
 
-func (db *DB) LanguagesFromMagnet(magnet string, types []string) []string {
-	streams, ok := db.GetByMagnet(magnet, types, true)
-	if !ok {
-		return nil
-	}
-	uniq := map[string]struct{}{}
-	for _, s := range streams {
-		if s.Tags == nil {
-			continue
-		}
-		lang := strings.TrimSpace(strings.ToLower(s.Tags.Language))
-		if lang != "" {
-			uniq[lang] = struct{}{}
-		}
-	}
-	out := make([]string, 0, len(uniq))
-	for lang := range uniq {
-		out = append(out, lang)
-	}
-	sort.Strings(out)
-	return out
-}
-
+// InfoHashFromMagnet returns the lower-case hex info-hash of a magnet. It is
+// a thin wrapper over core.MagnetBTIH so the whole project shares one parser
+// for hex and base32 hashes.
 func InfoHashFromMagnet(magnet string) (string, error) {
-	magnet = strings.TrimSpace(magnet)
-	if magnet == "" {
+	if strings.TrimSpace(magnet) == "" {
 		return "", errors.New("empty magnet")
 	}
-	idx := strings.Index(magnet, "xt=urn:btih:")
-	if idx == -1 {
-		return "", errors.New("btih not found")
+	btih, ok := core.MagnetBTIH(magnet)
+	if !ok {
+		return "", errors.New("unsupported btih format")
 	}
-	rest := magnet[idx+len("xt=urn:btih:"):]
-	if end := strings.Index(rest, "&"); end != -1 {
-		rest = rest[:end]
-	}
-	rest = strings.TrimSpace(rest)
-	if len(rest) == 40 && isHex(rest) {
-		return strings.ToLower(rest), nil
-	}
-	if len(rest) == 32 {
-		decoded, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ToUpper(rest))
-		if err == nil && len(decoded) > 0 {
-			return strings.ToLower(hex.EncodeToString(decoded)), nil
-		}
-	}
-	return "", errors.New("unsupported btih format")
+	return core.EncodeBTIH(btih), nil
 }
 
 func normalizeInfoHash(infohash string) string { return strings.ToLower(strings.TrimSpace(infohash)) }
-func isHex(s string) bool {
-	for _, r := range s {
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') && (r < 'A' || r > 'F') {
-			return false
-		}
-	}
-	return true
-}

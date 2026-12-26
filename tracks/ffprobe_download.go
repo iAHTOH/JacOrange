@@ -357,11 +357,6 @@ func verifyPGPSignature(archive, sig []byte) error {
 	return nil
 }
 
-// fetchURL downloads the URL into memory with the default archive limit.
-func fetchURL(ctx context.Context, url string) ([]byte, error) {
-	return fetchURLWithLimit(ctx, url, maxFFprobeArchiveBytes)
-}
-
 // fetchURLWithLimit downloads the URL into memory with a hard size limit.
 func fetchURLWithLimit(ctx context.Context, url string, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
@@ -526,11 +521,6 @@ func extractFromZip(archive []byte, binName, dest string) error {
 		return werr
 	}
 	return fmt.Errorf("file %q not found in archive", binName)
-}
-
-// writeStreamTo writes at most the default binary limit.
-func writeStreamTo(dest string, src io.Reader) error {
-	return writeStreamToLimit(dest, src, maxFFprobeBinaryBytes)
 }
 
 func writeStreamToLimit(dest string, src io.Reader, limit int64) error {

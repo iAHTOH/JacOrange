@@ -2,14 +2,12 @@ package selezen
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
 	"log"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -21,7 +19,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/internal/atomicfile"
+	"jacorange/cron/common"
 	"jacorange/internal/convert"
 	"jacorange/storage"
 )
@@ -800,20 +798,14 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 }
 
 func (p *Parser) loadTasks() error {
-	path := filepath.Join(p.DataDir, "temp", "selezen_taskParse.json")
-	b, err := os.ReadFile(path)
+	tasks, err := common.LoadTasks[[]Task](p.DataDir, "selezen")
 	if err != nil {
-		if os.IsNotExist(err) {
-			p.tasks = []Task{}
-			return nil
-		}
 		return err
 	}
-	var raw []Task
-	if err := json.Unmarshal(b, &raw); err != nil {
-		return err
+	if tasks == nil {
+		tasks = []Task{}
 	}
-	p.tasks = raw
+	p.tasks = tasks
 	return nil
 }
 
@@ -821,21 +813,11 @@ func (p *Parser) saveTasksLocked() error {
 	if p.tasks == nil {
 		p.tasks = []Task{}
 	}
-	path := filepath.Join(p.DataDir, "temp", "selezen_taskParse.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	b, err := json.Marshal(p.tasks)
-	if err != nil {
-		return err
-	}
-	return atomicfile.Write(path, b, 0o644)
+	return common.SaveTasks(p.DataDir, "selezen", p.tasks)
 }
 
 func cloneTasks(src []Task) []Task {
-	out := make([]Task, len(src))
-	copy(out, src)
-	return out
+	return common.CloneTaskList(src)
 }
 
 func parseNames(title string) (string, string, int) {
@@ -924,8 +906,6 @@ func isDisabled(list []string, tracker string) bool {
 }
 
 func asString(v any) string { return convert.String(v) }
-
-func asInt(v any) int { return convert.Int(v) }
 
 func (p *Parser) config() *app.Config {
 	if c := p.liveConfig.Load(); c != nil {

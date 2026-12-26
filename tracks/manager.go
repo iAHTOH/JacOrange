@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"jacorange/app"
+	"jacorange/core"
 	"jacorange/internal/convert"
 	"jacorange/storage"
 )
@@ -163,18 +164,21 @@ func (m *Manager) Add(ctx context.Context, magnet string, currentAttempt int, ty
 		m.Log("Ошибка: native analyzer не инициализирован", &typetask)
 		return nil
 	}
-	infohash, err := InfoHashFromMagnet(magnet)
-	if err != nil || infohash == "" {
-		m.Log("Ошибка парсинга magnet-ссылки: "+err.Error(), &typetask)
+	btih, ok := core.MagnetBTIH(magnet)
+	if !ok {
+		m.Log("Ошибка парсинга magnet-ссылки: btih not found", &typetask)
 		return nil
 	}
+	infohash := core.EncodeBTIH(btih)
 	m.Log("Начало анализа треков для "+infohash+".", &typetask)
 
 	analyzeCtx, cancelAnalyze := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancelAnalyze()
 	res, err := m.Analyzer.Analyze(analyzeCtx, magnet)
 	if torrentKey == "" {
-		torrentKey = m.Store.FindTorrentKeyByMagnet(magnet)
+		if recs, findErr := m.Store.FindByBTIH(ctx, btih); findErr == nil && len(recs) > 0 {
+			torrentKey = storage.BucketKeyOf(recs[0])
+		}
 	}
 	if err == nil && res != nil && len(res.Streams) > 0 {
 		if err := m.SaveTrackResults(res, infohash, typetask); err != nil {

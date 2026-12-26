@@ -408,9 +408,15 @@ func rowsByBtihMany(ctx context.Context, tx pgx.Tx, hashes [][20]byte) (map[[20]
 	return out, nil
 }
 
-// rowsByBtih loads every posting of one torrent.
-func rowsByBtih(ctx context.Context, tx pgx.Tx, btih [20]byte) ([]row, error) {
-	rows, err := tx.Query(ctx,
+// queryer is satisfied by both pgx.Tx and *pgxpool.Pool, letting the one
+// btih query serve transactions and ordinary indexed lookups.
+type queryer interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// rowsByBtihQ loads every posting of one torrent from q.
+func rowsByBtihQ(ctx context.Context, q queryer, btih [20]byte) ([]row, error) {
+	rows, err := q.Query(ctx,
 		`SELECT `+rowColumns+` FROM torrents WHERE btih = $1 ORDER BY update_time NULLS LAST, url`,
 		append([]byte(nil), btih[:]...))
 	if err != nil {
@@ -426,6 +432,11 @@ func rowsByBtih(ctx context.Context, tx pgx.Tx, btih [20]byte) ([]row, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// rowsByBtih loads every posting of one torrent inside a transaction.
+func rowsByBtih(ctx context.Context, tx pgx.Tx, btih [20]byte) ([]row, error) {
+	return rowsByBtihQ(ctx, tx, btih)
 }
 
 // recordFromRow renders a stored row as the info-hash-keyed record the P2P

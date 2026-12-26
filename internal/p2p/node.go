@@ -655,10 +655,6 @@ func (n *Node) NodeIDHex() string {
 // Key exposes the node's federation identity.
 func (n *Node) Key() *NodeKey { return n.key }
 
-// Spider and Federation expose the subsystems to the admin endpoints.
-func (n *Node) Spider() *Spider         { return n.spider }
-func (n *Node) Federation() *Federation { return n.fed }
-
 // Store is the persistence the engine reads known hashes from.
 func (n *Node) Store() Store { return n.cfg.Store }
 

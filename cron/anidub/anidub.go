@@ -470,8 +470,6 @@ func fileTime(t storage.TorrentDetails) time.Time {
 
 func asString(v any) string { return convert.String(v) }
 
-func asInt(v any) int { return convert.Int(v) }
-
 func firstNonEmpty(values ...string) string {
 	for _, v := range values {
 		if strings.TrimSpace(v) != "" {

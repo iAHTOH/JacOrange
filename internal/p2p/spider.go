@@ -2,6 +2,7 @@ package p2p
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/anacrolix/torrent/metainfo"
 
 	"jacorange/core"
+	"jacorange/storage"
 )
 
 // SpiderStats is the counter block /admin/p2p/status shows. Every stage of the
@@ -157,6 +159,14 @@ func (s *Spider) resolve(ctx context.Context, hash [20]byte, out chan<- Record) 
 		s.privSkip.Add(1)
 		return
 	}
+	// The RAM knownSet is loaded at startup; tracker parsers write new rows
+	// directly to the store while we run. Check the live index via the same
+	// FindByBTIH method every other consumer uses before paying for metadata.
+	if found, err := s.n.cfg.Store.FindByBTIH(ctx, hash); err == nil && len(found) > 0 {
+		s.knownSkip.Add(1)
+		s.n.known.Add(hash, detailsPrivate(found))
+		return
+	}
 	select {
 	case s.sem <- struct{}{}:
 		defer func() { <-s.sem }()
@@ -201,6 +211,22 @@ func (s *Spider) resolve(ctx context.Context, hash [20]byte, out chan<- Record) 
 	case out <- rec:
 	case <-ctx.Done():
 	}
+}
+
+func detailsPrivate(recs []storage.TorrentDetails) bool {
+	for _, rec := range recs {
+		switch v := rec["is_private"].(type) {
+		case bool:
+			if v {
+				return true
+			}
+		case string:
+			if strings.EqualFold(strings.TrimSpace(v), "true") || strings.TrimSpace(v) == "1" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // fetchInfo is the ut_metadata request: the info dictionary of one torrent,

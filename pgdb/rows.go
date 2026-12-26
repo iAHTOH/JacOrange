@@ -348,8 +348,6 @@ func asInt(v any) int { return convert.Int(v) }
 
 func asInt64(v any) int64 { return convert.Int64(v) }
 
-func atoi(s string) int { return convert.Atoi(s) }
-
 func asStringSlice(v any) []string { return convert.StringSlice(v) }
 
 func asIntSlice(v any) []int { return convert.IntSlice(v) }

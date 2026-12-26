@@ -46,10 +46,6 @@ func (i TorrentInfo) TotalLength() int64 {
 	return n
 }
 
-// IsSingleFile reports whether the info dictionary describes one file (a
-// movie) rather than a directory (a season pack).
-func (i TorrentInfo) IsSingleFile() bool { return len(i.Files) == 0 }
-
 // InfoFromBytes parses a bencoded info dictionary (as served by ut_metadata)
 // and derives the v1 info-hash from the exact bytes it was given — the hash is
 // sha1 over the dictionary, so the input must not be re-encoded first.

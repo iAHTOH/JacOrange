@@ -14,6 +14,8 @@ import (
 	"github.com/anacrolix/torrent/metainfo"
 
 	"jacorange/app"
+	"jacorange/core"
+	"jacorange/storage"
 )
 
 // fakeStore is an in-memory Store: the federation and the spider are about
@@ -62,6 +64,13 @@ func (s *fakeStore) KnownInfoHashes(hashes [][20]byte) ([]bool, error) {
 		_, out[i] = s.records[h]
 	}
 	return out, nil
+}
+
+func (s *fakeStore) FindByBTIH(_ context.Context, btih [20]byte) ([]storage.TorrentDetails, error) {
+	if _, ok := s.records[btih]; !ok {
+		return nil, nil
+	}
+	return []storage.TorrentDetails{{"magnet": core.BuildMagnet(core.EncodeBTIH(btih), "", nil, nil)}}, nil
 }
 
 func (s *fakeStore) InfoHashCount() (int64, error) { return int64(len(s.records)), nil }

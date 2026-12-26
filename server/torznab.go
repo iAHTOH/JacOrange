@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"jacorange/core"
 	"jacorange/storage"
 )
 
@@ -46,8 +47,6 @@ var torznabPathRe = regexp.MustCompile(`(?i)^/api/v2\.0/indexers/([^/]+)/results
 // discovery (/api/v1/indexer) is a separate feature and is not served here;
 // Prowlarr's "Generic Torznab" needs only this URL.
 var newznabPathRe = regexp.MustCompile(`(?i)^/api/v1/indexer/([^/]+)/newznab/?$`)
-
-var infoHashRe = regexp.MustCompile(`(?i)btih:([a-f0-9]{32,40})`)
 
 // torznabIndexerFromPath reads the indexer segment, "" meaning "every tracker".
 func torznabIndexerFromPath(path string) (indexer string, ok bool) {
@@ -487,10 +486,11 @@ func torznabPubDate(t storage.TorrentDetails) string {
 }
 
 func infoHashFromMagnet(magnet string) string {
-	if m := infoHashRe.FindStringSubmatch(magnet); m != nil {
-		return strings.ToLower(m[1])
+	btih, ok := core.MagnetBTIH(magnet)
+	if !ok {
+		return ""
 	}
-	return ""
+	return core.EncodeBTIH(btih)
 }
 
 func stringsFrom(v any) []string {

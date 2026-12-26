@@ -581,19 +581,6 @@ func (p *Parser) httpDownload(_ context.Context, rawURL, referer string) ([]byte
 	return data, nil
 }
 
-func extractCSRFCookie(cookieStr string) (name, value string) {
-	for _, part := range strings.Split(cookieStr, ";") {
-		part = strings.TrimSpace(part)
-		if eq := strings.IndexByte(part, '='); eq > 0 {
-			k := strings.TrimSpace(part[:eq])
-			if strings.Contains(strings.ToUpper(k), "CSRF") {
-				return k, strings.TrimSpace(part[eq+1:])
-			}
-		}
-	}
-	return "", ""
-}
-
 func asString(v any) string { return convert.String(v) }
 
 func (p *Parser) config() *app.Config {

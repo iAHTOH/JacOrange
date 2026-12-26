@@ -121,6 +121,12 @@ type jackettSearchContextDB interface {
 }
 
 func (s *Server) jackettSearch(ctx context.Context, p storage.SearchParams) (storage.JackettResult, error) {
+	// A query carrying an info-hash or magnet is an indexed lookup, not a
+	// fuzzy title search. Use the store's single FindByBTIH index path.
+	if h, ok := parseBTIHQuery(p.Query); ok {
+		items, err := s.DB.FindByBTIH(ctx, h)
+		return storage.JackettResult{Results: items}, err
+	}
 	if db, ok := s.DB.(jackettSearchContextDB); ok {
 		return db.JackettSearchContext(ctx, p)
 	}
@@ -132,6 +138,12 @@ type torrentsSearchContextDB interface {
 }
 
 func (s *Server) torrentsSearch(ctx context.Context, p storage.TorrentsParams) ([]storage.TorrentDetails, error) {
+	if h, ok := parseBTIHQuery(p.Search); ok {
+		return s.DB.FindByBTIH(ctx, h)
+	}
+	if h, ok := parseBTIHQuery(p.AltName); ok {
+		return s.DB.FindByBTIH(ctx, h)
+	}
 	if db, ok := s.DB.(torrentsSearchContextDB); ok {
 		return db.TorrentsSearchContext(ctx, p)
 	}

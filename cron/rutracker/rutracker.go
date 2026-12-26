@@ -2,14 +2,12 @@ package rutracker
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
 	"log"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -21,7 +19,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/internal/atomicfile"
+	"jacorange/cron/common"
 	"jacorange/internal/convert"
 	"jacorange/storage"
 )
@@ -1188,44 +1186,19 @@ func (p *Parser) fetch(ctx context.Context, rawURL string) (string, error) {
 }
 
 func (p *Parser) loadTasks() error {
-	path := filepath.Join(p.DataDir, "temp", "rutracker_taskParse.json")
-	b, err := os.ReadFile(path)
+	tasks, err := common.LoadTasks[map[string][]Task](p.DataDir, "rutracker")
 	if err != nil {
-		if os.IsNotExist(err) {
-			p.tasks = map[string][]Task{}
-			return nil
-		}
 		return err
 	}
-	var raw map[string][]Task
-	if err := json.Unmarshal(b, &raw); err != nil {
-		return err
-	}
-	p.tasks = raw
+	p.tasks = common.EnsureTaskMap(tasks)
 	return nil
 }
 func (p *Parser) saveTasksLocked() error {
-	if p.tasks == nil {
-		p.tasks = map[string][]Task{}
-	}
-	path := filepath.Join(p.DataDir, "temp", "rutracker_taskParse.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	b, err := json.Marshal(p.tasks)
-	if err != nil {
-		return err
-	}
-	return atomicfile.Write(path, b, 0o644)
+	p.tasks = common.EnsureTaskMap(p.tasks)
+	return common.SaveTasks(p.DataDir, "rutracker", p.tasks)
 }
-func cloneTasks(in map[string][]Task) map[string][]Task {
-	out := make(map[string][]Task, len(in))
-	for k, v := range in {
-		vv := make([]Task, len(v))
-		copy(vv, v)
-		out[k] = vv
-	}
-	return out
+func cloneTasks(src map[string][]Task) map[string][]Task {
+	return common.CloneTaskMap(src)
 }
 func parseTaskTime(v string, loc *time.Location) time.Time {
 	if strings.TrimSpace(v) == "" {
@@ -1668,7 +1641,6 @@ func fileTime(t storage.TorrentDetails) time.Time {
 	return time.Now()
 }
 func asString(v any) string { return convert.String(v) }
-func asInt(v any) int       { return convert.Int(v) }
 func isDisabled(list []string, name string) bool {
 	for _, v := range list {
 		if strings.EqualFold(strings.TrimSpace(v), name) {

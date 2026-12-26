@@ -1192,13 +1192,6 @@ func LooksLikeCFChallenge(body []byte) bool {
 	return isCloudflareChallenge(body)
 }
 
-// fetchWithCookies fetches via standard HTTP with the browser's UA and solved cookies.
-// Pass the UA that was used by the browser during solve so CF sees a consistent
-// (cookie, UA) pair. Mismatch invalidates cf_clearance and triggers a re-challenge.
-func (f *Fetcher) fetchWithCookies(rawURL, cookie string, sess *flareSession, extraHeaders map[string]string, profile FetchProfile) (*FetchResult, error) {
-	return f.fetchWithCookiesContext(context.Background(), rawURL, cookie, sess, extraHeaders, profile)
-}
-
 func (f *Fetcher) fetchWithCookiesContext(ctx context.Context, rawURL, cookie string, sess *flareSession, extraHeaders map[string]string, profile FetchProfile) (*FetchResult, error) {
 	// Caller's cookie carries the login PHPSESSID and must win over the
 	// browser's guest session captured during solve — but only for *auth*

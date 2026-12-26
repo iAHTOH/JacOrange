@@ -12,34 +12,22 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"jacorange/core"
+	"jacorange/storage"
 )
 
-// FindTorrentKeyByMagnet locates the bucket a torrent is filed under. The
-// magnet's info-hash is indexed (`torrents.btih`), so this is a single lookup;
-// a magnet that decodes to nothing (or a store that has never seen the hash)
-// falls back to an exact match on the stored magnet.
+// FindTorrentKeyByMagnet is the legacy bucket-key lookup: it decodes the
+// magnet and delegates to FindByBTIH, sharing the indexed query instead of
+// maintaining a second lower(magnet) scan.
 func (db *DB) FindTorrentKeyByMagnet(magnet string) string {
-	magnet = strings.TrimSpace(magnet)
-	if magnet == "" {
+	btih, ok := core.MagnetBTIH(magnet)
+	if !ok {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if btih, ok := core.MagnetBTIH(magnet); ok {
-		var key string
-		err := db.pool.QueryRow(ctx,
-			`SELECT bucket_key FROM torrents WHERE btih = $1 LIMIT 1`, btih[:]).Scan(&key)
-		if err == nil {
-			return key
-		}
-	}
-	var key string
-	err := db.pool.QueryRow(ctx,
-		`SELECT bucket_key FROM torrents WHERE lower(magnet) = lower($1) LIMIT 1`, magnet).Scan(&key)
-	if err != nil {
+	recs, err := db.FindByBTIH(context.Background(), btih)
+	if err != nil || len(recs) == 0 {
 		return ""
 	}
-	return key
+	return storage.BucketKeyOf(recs[0])
 }
 
 // UpdateTorrentFfprobeInfo stores the tracks analyzer's verdict on a torrent:

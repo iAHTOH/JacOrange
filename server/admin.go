@@ -773,12 +773,6 @@ func toStringSliceAny(v any) []string {
 	}
 }
 
-// isLocalRequest — legacy-проверка по непосредственному RemoteAddr без учёта
-// trusted_proxies. Оставлена для тестов; обработчики используют метод сервера.
-func isLocalRequest(r *http.Request) bool {
-	return isLocalOrPrivate(parseRemoteIP(r.RemoteAddr))
-}
-
 // isLocalRequest учитывает trusted_proxies: за доверенным reverse-proxy
 // локальность определяется по реальному клиентскому адресу из XFF.
 func (s *Server) isLocalRequest(r *http.Request) bool {

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/internal/p2p"
+	"jacorange/storage"
 )
 
 // p2pTestStore is the smallest Store the engine accepts: the admin endpoints
@@ -40,6 +42,9 @@ func (s *p2pTestStore) UpsertRecords([]p2p.Record) (p2p.UpsertResult, error) {
 func (s *p2pTestStore) InfoHashes(fn func(hash [20]byte, private bool) error) error { return nil }
 func (s *p2pTestStore) KnownInfoHashes(hashes [][20]byte) ([]bool, error) {
 	return make([]bool, len(hashes)), nil
+}
+func (s *p2pTestStore) FindByBTIH(context.Context, [20]byte) ([]storage.TorrentDetails, error) {
+	return nil, nil
 }
 func (s *p2pTestStore) InfoHashCount() (int64, error)                 { return 0, nil }
 func (s *p2pTestStore) FreshInfoHashes(limit int) ([][20]byte, error) { return nil, nil }

@@ -14,11 +14,9 @@ package anibelka
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"html"
 	"log"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -30,7 +28,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/internal/atomicfile"
+	"jacorange/cron/common"
 	"jacorange/internal/convert"
 	"jacorange/storage"
 )
@@ -417,15 +415,6 @@ func parseTitle(title string) (name, original string, year int) {
 	return strings.TrimSpace(name), strings.TrimSpace(original), year
 }
 
-// categoryTag returns the "[uni]"-style marker, used only for logging and the
-// stored title; every section on this site is anime.
-func categoryTag(title string) string {
-	if m := tagRe.FindStringSubmatch(title); len(m) >= 2 {
-		return m[1]
-	}
-	return ""
-}
-
 func buildTorrent(host string, sec section, it listingItem, info topicInfo, magnet, nowRFC string) storage.TorrentDetails {
 	name, original, year := parseTitle(it.title)
 	if strings.TrimSpace(name) == "" || strings.TrimSpace(magnet) == "" {
@@ -733,50 +722,22 @@ func sectionByID(id string) *section {
 
 // ---- task persistence ----
 
-func (p *Parser) tasksPath() string {
-	return filepath.Join(p.DataDir, "temp", "anibelka_taskParse.json")
-}
-
 func (p *Parser) loadTasks() error {
-	b, err := os.ReadFile(p.tasksPath())
+	tasks, err := common.LoadTasks[map[string][]Task](p.DataDir, "anibelka")
 	if err != nil {
-		if os.IsNotExist(err) {
-			p.tasks = map[string][]Task{}
-			return nil
-		}
 		return err
 	}
-	var raw map[string][]Task
-	if err := json.Unmarshal(b, &raw); err != nil {
-		return err
-	}
-	p.tasks = raw
+	p.tasks = common.EnsureTaskMap(tasks)
 	return nil
 }
 
 func (p *Parser) saveTasksLocked() error {
-	if p.tasks == nil {
-		p.tasks = map[string][]Task{}
-	}
-	path := p.tasksPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	b, err := json.Marshal(p.tasks)
-	if err != nil {
-		return err
-	}
-	return atomicfile.Write(path, b, 0o644)
+	p.tasks = common.EnsureTaskMap(p.tasks)
+	return common.SaveTasks(p.DataDir, "anibelka", p.tasks)
 }
 
 func cloneTasks(src map[string][]Task) map[string][]Task {
-	out := make(map[string][]Task, len(src))
-	for k, list := range src {
-		vv := make([]Task, len(list))
-		copy(vv, list)
-		out[k] = vv
-	}
-	return out
+	return common.CloneTaskMap(src)
 }
 
 // ---- shared utilities ----

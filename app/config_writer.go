@@ -158,12 +158,13 @@ func MarshalYAMLStrict(cfg Config) (string, error) {
 	addKV(auth, "password_hash", scalarNode(cfg.Auth.PasswordHash))
 	addKV(root, "auth", auth)
 
-	// Trackers from the declarative parser registry.
+	// Trackers come exclusively from the declarative parser registry: adding
+	// a ParserDef is enough for init.yaml write-back, validation and runtime.
 	for _, def := range ParserDefs() {
-		if def.SharedConfig {
+		if def.SharedConfig || def.Config == nil {
 			continue
 		}
-		addTrackerNode(root, def.Section, *def.Config(&cfg))
+		addTrackerNode(root, def, &cfg)
 	}
 
 	// Proxies
@@ -192,7 +193,9 @@ func MarshalYAMLStrict(cfg Config) (string, error) {
 	return "---\n" + buf.String(), nil
 }
 
-func addTrackerNode(root *yaml.Node, name string, t TrackerSettings) {
+func addTrackerNode(root *yaml.Node, def ParserDef, cfg *Config) {
+	name := def.Section
+	t := *def.Config(cfg)
 	m := mapNode()
 	addKV(m, "host", scalarNode(t.Host))
 	if t.Alias != "" {

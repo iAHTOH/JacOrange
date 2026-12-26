@@ -47,9 +47,10 @@ type Store interface {
 	JackettSearch(p SearchParams) (JackettResult, error)
 	TorrentsSearch(p TorrentsParams) ([]TorrentDetails, error)
 	Qualitys(name, originalname, typ string, page, take int) (map[string]map[int]QualityRowJSON, error)
-	// FindTorrentKeyByMagnet locates the bucket holding a torrent by its magnet
-	// link (or by the info-hash inside it) — the tracks analyzer needs it.
-	FindTorrentKeyByMagnet(magnet string) string
+	// FindByBTIH returns every stored posting carrying the given info-hash.
+	// PostgreSQL answers it with an index lookup on torrents.btih; the
+	// in-memory test store uses the same contract without bucket scans.
+	FindByBTIH(ctx context.Context, btih [20]byte) ([]TorrentDetails, error)
 	// UpdateTorrentFfprobeInfo stores the analyzer's ffprobe verdict on a record.
 	UpdateTorrentFfprobeInfo(torrentKey, magnet string, ffprobeTryingData int, ffprobe any, languages []string) error
 

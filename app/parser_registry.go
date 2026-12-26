@@ -70,12 +70,3 @@ func ParserDefByName(name string) (ParserDef, bool) {
 	}
 	return ParserDef{}, false
 }
-
-// ParserNames returns the cron-route names in registry order.
-func ParserNames() []string {
-	out := make([]string, 0, len(parserDefs))
-	for _, def := range parserDefs {
-		out = append(out, def.Name)
-	}
-	return out
-}

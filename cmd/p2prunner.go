@@ -95,13 +95,6 @@ func (r *p2pRunner) Apply(cfg app.Config) {
 	}
 }
 
-// Running reports whether a node is up (used by tests and diagnostics).
-func (r *p2pRunner) Running() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.node != nil
-}
-
 // Stop shuts the runner down permanently and waits for the node goroutine to
 // finish. Safe to call more than once and from the OTA restart hook.
 func (r *p2pRunner) Stop() {

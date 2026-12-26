@@ -2,13 +2,11 @@ package rutor
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"html"
 	"log"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -20,7 +18,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/internal/atomicfile"
+	"jacorange/cron/common"
 	"jacorange/internal/convert"
 	"jacorange/storage"
 )
@@ -600,46 +598,21 @@ func (p *Parser) fetchPageRaw(ctx context.Context, cat string, page int) (string
 }
 
 func (p *Parser) loadTasks() error {
-	path := filepath.Join(p.DataDir, "temp", "rutor_taskParse.json")
-	b, err := os.ReadFile(path)
+	tasks, err := common.LoadTasks[map[string][]Task](p.DataDir, "rutor")
 	if err != nil {
-		if os.IsNotExist(err) {
-			p.tasks = map[string][]Task{}
-			return nil
-		}
 		return err
 	}
-	var raw map[string][]Task
-	if err := json.Unmarshal(b, &raw); err != nil {
-		return err
-	}
-	p.tasks = raw
+	p.tasks = common.EnsureTaskMap(tasks)
 	return nil
 }
 
 func (p *Parser) saveTasksLocked() error {
-	if p.tasks == nil {
-		p.tasks = map[string][]Task{}
-	}
-	path := filepath.Join(p.DataDir, "temp", "rutor_taskParse.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	b, err := json.Marshal(p.tasks)
-	if err != nil {
-		return err
-	}
-	return atomicfile.Write(path, b, 0o644)
+	p.tasks = common.EnsureTaskMap(p.tasks)
+	return common.SaveTasks(p.DataDir, "rutor", p.tasks)
 }
 
 func cloneTasks(src map[string][]Task) map[string][]Task {
-	out := make(map[string][]Task, len(src))
-	for k, list := range src {
-		vv := make([]Task, len(list))
-		copy(vv, list)
-		out[k] = vv
-	}
-	return out
+	return common.CloneTaskMap(src)
 }
 
 func parseTitle(cat, title string) (string, string, int) {
@@ -774,8 +747,6 @@ func atoi(s string) int {
 }
 
 func asString(v any) string { return convert.String(v) }
-
-func asInt(v any) int { return convert.Int(v) }
 
 // quickSearchURL is rutor's search page for a title. The path form
 // /search/<query> is the one the site's own search box submits.

@@ -31,6 +31,10 @@ type Store struct {
 	mu      sync.RWMutex
 	buckets map[string]map[string]storage.TorrentDetails
 	master  map[string]storage.TorrentInfo
+	// btihIndex maps an info-hash to "<bucketKey>\x00<url>" entries, so
+	// FindByBTIH is an index lookup like PostgreSQL's torrents_btih_idx rather
+	// than a walk over every bucket.
+	btihIndex map[[20]byte]map[string]struct{}
 
 	shards [keyShardCount]sync.Mutex
 }
@@ -44,10 +48,11 @@ var (
 // New создаёт пустое тестовое хранилище.
 func New(cfg app.Config, dataDir string) *Store {
 	return &Store{
-		cfg:     cfg,
-		dataDir: dataDir,
-		buckets: map[string]map[string]storage.TorrentDetails{},
-		master:  map[string]storage.TorrentInfo{},
+		cfg:       cfg,
+		dataDir:   dataDir,
+		buckets:   map[string]map[string]storage.TorrentDetails{},
+		master:    map[string]storage.TorrentInfo{},
+		btihIndex: map[[20]byte]map[string]struct{}{},
 	}
 }
 
@@ -188,6 +193,12 @@ func (s *Store) saveLocked(key string, bucket map[string]storage.TorrentDetails,
 	updatedAt = updatedAt.UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.btihIndex == nil {
+		s.btihIndex = map[[20]byte]map[string]struct{}{}
+	}
+	for url, t := range s.buckets[key] {
+		s.unindexBTIHLocked(key, url, t)
+	}
 	if len(bucket) == 0 {
 		delete(s.buckets, key)
 		delete(s.master, key)
@@ -195,7 +206,38 @@ func (s *Store) saveLocked(key string, bucket map[string]storage.TorrentDetails,
 	}
 	s.buckets[key] = deepCopyBucket(bucket)
 	s.master[key] = storage.TorrentInfo{UpdateTime: updatedAt, FileTime: storage.ToFileTimeUTC(updatedAt)}
+	for url, t := range bucket {
+		s.indexBTIHLocked(key, url, t)
+	}
 	return nil
+}
+
+func (s *Store) indexBTIHLocked(key, url string, t storage.TorrentDetails) {
+	btih, ok := core.MagnetBTIH(asString(t["magnet"]))
+	if !ok {
+		return
+	}
+	entry := key + "\x00" + url
+	set := s.btihIndex[btih]
+	if set == nil {
+		set = map[string]struct{}{}
+		s.btihIndex[btih] = set
+	}
+	set[entry] = struct{}{}
+}
+
+func (s *Store) unindexBTIHLocked(key, url string, t storage.TorrentDetails) {
+	btih, ok := core.MagnetBTIH(asString(t["magnet"]))
+	if !ok {
+		return
+	}
+	entry := key + "\x00" + url
+	if set := s.btihIndex[btih]; set != nil {
+		delete(set, entry)
+		if len(set) == 0 {
+			delete(s.btihIndex, btih)
+		}
+	}
 }
 
 func (s *Store) MasterEntries() map[string]storage.TorrentInfo {
@@ -402,22 +444,65 @@ func magnetMatches(stored, target string) bool {
 	return ok && sh == th
 }
 
-func (s *Store) FindTorrentKeyByMagnet(magnet string) string {
-	if strings.TrimSpace(magnet) == "" {
-		return ""
+// FindByBTIH returns every posting carrying btih, in stable bucket/url order.
+func (s *Store) FindByBTIH(ctx context.Context, btih [20]byte) ([]storage.TorrentDetails, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	for _, item := range s.OrderedMasterEntries() {
-		bucket, err := s.OpenRead(item.Key)
-		if err != nil {
+	s.mu.RLock()
+	entries := make([]string, 0, len(s.btihIndex[btih]))
+	for entry := range s.btihIndex[btih] {
+		entries = append(entries, entry)
+	}
+	sort.Strings(entries)
+	type found struct {
+		key string
+		url string
+		rec storage.TorrentDetails
+	}
+	results := make([]found, 0, len(entries))
+	for _, entry := range entries {
+		parts := strings.SplitN(entry, "\x00", 2)
+		if len(parts) != 2 {
 			continue
 		}
-		for _, t := range bucket {
-			if magnetMatches(asString(t["magnet"]), magnet) {
-				return item.Key
-			}
+		t, ok := s.buckets[parts[0]][parts[1]]
+		if !ok {
+			continue
 		}
+		rec := cloneRecord(t)
+		sn, so := parts[0], ""
+		if i := strings.IndexByte(sn, ':'); i >= 0 {
+			sn, so = sn[:i], sn[i+1:]
+		}
+		if sn != "" {
+			rec["_sn"] = sn
+		}
+		if so != "" {
+			rec["_so"] = so
+		}
+		results = append(results, found{key: parts[0], url: parts[1], rec: rec})
 	}
-	return ""
+	s.mu.RUnlock()
+	out := make([]storage.TorrentDetails, 0, len(results))
+	for _, r := range results {
+		out = append(out, r.rec)
+	}
+	return out, nil
+}
+
+// FindTorrentKeyByMagnet is the legacy bucket-key lookup kept for callers of
+// the old interface; it shares FindByBTIH instead of scanning buckets.
+func (s *Store) FindTorrentKeyByMagnet(magnet string) string {
+	btih, ok := core.MagnetBTIH(magnet)
+	if !ok {
+		return ""
+	}
+	recs, err := s.FindByBTIH(context.Background(), btih)
+	if err != nil || len(recs) == 0 {
+		return ""
+	}
+	return storage.BucketKeyOf(recs[0])
 }
 
 func (s *Store) UpdateTorrentFfprobeInfo(torrentKey, magnet string, ffprobeTryingData int, ffprobe any, languages []string) error {

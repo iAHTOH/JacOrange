@@ -2,12 +2,10 @@ package bitru
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
 	"log"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -19,7 +17,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/internal/atomicfile"
+	"jacorange/cron/common"
 	"jacorange/internal/convert"
 	"jacorange/storage"
 )
@@ -828,50 +826,22 @@ func (p *Parser) download(ctx context.Context, rawURL, referer string) ([]byte, 
 	return data, nil
 }
 
-func (p *Parser) tasksPath() string { return filepath.Join(p.DataDir, "temp", "bitru_taskParse.json") }
-
 func (p *Parser) loadTasks() error {
-	path := p.tasksPath()
-	b, err := os.ReadFile(path)
+	tasks, err := common.LoadTasks[map[string][]Task](p.DataDir, "bitru")
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
 		return err
 	}
-	var tasks map[string][]Task
-	if err := json.Unmarshal(b, &tasks); err != nil {
-		return err
-	}
-	if tasks == nil {
-		tasks = map[string][]Task{}
-	}
-	p.tasks = tasks
+	p.tasks = common.EnsureTaskMap(tasks)
 	return nil
 }
 
 func (p *Parser) saveTasksLocked() error {
-	if p.tasks == nil {
-		p.tasks = map[string][]Task{}
-	}
-	if err := os.MkdirAll(filepath.Dir(p.tasksPath()), 0o755); err != nil {
-		return err
-	}
-	b, err := json.Marshal(p.tasks)
-	if err != nil {
-		return err
-	}
-	return atomicfile.Write(p.tasksPath(), b, 0o644)
+	p.tasks = common.EnsureTaskMap(p.tasks)
+	return common.SaveTasks(p.DataDir, "bitru", p.tasks)
 }
 
 func cloneTasks(src map[string][]Task) map[string][]Task {
-	out := make(map[string][]Task, len(src))
-	for k, list := range src {
-		dup := make([]Task, len(list))
-		copy(dup, list)
-		out[k] = dup
-	}
-	return out
+	return common.CloneTaskMap(src)
 }
 
 func fileTime(t storage.TorrentDetails) time.Time {

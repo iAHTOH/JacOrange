@@ -264,11 +264,6 @@ func (s *Server) requestIsHTTPS(r *http.Request) bool {
 	return strings.EqualFold(strings.TrimSpace(proto), "https")
 }
 
-// requestIsHTTPS без конфига сервера forwarded-заголовкам не доверяет.
-func requestIsHTTPS(r *http.Request) bool {
-	return r != nil && r.TLS != nil
-}
-
 // authSessionValid проверяет cookie: подпись, срок, совпадение с текущими
 // логином и паролем.
 func (s *Server) authSessionValid(r *http.Request) bool {

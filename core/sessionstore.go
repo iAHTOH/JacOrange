@@ -288,23 +288,6 @@ func (s *SessionStore) DeleteAuth(domain string) error {
 // loadFlareLocked / saveFlareLocked are internal helpers used by flare_persist.go
 // to wire SessionStore into the existing fetcher cache code.
 
-func (s *SessionStore) loadFlare(domain string) (*flareSession, bool) {
-	if s == nil || domain == "" {
-		return nil, false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	d, err := s.loadDomainLocked(domain)
-	if err != nil || d == nil || d.FlareCookie == "" {
-		return nil, false
-	}
-	return &flareSession{
-		cookies:   d.FlareCookie,
-		userAgent: d.FlareUserAgent,
-		obtained:  time.Unix(d.FlareObtained, 0),
-	}, true
-}
-
 func (s *SessionStore) saveFlare(domain string, sess *flareSession) {
 	if s == nil || domain == "" || sess == nil {
 		return

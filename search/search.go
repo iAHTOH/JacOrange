@@ -34,10 +34,6 @@ type QualityRow struct {
 	UpdateTime time.Time
 }
 
-func JackettSearchWith(src storage.BucketSource, p storage.SearchParams) (storage.JackettResult, error) {
-	return JackettSearchWithContext(context.Background(), src, p)
-}
-
 // WithTimeout derives the bounded context every local-index search runs under.
 // The budget is configurable (search_timeout_ms) and defaults to 10 seconds.
 func WithTimeout(ctx context.Context, cfg app.Config) (context.Context, context.CancelFunc) {
@@ -217,10 +213,6 @@ func JackettSearchWithContext(ctx context.Context, src storage.BucketSource, p s
 		items = filtered
 	}
 	return storage.JackettResult{Results: items, RqNum: rqnum}, nil
-}
-
-func TorrentsSearchWith(src storage.BucketSource, p storage.TorrentsParams) ([]storage.TorrentDetails, error) {
-	return TorrentsSearchWithContext(context.Background(), src, p)
 }
 
 func TorrentsSearchWithContext(ctx context.Context, src storage.BucketSource, p storage.TorrentsParams) ([]storage.TorrentDetails, error) {

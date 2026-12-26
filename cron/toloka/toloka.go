@@ -4,14 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
 	"log"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -23,7 +21,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/internal/atomicfile"
+	"jacorange/cron/common"
 	"jacorange/internal/convert"
 	"jacorange/storage"
 )
@@ -154,38 +152,18 @@ func (t *Task) MarkToday(loc *time.Location) {
 	t.UpdateTime = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc).Format("2006-01-02T15:04:05Z07:00")
 }
 
-func (p *Parser) taskFilePath() string {
-	return filepath.Join(p.DataDir, "temp", "toloka_taskParse.json")
-}
-
 func (p *Parser) loadTasks() error {
-	path := p.taskFilePath()
-	b, err := os.ReadFile(path)
+	tasks, err := common.LoadTasks[map[string][]Task](p.DataDir, "toloka")
 	if err != nil {
-		if os.IsNotExist(err) {
-			p.tasks = map[string][]Task{}
-			return nil
-		}
 		return err
 	}
-	tasks := map[string][]Task{}
-	if err := json.Unmarshal(b, &tasks); err != nil {
-		return err
-	}
-	p.tasks = tasks
+	p.tasks = common.EnsureTaskMap(tasks)
 	return nil
 }
 
 func (p *Parser) saveTasksLocked() error {
-	path := p.taskFilePath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	b, err := json.Marshal(p.tasks)
-	if err != nil {
-		return err
-	}
-	return atomicfile.Write(path, b, 0o644)
+	p.tasks = common.EnsureTaskMap(p.tasks)
+	return common.SaveTasks(p.DataDir, "toloka", p.tasks)
 }
 
 func (p *Parser) saveTasks() error {
@@ -197,14 +175,8 @@ func (p *Parser) saveTasks() error {
 	return p.saveTasksLocked()
 }
 
-func cloneTasks(in map[string][]Task) map[string][]Task {
-	out := make(map[string][]Task, len(in))
-	for k, v := range in {
-		vv := make([]Task, len(v))
-		copy(vv, v)
-		out[k] = vv
-	}
-	return out
+func cloneTasks(src map[string][]Task) map[string][]Task {
+	return common.CloneTaskMap(src)
 }
 
 func (p *Parser) markTask(cat string, page int) {

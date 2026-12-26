@@ -8,7 +8,12 @@
 // is what pgdb stores and what the search API reads back.
 package p2p
 
-import "time"
+import (
+	"context"
+	"time"
+
+	"jacorange/storage"
+)
 
 // Origin says where a record came from. A tracker record outranks anything
 // the network produced: the tracker's page carries the title in a human form,
@@ -129,6 +134,10 @@ type Store interface {
 	// It is the spider's admission filter: querying the DHT for a hash the
 	// index already holds is wasted work.
 	KnownInfoHashes(hashes [][20]byte) ([]bool, error)
+	// FindByBTIH returns stored postings for one info-hash. The spider uses it
+	// to re-check the live index before spending a metadata roundtrip on a
+	// hash that tracker parsers wrote after startup.
+	FindByBTIH(ctx context.Context, btih [20]byte) ([]storage.TorrentDetails, error)
 	// InfoHashCount is the size of the index, for /stats.
 	InfoHashCount() (int64, error)
 	// FreshInfoHashes returns up to limit public info-hashes, most recently

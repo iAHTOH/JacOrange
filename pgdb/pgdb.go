@@ -151,11 +151,6 @@ func Open(cfg app.Config, dataDir string) (*DB, error) {
 	return db, nil
 }
 
-// New is kept as a compatibility wrapper around Open.
-func New(cfg app.Config, dataDir string) (*DB, error) {
-	return Open(cfg, dataDir)
-}
-
 // legacyMigrateTimeout is how long the startup migration may take when it has
 // to convert an older schema into the flat torrents table.
 const legacyMigrateTimeout = 30 * time.Minute

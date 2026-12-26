@@ -65,10 +65,6 @@ func (l *ParserLog) WriteUpdated(url, title string) {
 	l.write("updated", url, title)
 }
 
-func (l *ParserLog) WriteSkipped(url, title string) {
-	l.write("skipped", url, title)
-}
-
 func (l *ParserLog) WriteFailed(url, title string) {
 	l.write("failed ", url, title)
 }

@@ -2,7 +2,6 @@ package nnmclub
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -10,7 +9,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -22,7 +20,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
-	"jacorange/internal/atomicfile"
+	"jacorange/cron/common"
 	"jacorange/internal/convert"
 	"jacorange/storage"
 )
@@ -948,46 +946,21 @@ func (p *Parser) saveTorrents(torrents []storage.TorrentDetails) (int, int, int,
 }
 
 func (p *Parser) loadTasks() error {
-	path := filepath.Join(p.DataDir, "temp", "nnmclub_taskParse.json")
-	b, err := os.ReadFile(path)
+	tasks, err := common.LoadTasks[map[string][]Task](p.DataDir, "nnmclub")
 	if err != nil {
-		if os.IsNotExist(err) {
-			p.tasks = map[string][]Task{}
-			return nil
-		}
 		return err
 	}
-	var raw map[string][]Task
-	if err := json.Unmarshal(b, &raw); err != nil {
-		return err
-	}
-	p.tasks = raw
+	p.tasks = common.EnsureTaskMap(tasks)
 	return nil
 }
 
 func (p *Parser) saveTasksLocked() error {
-	if p.tasks == nil {
-		p.tasks = map[string][]Task{}
-	}
-	path := filepath.Join(p.DataDir, "temp", "nnmclub_taskParse.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	b, err := json.Marshal(p.tasks)
-	if err != nil {
-		return err
-	}
-	return atomicfile.Write(path, b, 0o644)
+	p.tasks = common.EnsureTaskMap(p.tasks)
+	return common.SaveTasks(p.DataDir, "nnmclub", p.tasks)
 }
 
 func cloneTasks(src map[string][]Task) map[string][]Task {
-	out := make(map[string][]Task, len(src))
-	for k, list := range src {
-		vv := make([]Task, len(list))
-		copy(vv, list)
-		out[k] = vv
-	}
-	return out
+	return common.CloneTaskMap(src)
 }
 
 func parseTaskTime(v string, loc *time.Location) time.Time {
@@ -1156,12 +1129,6 @@ func isDisabled(list []string, tracker string) bool {
 	return false
 }
 func asString(v any) string { return convert.String(v) }
-func boolToInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
-}
 
 // flareBodyToCP1251 returns the HTML body string for parsing. flaresolverr
 // delivers Response as a UTF-8 string (Camoufox renders and serializes the
@@ -1194,38 +1161,6 @@ func extractHiddenInputs(htmlBody string) map[string]string {
 	}
 	return out
 }
-
-// filterCloudflareCookies keeps only the CF-edge cookies (cf_clearance,
-// __cf_bm, __cfduid) and drops everything else. Used before submitting the
-// login POST so phpBB sees us as a fresh visitor (no leftover sid /
-// phpbb2mysql_data confusing the auth flow) while CF still recognizes us
-// as a verified client.
-func filterCloudflareCookies(cookies string) string {
-	keep := map[string]bool{
-		"cf_clearance": true,
-		"__cf_bm":      true,
-		"__cfduid":     true,
-		"__cflb":       true,
-	}
-	var out []string
-	for _, part := range strings.Split(cookies, ";") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		eq := strings.IndexByte(part, '=')
-		if eq <= 0 {
-			continue
-		}
-		name := strings.TrimSpace(part[:eq])
-		if keep[name] {
-			out = append(out, part)
-		}
-	}
-	return strings.Join(out, "; ")
-}
-
-func asInt(v any) int { return convert.Int(v) }
 
 // On-demand search (tracker.php?nm=), as opposed to the portal listing the
 // sweep walks. The two pages share neither the row markup nor the row fields:

@@ -22,6 +22,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
+	"jacorange/cron/common"
 	"jacorange/internal/atomicfile"
 	"jacorange/internal/convert"
 	"jacorange/storage"
@@ -1241,20 +1242,9 @@ func looksLikeCFChallenge(body string) bool {
 		strings.Contains(body, "<title>Just a moment")
 }
 
-func (p *Parser) tasksPath() string {
-	return filepath.Join(p.DataDir, "temp", "kinozal_taskParse.json")
-}
 func (p *Parser) loadTasks() error {
-	data, err := os.ReadFile(p.tasksPath())
+	tasks, err := common.LoadTasks[map[string]map[string][]Task](p.DataDir, "kinozal")
 	if err != nil {
-		if os.IsNotExist(err) {
-			p.tasks = map[string]map[string][]Task{}
-			return nil
-		}
-		return err
-	}
-	var tasks map[string]map[string][]Task
-	if err := json.Unmarshal(data, &tasks); err != nil {
 		return err
 	}
 	if tasks == nil {
@@ -1267,27 +1257,11 @@ func (p *Parser) saveTasksLocked() error {
 	if p.tasks == nil {
 		p.tasks = map[string]map[string][]Task{}
 	}
-	if err := os.MkdirAll(filepath.Dir(p.tasksPath()), 0o755); err != nil {
-		return err
-	}
-	data, err := json.Marshal(p.tasks)
-	if err != nil {
-		return err
-	}
-	return atomicfile.Write(p.tasksPath(), data, 0o644)
+	return common.SaveTasks(p.DataDir, "kinozal", p.tasks)
 }
 
-func cloneTasks(in map[string]map[string][]Task) map[string]map[string][]Task {
-	out := make(map[string]map[string][]Task, len(in))
-	for cat, byArg := range in {
-		out[cat] = map[string][]Task{}
-		for arg, list := range byArg {
-			vv := make([]Task, len(list))
-			copy(vv, list)
-			out[cat][arg] = vv
-		}
-	}
-	return out
+func cloneTasks(src map[string]map[string][]Task) map[string]map[string][]Task {
+	return common.CloneNestedTaskMap(src)
 }
 func (t Task) UpdatedToday(loc *time.Location) bool {
 	tm := parseTaskTime(t.UpdateTime, loc)
@@ -1456,7 +1430,6 @@ func isDisabled(list []string, name string) bool {
 	return false
 }
 func asString(v any) string { return convert.String(v) }
-func asInt(v any) int       { return convert.Int(v) }
 
 // liveSearchRows caps one on-demand search. Each row costs a details-page
 // fetch for its magnet, and those are resolved concurrently below — a handful
