@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm AS build
 ARG TARGETOS=linux
 ARG TARGETARCH
 ARG SOURCE_REVISION=unknown
@@ -28,8 +28,8 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
 # it, and `tracks` is off by default. If you enable tracks, add ffmpeg back
 # here (or mount a static ffprobe into /usr/local/bin).
 #
-# Base images: official Docker Library images pinned by minor version
-# (golang:1.26-bookworm / debian:bookworm-slim). The runtime image runs as an
+# Base images: official Docker Library images pinned by version
+# (golang:1.26.12-bookworm / debian:bookworm-slim). The runtime image runs as an
 # unprivileged user, installs only ca-certificates, tini, tzdata and wget for
 # the healthcheck, and drops apt lists in the same layer.
 FROM debian:bookworm-slim
