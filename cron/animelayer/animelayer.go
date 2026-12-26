@@ -534,6 +534,7 @@ func (p *Parser) takeLogin(ctx context.Context) (string, error) {
 	req.Header.Set("Accept-Language", "en-US,en;q=0.5")
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	client := &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
+	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("animelayer: login request failed: %w", err)
@@ -898,8 +899,15 @@ func (p *Parser) config() *app.Config {
 }
 
 func (p *Parser) UpdateConfig(cfg app.Config) {
+	old := p.config().Animelayer
 	c := cfg
 	p.liveConfig.Store(&c)
+	if old.Host != cfg.Animelayer.Host || old.Alias != cfg.Animelayer.Alias ||
+		old.Cookie != cfg.Animelayer.Cookie || old.Login != cfg.Animelayer.Login {
+		p.cookieMu.Lock()
+		p.cookie = ""
+		p.cookieMu.Unlock()
+	}
 	if p.Fetcher != nil {
 		p.Fetcher.UpdateConfig(cfg)
 	}

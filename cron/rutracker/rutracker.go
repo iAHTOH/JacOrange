@@ -1916,8 +1916,16 @@ func (p *Parser) config() *app.Config {
 }
 
 func (p *Parser) UpdateConfig(cfg app.Config) {
+	old := p.config().Rutracker
 	c := cfg
 	p.liveConfig.Store(&c)
+	if old.Host != cfg.Rutracker.Host || old.Alias != cfg.Rutracker.Alias ||
+		old.Cookie != cfg.Rutracker.Cookie || old.Login != cfg.Rutracker.Login {
+		p.cookieMu.Lock()
+		p.cookie = ""
+		p.cookieT = time.Time{}
+		p.cookieMu.Unlock()
+	}
 	if p.Fetcher != nil {
 		p.Fetcher.UpdateConfig(cfg)
 	}

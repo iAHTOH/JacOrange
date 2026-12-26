@@ -216,11 +216,16 @@ func (s *Server) recordCronRuns(next http.Handler) http.Handler {
 		started := time.Now()
 		cw := &captureWriter{ResponseWriter: w}
 
-		// Descended from Background, never from r.Context(): a disconnecting
-		// client must not cancel the run. cronCtx (server/jobs.go) explains
-		// the rule; the watchdog is the only thing that may cancel this.
-		runCtx, cancel := context.WithCancel(context.Background())
+		// Descended from the server lifecycle context, never from r.Context():
+		// a disconnecting client must not cancel the run. cronCtx
+		// (server/jobs.go) explains the rule; shutdown cancels the tree and
+		// the watchdog may cancel this run individually. The WaitGroup makes
+		// graceful shutdown wait for the parser to finish its current page and
+		// PostgreSQL transaction before the pool is closed.
+		runCtx, cancel := context.WithCancel(s.baseContext())
 		defer cancel()
+		s.bgWG.Add(1)
+		defer s.bgWG.Done()
 		job := core.StartJob(tracker, op, cancel, s.jobLimitsFor(op))
 
 		next.ServeHTTP(cw, withCronRunCtx(r, runCtx))

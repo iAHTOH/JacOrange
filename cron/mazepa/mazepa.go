@@ -1072,8 +1072,18 @@ func (p *Parser) config() *app.Config {
 }
 
 func (p *Parser) UpdateConfig(cfg app.Config) {
+	old := p.config().Mazepa
 	c := cfg
 	p.liveConfig.Store(&c)
+	if p.Client != nil && (old.Host != cfg.Mazepa.Host || old.Alias != cfg.Mazepa.Alias || old.UseProxy != cfg.Mazepa.UseProxy || old.InsecureSkipVerify != cfg.Mazepa.InsecureSkipVerify) {
+		p.Client.CloseIdleConnections()
+	}
+	if old.Host != cfg.Mazepa.Host || old.Cookie != cfg.Mazepa.Cookie || old.Login != cfg.Mazepa.Login {
+		p.mu.Lock()
+		p.cookie = ""
+		p.cookieT = time.Time{}
+		p.mu.Unlock()
+	}
 	if p.Fetcher != nil {
 		p.Fetcher.UpdateConfig(cfg)
 	}

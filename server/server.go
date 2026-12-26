@@ -185,8 +185,11 @@ type Server struct {
 	otaMu sync.Mutex
 
 	// auth — учётная запись администратора панели: ключ подписи сессий и
-	// счётчики неудачных входов (см. auth.go).
-	auth *authState
+	// счётчики неудачных входов (см. auth.go). authOnce гарантирует, что
+	// параллельные первые запросы не создадут разные authState и не потеряют
+	// ключ/счётчики.
+	auth     *authState
+	authOnce sync.Once
 }
 
 // jobLimitsFor is the watchdog policy this server applies to a cron op.
@@ -282,22 +285,24 @@ func New(cfg app.Config, db storage.Store, tracksDB *tracks.DB, wwwroot string) 
 	return s
 }
 
-// GetConfig returns a thread-safe copy of the current config.
+// GetConfig returns a thread-safe deep copy of the current config. Slice and
+// pointer fields are cloned so a caller that mutates the result (stripping
+// backup credentials, overlaying a JSON save) cannot corrupt the live config.
 func (s *Server) GetConfig() app.Config {
 	if c := s.liveConfig.Load(); c != nil {
-		return *c
+		return app.CloneConfig(*c)
 	}
-	return s.Config
+	return app.CloneConfig(s.Config)
 }
 
 // UpdateConfig atomically replaces the config for Server, DB, and all parsers.
 func (s *Server) UpdateConfig(cfg app.Config) {
 	s.updateMu.Lock()
 	defer s.updateMu.Unlock()
-	c := cfg
+	c := app.CloneConfig(cfg)
 	s.liveConfig.Store(&c)
 
-	s.DB.SetConfig(cfg)
+	s.DB.SetConfig(app.CloneConfig(c))
 
 	// Самообновление: остальные поля update читаются на лету из конфига,
 	// а prerelease и github_token вшиты в апдейтер — пересобираем при смене.
@@ -305,7 +310,7 @@ func (s *Server) UpdateConfig(cfg app.Config) {
 
 	for _, p := range s.parserInstances {
 		if u, ok := p.(interface{ UpdateConfig(app.Config) }); ok {
-			u.UpdateConfig(cfg)
+			u.UpdateConfig(app.CloneConfig(c))
 		}
 	}
 

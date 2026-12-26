@@ -604,8 +604,17 @@ func (p *Parser) config() *app.Config {
 }
 
 func (p *Parser) UpdateConfig(cfg app.Config) {
+	old := p.config().Anifilm
 	c := cfg
 	p.liveConfig.Store(&c)
+	if p.Client != nil && (old.Host != cfg.Anifilm.Host || old.Alias != cfg.Anifilm.Alias || old.UseProxy != cfg.Anifilm.UseProxy || old.InsecureSkipVerify != cfg.Anifilm.InsecureSkipVerify) {
+		p.Client.CloseIdleConnections()
+	}
+	if old.Host != cfg.Anifilm.Host || old.Cookie != cfg.Anifilm.Cookie || old.Login != cfg.Anifilm.Login {
+		p.cookieMu.Lock()
+		p.dynCookie = ""
+		p.cookieMu.Unlock()
+	}
 	if p.Fetcher != nil {
 		p.Fetcher.UpdateConfig(cfg)
 	}

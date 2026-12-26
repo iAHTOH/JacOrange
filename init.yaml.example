@@ -51,6 +51,11 @@ mergenumduplicates: true
 # Max number of index keys read during one search (0 = no cap)
 maxreadfile: 200
 
+# Timeout for one local index search, in milliseconds (or a Go duration such
+# as "10s"). A healthy query answers in milliseconds; this is a safety valve
+# against pathological searches overloading PostgreSQL.
+search_timeout_ms: 10000
+
 # ── Logging ───────────────────────────────────────────────────────────────────
 
 # General application log to stdout

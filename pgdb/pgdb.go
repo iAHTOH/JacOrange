@@ -170,19 +170,20 @@ func (db *DB) Close() {
 // Pool exposes the underlying pool (used by tests and diagnostics).
 func (db *DB) Pool() *pgxpool.Pool { return db.pool }
 
-// SetConfig atomically replaces the config.
+// SetConfig atomically replaces the config with a deep copy.
 func (db *DB) SetConfig(cfg app.Config) {
+	cfg = app.CloneConfig(cfg)
 	db.cfgMu.Lock()
 	db.cfg = cfg
 	db.cfgMu.Unlock()
 }
 
-// GetConfig returns a copy of the current config.
+// GetConfig returns a deep copy of the current config.
 func (db *DB) GetConfig() app.Config {
 	db.cfgMu.RLock()
 	c := db.cfg
 	db.cfgMu.RUnlock()
-	return c
+	return app.CloneConfig(c)
 }
 
 // DataDirPath is the Data directory (parser task files, logs, tracks).

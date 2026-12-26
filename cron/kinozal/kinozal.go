@@ -899,7 +899,7 @@ func (p *Parser) resolveMagnet(ctx context.Context, detailURL string) (string, e
 
 func (p *Parser) fetchBrowse(ctx context.Context, cat string, page int, arg string) (string, error) {
 	rawURL := fmt.Sprintf("%s/browse.php?c=%s&page=%d%s", strings.TrimRight(requestHost(p.config().Kinozal), "/"), cat, page, arg)
-	data, status, err := p.Fetcher.Download(rawURL, p.downloadSettings())
+	data, status, err := p.Fetcher.DownloadContext(ctx, rawURL, p.downloadSettings())
 	if err != nil {
 		return "", err
 	}
@@ -1501,7 +1501,7 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 		return 0, fmt.Errorf("kinozal: host is not configured")
 	}
 	rawURL := host + "/browse.php?s=" + url.QueryEscape(strings.TrimSpace(query))
-	data, status, err := p.Fetcher.Download(rawURL, p.downloadSettings())
+	data, status, err := p.Fetcher.DownloadContext(ctx, rawURL, p.downloadSettings())
 	if err != nil {
 		return 0, err
 	}
@@ -1601,8 +1601,18 @@ func (p *Parser) config() *app.Config {
 }
 
 func (p *Parser) UpdateConfig(cfg app.Config) {
+	old := p.config().Kinozal
 	c := cfg
 	p.liveConfig.Store(&c)
+	if old.Host != cfg.Kinozal.Host || old.Alias != cfg.Kinozal.Alias ||
+		old.Cookie != cfg.Kinozal.Cookie || old.Login != cfg.Kinozal.Login {
+		p.cookieMu.Lock()
+		p.cookie = ""
+		p.lastLoginAttempt = time.Time{}
+		p.loginBlockUntil = time.Time{}
+		p.loginBlockReason = ""
+		p.cookieMu.Unlock()
+	}
 	if p.Fetcher != nil {
 		p.Fetcher.UpdateConfig(cfg)
 	}

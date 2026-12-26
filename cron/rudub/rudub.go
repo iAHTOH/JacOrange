@@ -774,8 +774,18 @@ func (p *Parser) config() *app.Config {
 }
 
 func (p *Parser) UpdateConfig(cfg app.Config) {
+	old := p.config().Rudub
 	c := cfg
 	p.liveConfig.Store(&c)
+	if p.Client != nil && (old.Host != cfg.Rudub.Host || old.Alias != cfg.Rudub.Alias || old.UseProxy != cfg.Rudub.UseProxy || old.InsecureSkipVerify != cfg.Rudub.InsecureSkipVerify) {
+		p.Client.CloseIdleConnections()
+	}
+	if old.Host != cfg.Rudub.Host || old.Cookie != cfg.Rudub.Cookie || old.Login != cfg.Rudub.Login {
+		p.mu.Lock()
+		p.cookie = ""
+		p.cookieT = time.Time{}
+		p.mu.Unlock()
+	}
 	if p.Fetcher != nil {
 		p.Fetcher.UpdateConfig(cfg)
 	}

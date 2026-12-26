@@ -595,7 +595,7 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 func (p *Parser) fetchPageRaw(ctx context.Context, cat string, page int) (string, error) {
 	host := strings.TrimRight(p.config().Rutor.Host, "/")
 	urlv := fmt.Sprintf("%s/browse/%d/%s/0/0", host, page, cat)
-	body, _, err := p.Fetcher.GetString(urlv, p.config().Rutor)
+	body, _, err := p.Fetcher.GetStringContext(ctx, urlv, p.config().Rutor)
 	return body, err
 }
 
@@ -811,7 +811,7 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 	if strings.TrimSpace(p.config().Rutor.Host) == "" {
 		return 0, fmt.Errorf("rutor: host is not configured")
 	}
-	body, status, err := p.Fetcher.GetString(p.quickSearchURL(query), p.config().Rutor)
+	body, status, err := p.Fetcher.GetStringContext(ctx, p.quickSearchURL(query), p.config().Rutor)
 	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
 		if p.searchGate.Block(searchHoldOff, "search refused (HTTP "+strconv.Itoa(status)+")") {
 			log.Printf("rutor: search answered HTTP %d — no on-demand searches for %s; "+

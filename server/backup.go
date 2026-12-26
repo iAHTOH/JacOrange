@@ -178,7 +178,11 @@ func (s *Server) collectBackup(withCredentials bool) (map[string][]byte, error) 
 	if !withCredentials {
 		cfg = stripConfigCredentials(cfg)
 	}
-	files["init.yaml"] = []byte(app.MarshalYAML(cfg))
+	yamlText, err := app.MarshalYAMLStrict(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("init.yaml: %w", err)
+	}
+	files["init.yaml"] = []byte(yamlText)
 
 	if b, err := os.ReadFile(s.schedulerFilePath()); err == nil {
 		files["crontab"] = b
@@ -531,13 +535,18 @@ func (s *Server) handleAdminBackupRestore(w http.ResponseWriter, r *http.Request
 	}
 
 	if newCfg != nil {
-		app.ConfigFileMu.Lock()
-		err := writeFileWithBackup("init.yaml", []byte(app.MarshalYAML(*newCfg)))
-		app.ConfigFileMu.Unlock()
-		if err != nil {
-			report.Errors = append(report.Errors, "init.yaml: "+err.Error())
+		yamlText, merr := app.MarshalYAMLStrict(*newCfg)
+		if merr != nil {
+			report.Errors = append(report.Errors, "init.yaml: "+merr.Error())
 		} else {
-			report.Restored = append(report.Restored, "init.yaml")
+			app.ConfigFileMu.Lock()
+			err := writeFileWithBackup("init.yaml", []byte(yamlText))
+			app.ConfigFileMu.Unlock()
+			if err != nil {
+				report.Errors = append(report.Errors, "init.yaml: "+err.Error())
+			} else {
+				report.Restored = append(report.Restored, "init.yaml")
+			}
 		}
 	}
 	if raw, ok := files["crontab"]; ok {

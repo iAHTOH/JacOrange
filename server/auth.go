@@ -90,23 +90,17 @@ type authFailures struct {
 // Не удалось создать файл — ключ живёт только в памяти, сессии придётся
 // завести заново после перезапуска; это не повод не запускать сервер.
 func (s *Server) initAuth() {
-	if s.auth == nil {
-		s.auth = &authState{fails: map[string]*authFailures{}}
-	}
-	s.auth.mu.Lock()
-	defer s.auth.mu.Unlock()
-	if len(s.auth.key) == 0 {
+	s.authOnce.Do(func() {
+		st := &authState{fails: map[string]*authFailures{}}
 		if key, err := readOrCreateAuthKey(authKeyFileName); err == nil {
-			s.auth.key = key
+			st.key = key
 		} else {
 			key := make([]byte, 32)
 			_, _ = rand.Read(key)
-			s.auth.key = key
+			st.key = key
 		}
-	}
-	if s.auth.fails == nil {
-		s.auth.fails = map[string]*authFailures{}
-	}
+		s.auth = st
+	})
 }
 
 func readOrCreateAuthKey(path string) ([]byte, error) {
@@ -507,7 +501,13 @@ func validateNewPassword(pass, login string) string {
 func (s *Server) writeConfigFile(cfg app.Config) error {
 	app.ConfigFileMu.Lock()
 	defer app.ConfigFileMu.Unlock()
-	yamlText := app.MarshalYAML(cfg)
+	yamlText, err := app.MarshalYAMLStrict(cfg)
+	if err != nil {
+		return fmt.Errorf("marshal init.yaml: %w", err)
+	}
+	if strings.TrimSpace(yamlText) == "" {
+		return fmt.Errorf("marshal init.yaml: empty document")
+	}
 	tmp, err := os.CreateTemp(".", "init.yaml.tmp-*")
 	if err != nil {
 		return err

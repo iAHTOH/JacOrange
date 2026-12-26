@@ -826,6 +826,7 @@ func (p *Parser) takeLogin(ctx context.Context) error {
 			return http.ErrUseLastResponse
 		},
 	}
+	defer loginClient.CloseIdleConnections()
 	resp, err := loginClient.Do(req)
 	if err != nil {
 		log.Printf("torrentby: login error: %v", err)
@@ -1068,8 +1069,17 @@ func (p *Parser) config() *app.Config {
 }
 
 func (p *Parser) UpdateConfig(cfg app.Config) {
+	old := p.config().TorrentBy
 	c := cfg
 	p.liveConfig.Store(&c)
+	if p.Client != nil && (old.Host != cfg.TorrentBy.Host || old.Alias != cfg.TorrentBy.Alias || old.UseProxy != cfg.TorrentBy.UseProxy || old.InsecureSkipVerify != cfg.TorrentBy.InsecureSkipVerify) {
+		p.Client.CloseIdleConnections()
+	}
+	if old.Host != cfg.TorrentBy.Host || old.Cookie != cfg.TorrentBy.Cookie || old.Login != cfg.TorrentBy.Login {
+		p.cookieMu.Lock()
+		p.dynCookie = ""
+		p.cookieMu.Unlock()
+	}
 	if p.Fetcher != nil {
 		p.Fetcher.UpdateConfig(cfg)
 	}

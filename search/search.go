@@ -38,7 +38,44 @@ func JackettSearchWith(src storage.BucketSource, p storage.SearchParams) (storag
 	return JackettSearchWithContext(context.Background(), src, p)
 }
 
+// WithTimeout derives the bounded context every local-index search runs under.
+// The budget is configurable (search_timeout_ms) and defaults to 10 seconds.
+func WithTimeout(ctx context.Context, cfg app.Config) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(ctx, cfg.SearchTimeout())
+}
+
+// masterEntriesContext asks a context-aware source (PostgreSQL) to bound the
+// master index rebuild by ctx; in-memory sources fall back to MasterEntries.
+func masterEntriesContext(ctx context.Context, src storage.BucketSource) map[string]storage.TorrentInfo {
+	if s, ok := src.(interface {
+		MasterEntriesContext(context.Context) map[string]storage.TorrentInfo
+	}); ok {
+		return s.MasterEntriesContext(ctx)
+	}
+	return src.MasterEntries()
+}
+
+// matchingKeysContext is MatchingKeys with the search context propagated to
+// the PostgreSQL query. The interface method stays on BucketSource for the
+// in-memory backend; context-aware backends implement the optional variant.
+func matchingKeysContext(ctx context.Context, src storage.BucketSource, terms []string, partial bool, limit int) map[string]struct{} {
+	if s, ok := src.(interface {
+		MatchingKeysContext(context.Context, []string, bool, int) map[string]struct{}
+	}); ok {
+		return s.MatchingKeysContext(ctx, terms, partial, limit)
+	}
+	return src.MatchingKeys(terms, partial, limit)
+}
+
 func JackettSearchWithContext(ctx context.Context, src storage.BucketSource, p storage.SearchParams) (storage.JackettResult, error) {
+	ctx, cancel := WithTimeout(ctx, src.GetConfig())
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return storage.JackettResult{Results: []storage.TorrentDetails{}}, err
+	}
 	torrents := make(map[string]storage.TorrentDetails, 64)
 	rqnum := p.IsSerial == -1 && p.UserAgent == "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/106.0.0.0 Safari/537.36"
 
@@ -76,7 +113,7 @@ func JackettSearchWithContext(ctx context.Context, src storage.BucketSource, p s
 	if strings.TrimSpace(title) != "" || strings.TrimSpace(titleOriginal) != "" {
 		n := core.SearchName(title)
 		o := core.SearchName(titleOriginal)
-		keys := limitKeysMap(src.GetConfig(), src.MatchingKeys([]string{n, o}, false, 0))
+		keys := limitKeysMap(src.GetConfig(), matchingKeysContext(ctx, src, []string{n, o}, false, 0))
 		buckets, err := src.OpenReadMany(ctx, keys)
 		if err != nil {
 			return storage.JackettResult{Results: []storage.TorrentDetails{}, RqNum: rqnum}, err
@@ -111,7 +148,7 @@ func JackettSearchWithContext(ctx context.Context, src storage.BucketSource, p s
 				if !exactdb && limitReads(src.GetConfig()) {
 					limit = src.GetConfig().MaxReadFile
 				}
-				keys := limitKeysMap(src.GetConfig(), src.MatchingKeys([]string{s}, !exactdb, limit))
+				keys := limitKeysMap(src.GetConfig(), matchingKeysContext(ctx, src, []string{s}, !exactdb, limit))
 				buckets, err := src.OpenReadMany(ctx, keys)
 				if err != nil {
 					torrentsSearchErr = err
@@ -187,11 +224,16 @@ func TorrentsSearchWith(src storage.BucketSource, p storage.TorrentsParams) ([]s
 }
 
 func TorrentsSearchWithContext(ctx context.Context, src storage.BucketSource, p storage.TorrentsParams) ([]storage.TorrentDetails, error) {
+	ctx, cancel := WithTimeout(ctx, src.GetConfig())
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	search := strings.TrimSpace(p.Search)
 	if search == "" || len(search) == 1 {
 		return []storage.TorrentDetails{}, nil
 	}
-	mdb := src.MasterEntries()
+	mdb := masterEntriesContext(ctx, src)
 	torrents := make(map[string]storage.TorrentDetails, 64)
 	// See add() in JackettSearch for why cloneTorrent is unnecessary here.
 	add := func(t storage.TorrentDetails) {
@@ -271,12 +313,17 @@ func QualitysWith(src storage.BucketSource, name, originalname, typ string, page
 }
 
 func QualitysWithContext(ctx context.Context, src storage.BucketSource, name, originalname, typ string, page, take int) (map[string]map[int]storage.QualityRowJSON, error) {
+	ctx, cancel := WithTimeout(ctx, src.GetConfig())
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	_s := core.SearchName(name)
 	_so := core.SearchName(originalname)
 	if _s == "" && _so == "" {
 		return map[string]map[int]storage.QualityRowJSON{}, nil
 	}
-	mdb := src.MasterEntries()
+	mdb := masterEntriesContext(ctx, src)
 	keys := make([]string, 0, len(mdb))
 	for key := range mdb {
 		if _s != "" && _so != "" {
@@ -1021,6 +1068,11 @@ func SearchWith(src storage.BucketSource, query, title, titleOriginal string, ye
 }
 
 func SearchWithContext(ctx context.Context, src storage.BucketSource, query, title, titleOriginal string, year, isSerial int) ([]storage.TorrentDetails, error) {
+	ctx, cancel := WithTimeout(ctx, src.GetConfig())
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	torrents := make(map[string]storage.TorrentDetails, 64)
 	add := func(t storage.TorrentDetails) {
 		url := asString(t["url"])
@@ -1038,7 +1090,7 @@ func SearchWithContext(ctx context.Context, src storage.BucketSource, query, tit
 	if title != "" || titleOriginal != "" {
 		n := core.SearchName(title)
 		o := core.SearchName(titleOriginal)
-		keys := src.MatchingKeys([]string{n, o}, false, 0)
+		keys := matchingKeysContext(ctx, src, []string{n, o}, false, 0)
 		buckets, err := src.OpenReadMany(ctx, keyList(keys))
 		if err != nil {
 			return nil, err
@@ -1063,9 +1115,9 @@ func SearchWithContext(ctx context.Context, src storage.BucketSource, query, tit
 		}
 	} else if strings.TrimSpace(query) != "" && len(strings.TrimSpace(query)) > 1 {
 		s := core.SearchName(query)
-		keys := src.MatchingKeys([]string{s}, false, 0)
+		keys := matchingKeysContext(ctx, src, []string{s}, false, 0)
 		if len(keys) == 0 {
-			keys = src.MatchingKeys([]string{s}, true, 0)
+			keys = matchingKeysContext(ctx, src, []string{s}, true, 0)
 		}
 		buckets, err := src.OpenReadMany(ctx, keyList(keys))
 		if err != nil {

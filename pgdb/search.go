@@ -26,6 +26,8 @@ func (db *DB) Search(query, title, titleOriginal string, year, isSerial int) ([]
 }
 
 func (db *DB) SearchContext(ctx context.Context, query, title, titleOriginal string, year, isSerial int) ([]storage.TorrentDetails, error) {
+	ctx, cancel := search.WithTimeout(ctx, db.GetConfig())
+	defer cancel()
 	items, err := search.SearchWithContext(ctx, db, query, title, titleOriginal, year, isSerial)
 	if err != nil {
 		return items, err
@@ -39,6 +41,8 @@ func (db *DB) JackettSearch(p storage.SearchParams) (storage.JackettResult, erro
 }
 
 func (db *DB) JackettSearchContext(ctx context.Context, p storage.SearchParams) (storage.JackettResult, error) {
+	ctx, cancel := search.WithTimeout(ctx, db.GetConfig())
+	defer cancel()
 	res, err := search.JackettSearchWithContext(ctx, db, p)
 	if err != nil {
 		return res, err
@@ -53,6 +57,8 @@ func (db *DB) TorrentsSearch(p storage.TorrentsParams) ([]storage.TorrentDetails
 }
 
 func (db *DB) TorrentsSearchContext(ctx context.Context, p storage.TorrentsParams) ([]storage.TorrentDetails, error) {
+	ctx, cancel := search.WithTimeout(ctx, db.GetConfig())
+	defer cancel()
 	items, err := search.TorrentsSearchWithContext(ctx, db, p)
 	if err != nil {
 		return items, err
@@ -66,6 +72,8 @@ func (db *DB) Qualitys(name, originalname, typ string, page, take int) (map[stri
 }
 
 func (db *DB) QualitysContext(ctx context.Context, name, originalname, typ string, page, take int) (map[string]map[int]storage.QualityRowJSON, error) {
+	ctx, cancel := search.WithTimeout(ctx, db.GetConfig())
+	defer cancel()
 	return search.QualitysWithContext(ctx, db, name, originalname, typ, page, take)
 }
 

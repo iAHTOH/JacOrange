@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"jacorange/storage"
 )
 
@@ -128,11 +130,10 @@ func (db *DB) StorageStats(ctx context.Context) (storage.StorageStats, error) {
 // identifier is quoted rather than passed as a parameter (names cannot be
 // parameters) — %I would need a round trip, pgx.Identifier does it locally.
 func (db *DB) countRows(ctx context.Context, table string) (int64, error) {
-	if strings.ContainsAny(table, `"`+"'") {
-		return 0, fmt.Errorf("pgdb: stats: bad relation name %q", table)
-	}
 	var n int64
-	q := `SELECT count(*) FROM "` + table + `"`
+	// pgx.Identifier quotes embedded quotes instead of trusting a hand-rolled
+	// concatenation; the name still originates from pg_class, never HTTP.
+	q := `SELECT count(*) FROM ` + pgx.Identifier{table}.Sanitize()
 	if err := db.pool.QueryRow(ctx, q).Scan(&n); err != nil {
 		return 0, fmt.Errorf("pgdb: stats: count %s: %w", table, err)
 	}

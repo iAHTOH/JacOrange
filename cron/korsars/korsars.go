@@ -189,6 +189,7 @@ func (p *Parser) takeLogin(ctx context.Context) error {
 			return http.ErrUseLastResponse
 		},
 	}
+	defer loginClient.CloseIdleConnections()
 	form := url.Values{
 		"login_username": {p.config().Korsars.Login.U},
 		"login_password": {p.config().Korsars.Login.P},
@@ -910,8 +911,16 @@ func (p *Parser) config() *app.Config {
 }
 
 func (p *Parser) UpdateConfig(cfg app.Config) {
+	old := p.config().Korsars
 	c := cfg
 	p.liveConfig.Store(&c)
+	if old.Host != cfg.Korsars.Host || old.Alias != cfg.Korsars.Alias ||
+		old.Cookie != cfg.Korsars.Cookie || old.Login != cfg.Korsars.Login {
+		p.cookieMu.Lock()
+		p.cookie = ""
+		p.cookieT = time.Time{}
+		p.cookieMu.Unlock()
+	}
 	if p.Fetcher != nil {
 		p.Fetcher.UpdateConfig(cfg)
 	}

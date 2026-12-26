@@ -405,7 +405,7 @@ func (p *Parser) downloadMagnet(ctx context.Context, torrentURL string) (string,
 		return "", nil
 	}
 
-	data, status, err := p.Fetcher.Download(torrentURL, p.config().Megapeer)
+	data, status, err := p.Fetcher.DownloadContext(ctx, torrentURL, p.config().Megapeer)
 	if err != nil {
 		return "", fmt.Errorf("magnet page failed for %s: %w", torrentURL, err)
 	}

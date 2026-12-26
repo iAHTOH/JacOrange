@@ -68,6 +68,11 @@ type PostgresSettings struct {
 	MaxConns int `json:"max_conns"`
 }
 
+// DefaultSearchTimeoutMs bounds one local index search. A healthy PostgreSQL
+// query over the trigram indexes answers in milliseconds; ten seconds is a
+// safety valve for a pathological query, not a normal latency budget.
+const DefaultSearchTimeoutMs = 10000
+
 // DefaultLiveSearchTimeoutMs is what a client waits for an on-demand search.
 // A tracker page is ~0.5-1s and they are asked in parallel, so 8s is several
 // times the usual answer; the cap is there for the case where a tracker
@@ -499,66 +504,115 @@ type Config struct {
 	// AllowUnauthenticatedLocal — legacy-режим: локальные/private адреса
 	// могут вызывать /cron, /dev, /debug и /jsondb без входа/ключей.
 	// По умолчанию false: локальность IP не считается аутентификацией.
-	AllowUnauthenticatedLocal bool                 `json:"allow_unauthenticated_local"`
-	MergeDuplicates           bool                 `json:"mergeduplicates"`
-	MergeNumDuplicates        bool                 `json:"mergenumduplicates"`
-	Log                       bool                 `json:"log"`
-	LogParsers                bool                 `json:"logParsers"`
-	LogRequests               bool                 `json:"logRequests"`
-	OpenStats                 bool                 `json:"openstats"`
-	OpenSync                  bool                 `json:"opensync"`
-	OpenSyncV1                bool                 `json:"opensync_v1"`
-	Web                       bool                 `json:"web"`
-	SyncAPI                   string               `json:"syncapi,omitempty"`
-	SyncTrackers              []string             `json:"synctrackers,omitempty"`
-	DisableTrackers           []string             `json:"disable_trackers,omitempty"`
-	SyncSport                 bool                 `json:"syncsport"`
-	SyncSpidr                 bool                 `json:"syncspidr"`
-	MaxReadFile               int                  `json:"maxreadfile"`
-	MemLimitMB                int                  `json:"memlimit"`
-	GCPercent                 int                  `json:"gcpercent"`
-	Torznab                   TorznabSettings      `json:"torznab"`
-	TimeStatsUpdate           int                  `json:"timeStatsUpdate"`
-	Tracks                    bool                 `json:"tracks"`
-	TracksMod                 int                  `json:"tracksmod"`
-	TracksDelay               int                  `json:"tracksdelay"`
-	TracksLog                 bool                 `json:"trackslog"`
-	TracksAttempt             int                  `json:"tracksatempt"`
-	TracksCategory            string               `json:"trackscategory"` // Deprecated: TorrServer category, unused by native analyzer (kept for init.yaml back-compat)
-	TracksInterval            TracksIntervalConfig `json:"tracksinterval"`
-	TSURI                     []string             `json:"tsuri"`           // Deprecated: TorrServer URLs, unused since native analyzer (kept for init.yaml back-compat)
-	Postgres                  PostgresSettings     `json:"postgres"`        // PostgreSQL storage backend
-	P2P                       P2PSettings          `json:"p2p"`             // DHT participant + metadata spider + BEP 44 federation
-	LiveSearch                LiveSearchSettings   `json:"livesearch"`      // On-demand tracker search for queries the index does not hold
-	FlareSolverr              FlareSolverrSettings `json:"flaresolverr"`    // External Byparr / FlareSolverr service
-	FlareSolverrGo            FlareSolverrGoConfig `json:"flaresolverr_go"` // Deprecated: embedded browser settings, ignored
-	Update                    UpdateSettings       `json:"update"`          // Self-update (OTA) from GitHub releases
-	Auth                      AuthSettings         `json:"auth"`            // Единственная учётная запись: администратор панели
-	Rutor                     TrackerSettings      `json:"Rutor"`
-	Megapeer                  TrackerSettings      `json:"Megapeer"`
-	TorrentBy                 TrackerSettings      `json:"TorrentBy"`
-	Kinozal                   TrackerSettings      `json:"Kinozal"`
-	NNMClub                   TrackerSettings      `json:"NNMClub"`
-	Bitru                     TrackerSettings      `json:"Bitru"`
-	Toloka                    TrackerSettings      `json:"Toloka"`
-	Mazepa                    TrackerSettings      `json:"Mazepa"`
-	Rutracker                 TrackerSettings      `json:"Rutracker"`
-	Selezen                   TrackerSettings      `json:"Selezen"`
-	Lostfilm                  TrackerSettings      `json:"Lostfilm"`
-	Animelayer                TrackerSettings      `json:"Animelayer"`
-	Anidub                    TrackerSettings      `json:"Anidub"`
-	Aniliberty                TrackerSettings      `json:"Aniliberty"`
-	Knaben                    TrackerSettings      `json:"Knaben"`
-	Anistar                   TrackerSettings      `json:"Anistar"`
-	Anifilm                   TrackerSettings      `json:"Anifilm"`
-	Leproduction              TrackerSettings      `json:"Leproduction"`
-	Korsars                   TrackerSettings      `json:"Korsars"`
-	Ultradox                  TrackerSettings      `json:"Ultradox"`
-	Viruseproject             TrackerSettings      `json:"Viruseproject"`
-	Anibelka                  TrackerSettings      `json:"Anibelka"`
-	SubsPlease                TrackerSettings      `json:"SubsPlease"`
-	Rudub                     TrackerSettings      `json:"Rudub"`
-	GlobalProxy               []ProxySettings      `json:"globalproxy"`
+	AllowUnauthenticatedLocal bool     `json:"allow_unauthenticated_local"`
+	MergeDuplicates           bool     `json:"mergeduplicates"`
+	MergeNumDuplicates        bool     `json:"mergenumduplicates"`
+	Log                       bool     `json:"log"`
+	LogParsers                bool     `json:"logParsers"`
+	LogRequests               bool     `json:"logRequests"`
+	OpenStats                 bool     `json:"openstats"`
+	OpenSync                  bool     `json:"opensync"`
+	OpenSyncV1                bool     `json:"opensync_v1"`
+	Web                       bool     `json:"web"`
+	SyncAPI                   string   `json:"syncapi,omitempty"`
+	SyncTrackers              []string `json:"synctrackers,omitempty"`
+	DisableTrackers           []string `json:"disable_trackers,omitempty"`
+	SyncSport                 bool     `json:"syncsport"`
+	SyncSpidr                 bool     `json:"syncspidr"`
+	MaxReadFile               int      `json:"maxreadfile"`
+	// SearchTimeoutMs bounds one search request against the local index
+	// (PostgreSQL query + bucket reads). Zero/negative means the default 10s.
+	SearchTimeoutMs int                  `json:"search_timeout_ms"`
+	MemLimitMB      int                  `json:"memlimit"`
+	GCPercent       int                  `json:"gcpercent"`
+	Torznab         TorznabSettings      `json:"torznab"`
+	TimeStatsUpdate int                  `json:"timeStatsUpdate"`
+	Tracks          bool                 `json:"tracks"`
+	TracksMod       int                  `json:"tracksmod"`
+	TracksDelay     int                  `json:"tracksdelay"`
+	TracksLog       bool                 `json:"trackslog"`
+	TracksAttempt   int                  `json:"tracksatempt"`
+	TracksCategory  string               `json:"trackscategory"` // Deprecated: TorrServer category, unused by native analyzer (kept for init.yaml back-compat)
+	TracksInterval  TracksIntervalConfig `json:"tracksinterval"`
+	TSURI           []string             `json:"tsuri"`           // Deprecated: TorrServer URLs, unused since native analyzer (kept for init.yaml back-compat)
+	Postgres        PostgresSettings     `json:"postgres"`        // PostgreSQL storage backend
+	P2P             P2PSettings          `json:"p2p"`             // DHT participant + metadata spider + BEP 44 federation
+	LiveSearch      LiveSearchSettings   `json:"livesearch"`      // On-demand tracker search for queries the index does not hold
+	FlareSolverr    FlareSolverrSettings `json:"flaresolverr"`    // External Byparr / FlareSolverr service
+	FlareSolverrGo  FlareSolverrGoConfig `json:"flaresolverr_go"` // Deprecated: embedded browser settings, ignored
+	Update          UpdateSettings       `json:"update"`          // Self-update (OTA) from GitHub releases
+	Auth            AuthSettings         `json:"auth"`            // Единственная учётная запись: администратор панели
+	Rutor           TrackerSettings      `json:"Rutor"`
+	Megapeer        TrackerSettings      `json:"Megapeer"`
+	TorrentBy       TrackerSettings      `json:"TorrentBy"`
+	Kinozal         TrackerSettings      `json:"Kinozal"`
+	NNMClub         TrackerSettings      `json:"NNMClub"`
+	Bitru           TrackerSettings      `json:"Bitru"`
+	Toloka          TrackerSettings      `json:"Toloka"`
+	Mazepa          TrackerSettings      `json:"Mazepa"`
+	Rutracker       TrackerSettings      `json:"Rutracker"`
+	Selezen         TrackerSettings      `json:"Selezen"`
+	Lostfilm        TrackerSettings      `json:"Lostfilm"`
+	Animelayer      TrackerSettings      `json:"Animelayer"`
+	Anidub          TrackerSettings      `json:"Anidub"`
+	Aniliberty      TrackerSettings      `json:"Aniliberty"`
+	Knaben          TrackerSettings      `json:"Knaben"`
+	Anistar         TrackerSettings      `json:"Anistar"`
+	Anifilm         TrackerSettings      `json:"Anifilm"`
+	Leproduction    TrackerSettings      `json:"Leproduction"`
+	Korsars         TrackerSettings      `json:"Korsars"`
+	Ultradox        TrackerSettings      `json:"Ultradox"`
+	Viruseproject   TrackerSettings      `json:"Viruseproject"`
+	Anibelka        TrackerSettings      `json:"Anibelka"`
+	SubsPlease      TrackerSettings      `json:"SubsPlease"`
+	Rudub           TrackerSettings      `json:"Rudub"`
+	GlobalProxy     []ProxySettings      `json:"globalproxy"`
+}
+
+// SearchTimeout is the effective local-search timeout, falling back to the
+// 10-second default for zero, negative or unparsable configuration.
+func (c Config) SearchTimeout() time.Duration {
+	ms := c.SearchTimeoutMs
+	if ms <= 0 {
+		ms = DefaultSearchTimeoutMs
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+// CloneConfig returns a deep copy of cfg. Every slice and pointer field is
+// duplicated so callers may mutate the copy (for example, strip credentials
+// before a backup or overlay a partial JSON save) without touching the live
+// config shared with running parsers.
+func CloneConfig(cfg Config) Config {
+	out := cfg
+	out.TrustedProxies = cloneStrings(cfg.TrustedProxies)
+	out.AllowedOrigins = cloneStrings(cfg.AllowedOrigins)
+	out.SyncTrackers = cloneStrings(cfg.SyncTrackers)
+	out.DisableTrackers = cloneStrings(cfg.DisableTrackers)
+	out.TSURI = cloneStrings(cfg.TSURI)
+	out.LiveSearch.Trackers = cloneStrings(cfg.LiveSearch.Trackers)
+	out.P2P.Federation.BootstrapPeers = cloneStrings(cfg.P2P.Federation.BootstrapPeers)
+	if cfg.FlareSolverrGo.Headless != nil {
+		headless := *cfg.FlareSolverrGo.Headless
+		out.FlareSolverrGo.Headless = &headless
+	}
+	if cfg.GlobalProxy != nil {
+		out.GlobalProxy = make([]ProxySettings, len(cfg.GlobalProxy))
+		for i, p := range cfg.GlobalProxy {
+			p.List = cloneStrings(p.List)
+			out.GlobalProxy[i] = p
+		}
+	}
+	return out
+}
+
+func cloneStrings(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
 }
 
 func DefaultConfig() Config {
@@ -577,6 +631,7 @@ func DefaultConfig() Config {
 		SyncSport:          true,
 		SyncSpidr:          true,
 		MaxReadFile:        200,
+		SearchTimeoutMs:    DefaultSearchTimeoutMs,
 		GCPercent:          50,
 		Torznab:            TorznabSettings{Enable: true, EnrichTitles: true},
 		TimeStatsUpdate:    90,

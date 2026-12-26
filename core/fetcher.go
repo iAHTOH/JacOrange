@@ -48,9 +48,13 @@ var (
 	flareDomainSweepCnt int
 
 	// flareSolveWG tracks in-flight solves so CloseFlareService can wait for them.
+	// flareBeginMu serializes Add with raising flareShutdown: a solve that
+	// passed the earlier Load check but was still waiting for a slot/lock can
+	// never register after CloseFlareService has seen the counter at zero.
 	flareSolveWG  sync.WaitGroup
 	flareInflight atomic.Int32
 	flareShutdown atomic.Bool
+	flareBeginMu  sync.Mutex
 
 	// Circuit breaker: timestamps of last failed solve per domain. Callers that
 	// retry immediately after a 90s timeout get a fast 503 instead of asking the
@@ -162,7 +166,9 @@ func currentFlareConfig() app.FlareSolverrSettings {
 // ones to finish. There is no local browser to tear down — the only thing a
 // shutdown can strand is a request already on the wire.
 func CloseFlareService() {
+	flareBeginMu.Lock()
 	flareShutdown.Store(true)
+	flareBeginMu.Unlock()
 
 	done := make(chan struct{})
 	go func() {
@@ -173,6 +179,52 @@ func CloseFlareService() {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		log.Printf("flaresolverr: shutdown timeout, %d solves still in flight", flareInflight.Load())
+	}
+	flareSvcMu.Lock()
+	if flareSvc != nil && flareSvc.http != nil {
+		flareSvc.http.CloseIdleConnections()
+	}
+	flareSvcMu.Unlock()
+}
+
+// beginFlareSolve registers one in-flight solve under flareBeginMu, refusing
+// when shutdown has begun. The returned function must be deferred.
+func beginFlareSolve(ctx context.Context) (func(), error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	flareBeginMu.Lock()
+	defer flareBeginMu.Unlock()
+	if flareShutdown.Load() {
+		return nil, fmt.Errorf("flaresolverr: service is shutting down")
+	}
+	flareSolveWG.Add(1)
+	flareInflight.Add(1)
+	return func() {
+		flareInflight.Add(-1)
+		flareSolveWG.Done()
+	}, nil
+}
+
+// lockDomainContext acquires the per-domain solve lock, giving up if ctx is
+// cancelled while another request holds it.
+func lockDomainContext(ctx context.Context, domain string) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	mu := getDomainLock(domain)
+	for {
+		if mu.TryLock() {
+			return mu.Unlock, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(2 * time.Millisecond):
+		}
 	}
 }
 
@@ -476,7 +528,7 @@ const flareSessionTTL = 60 * time.Minute
 // Previously-solved sessions written to SetFlarePersistDir are rehydrated so
 // quick restarts don't trigger a fresh Chrome solve for every tracker.
 func NewFetcher(cfg app.Config) *Fetcher {
-	c := cfg
+	c := app.CloneConfig(cfg)
 	f := &Fetcher{
 		flareCache: loadFlareSessions(flareSessionTTL),
 	}
@@ -484,26 +536,66 @@ func NewFetcher(cfg app.Config) *Fetcher {
 	return f
 }
 
-// GetConfig returns a snapshot of the fetcher's current configuration.
+// GetConfig returns a deep copy of the fetcher's current configuration.
 func (f *Fetcher) GetConfig() app.Config {
 	if p := f.cfg.Load(); p != nil {
-		return *p
+		return app.CloneConfig(*p)
 	}
 	return app.Config{}
 }
 
+// trackerNetworkChanged reports whether any tracker setting that selects a TLS
+// client profile (proxy opt-in, TLS verification, or the host whose keep-alive
+// pool the profile was used for) changed between snapshots.
+func trackerNetworkChanged(old, cfg app.Config) bool {
+	for _, def := range app.ParserDefs() {
+		if def.SharedConfig {
+			continue
+		}
+		a, b := def.Config(&old), def.Config(&cfg)
+		if a.Host != b.Host || a.Alias != b.Alias ||
+			a.UseProxy != b.UseProxy || a.InsecureSkipVerify != b.InsecureSkipVerify {
+			return true
+		}
+	}
+	return false
+}
+
+// clearFlareSessions drops every cached browser clearance for this fetcher:
+// both the in-memory map and the persisted flare half in SessionStore. Auth
+// cookies are untouched; they are owned by parsers and keyed by tracker.
+func (f *Fetcher) clearFlareSessions() {
+	f.flareMu.Lock()
+	domains := make([]string, 0, len(f.flareCache))
+	for domain := range f.flareCache {
+		domains = append(domains, domain)
+	}
+	f.flareCache = map[string]*flareSession{}
+	f.flareMu.Unlock()
+	for _, domain := range domains {
+		forgetBrowserCookies(domain)
+		deleteFlareSession(domain)
+	}
+}
+
 // UpdateConfig updates the fetcher's config for hot-reload. Credential or
 // proxy changes invalidate the TLS-client cache so no stale proxy/password
-// connection pool survives the reload.
+// connection pool survives the reload. A changed solver endpoint or proxy also
+// drops cached browser sessions/clearances, which are tied to the old path.
 func (f *Fetcher) UpdateConfig(cfg app.Config) {
 	old := f.GetConfig()
-	c := cfg
+	c := app.CloneConfig(cfg)
 	f.cfg.Store(&c)
-	if !reflect.DeepEqual(old.GlobalProxy, cfg.GlobalProxy) {
+	proxyChanged := !reflect.DeepEqual(old.GlobalProxy, cfg.GlobalProxy)
+	if proxyChanged || trackerNetworkChanged(old, cfg) {
 		ResetTLSClientCache()
 	}
-	if old.FlareSolverr != cfg.FlareSolverr {
+	solverChanged := old.FlareSolverr != cfg.FlareSolverr
+	if solverChanged {
 		InitFlareService(cfg.FlareSolverr)
+	}
+	if solverChanged || proxyChanged {
+		f.clearFlareSessions()
 	}
 }
 
@@ -1383,9 +1475,11 @@ func (f *Fetcher) solveFlare(parent context.Context, rawURL, domain, cookie stri
 		return nil, nil, fmt.Errorf("flaresolverr: %s in cooldown for %s after recent failure: %w", domain, remaining.Round(time.Second), ErrFlareCooldown)
 	}
 
-	dm := getDomainLock(domain)
-	dm.Lock()
-	defer dm.Unlock()
+	unlockDomain, err := lockDomainContext(parent, domain)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer unlockDomain()
 
 	// Re-check cache after acquiring domain lock: a prior concurrent caller
 	// may have already solved this domain. Skip when forceRender because the
@@ -1407,13 +1501,16 @@ func (f *Fetcher) solveFlare(parent context.Context, rawURL, domain, cookie stri
 		return nil, nil, fmt.Errorf("flaresolverr: service is shutting down")
 	}
 
-	releaseSlot := acquireFlareSlot()
+	releaseSlot, err := acquireFlareSlotContext(parent)
+	if err != nil {
+		return nil, nil, err
+	}
 	defer releaseSlot()
-
-	flareSolveWG.Add(1)
-	flareInflight.Add(1)
-	defer flareSolveWG.Done()
-	defer flareInflight.Add(-1)
+	finishSolve, err := beginFlareSolve(parent)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer finishSolve()
 
 	// All domains share one persistent browser session; see flareSharedSessionID.
 	// Firefox isolates cookies per origin inside the session's jar, so domains
@@ -1469,7 +1566,9 @@ func (f *Fetcher) solveFlare(parent context.Context, rawURL, domain, cookie stri
 		Cookies:       send,
 	})
 	if err != nil {
-		markFlareFailure(domain)
+		if parent.Err() == nil {
+			markFlareFailure(domain)
+		}
 		return nil, nil, err
 	}
 	clearFlareFailure(domain)
@@ -1588,6 +1687,7 @@ func (f *Fetcher) solveFlare(parent context.Context, rawURL, domain, cookie stri
 // The caller's cookies are injected first, so a login that needs an existing
 // session (a guest id, a CSRF cookie) still has it.
 func (f *Fetcher) PostViaBrowser(ctx context.Context, rawURL, postData, cookie string) (cookies, body string, err error) {
+	ctx = ensureContext(ctx)
 	if flareShutdown.Load() {
 		return "", "", fmt.Errorf("flaresolverr: service is shutting down")
 	}
@@ -1621,15 +1721,21 @@ func (f *Fetcher) PostViaBrowser(ctx context.Context, rawURL, postData, cookie s
 	// stays. If a non-login caller is ever added, it has to decide this again
 	// rather than inherit the exemption.
 
-	dm := getDomainLock(domain)
-	dm.Lock()
-	defer dm.Unlock()
-	releaseSlot := acquireFlareSlot()
+	unlockDomain, err := lockDomainContext(ctx, domain)
+	if err != nil {
+		return "", "", err
+	}
+	defer unlockDomain()
+	releaseSlot, err := acquireFlareSlotContext(ctx)
+	if err != nil {
+		return "", "", err
+	}
 	defer releaseSlot()
-	flareSolveWG.Add(1)
-	flareInflight.Add(1)
-	defer flareSolveWG.Done()
-	defer flareInflight.Add(-1)
+	finishSolve, err := beginFlareSolve(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	defer finishSolve()
 
 	log.Printf("flaresolverr: submitting a form to %s in the browser", domain)
 	solveCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
@@ -1645,7 +1751,9 @@ func (f *Fetcher) PostViaBrowser(ctx context.Context, rawURL, postData, cookie s
 		Cookies:       cookiesForBrowser(domain, cookie),
 	})
 	if err != nil {
-		markFlareFailure(domain)
+		if ctx.Err() == nil {
+			markFlareFailure(domain)
+		}
 		return "", "", err
 	}
 
@@ -1672,6 +1780,7 @@ func (f *Fetcher) PostViaBrowser(ctx context.Context, rawURL, postData, cookie s
 // the calling parser needs the rendered HTML or a Turnstile token in
 // addition to cookies.
 func (f *Fetcher) SolveForLogin(ctx context.Context, rawURL string) (cookies, userAgent, body, turnstileToken string, err error) {
+	ctx = ensureContext(ctx)
 	if flareShutdown.Load() {
 		return "", "", "", "", fmt.Errorf("flaresolverr: service is shutting down")
 	}
@@ -1684,18 +1793,21 @@ func (f *Fetcher) SolveForLogin(ctx context.Context, rawURL string) (cookies, us
 	// PostViaBrowser: this is a login path, and a cooldown opened by an
 	// unrelated page stall must not be reported as a Cloudflare problem with
 	// the credentials. A failure here still marks the domain.
-	dm := getDomainLock(domain)
-	dm.Lock()
-	defer dm.Unlock()
-	if flareShutdown.Load() {
-		return "", "", "", "", fmt.Errorf("flaresolverr: service is shutting down")
+	unlockDomain, err := lockDomainContext(ctx, domain)
+	if err != nil {
+		return "", "", "", "", err
 	}
-	releaseSlot := acquireFlareSlot()
+	defer unlockDomain()
+	releaseSlot, err := acquireFlareSlotContext(ctx)
+	if err != nil {
+		return "", "", "", "", err
+	}
 	defer releaseSlot()
-	flareSolveWG.Add(1)
-	flareInflight.Add(1)
-	defer flareSolveWG.Done()
-	defer flareInflight.Add(-1)
+	finishSolve, err := beginFlareSolve(ctx)
+	if err != nil {
+		return "", "", "", "", err
+	}
+	defer finishSolve()
 
 	log.Printf("flaresolverr: solving login flow for %s", domain)
 	browserID := flareSharedSessionID
@@ -1710,7 +1822,9 @@ func (f *Fetcher) SolveForLogin(ctx context.Context, rawURL string) (cookies, us
 		Session:       browserID,
 	})
 	if err != nil {
-		markFlareFailure(domain)
+		if ctx.Err() == nil {
+			markFlareFailure(domain)
+		}
 		return "", "", "", "", err
 	}
 
@@ -1758,6 +1872,7 @@ func (f *Fetcher) SolveForLogin(ctx context.Context, rawURL string) (cookies, us
 // or when CF rotates clearance between the GET and the POST. Going through
 // the browser sidesteps both.
 func (f *Fetcher) LoginViaFlare(ctx context.Context, rawURL, postData string) (cookies, userAgent, body string, err error) {
+	ctx = ensureContext(ctx)
 	if flareShutdown.Load() {
 		return "", "", "", fmt.Errorf("flaresolverr: service is shutting down")
 	}
@@ -1771,20 +1886,21 @@ func (f *Fetcher) LoginViaFlare(ctx context.Context, rawURL, postData string) (c
 	// unrelated page stall must not be reported as a Cloudflare problem with
 	// the credentials. A failure here still marks the domain.
 
-	dm := getDomainLock(domain)
-	dm.Lock()
-	defer dm.Unlock()
-
-	if flareShutdown.Load() {
-		return "", "", "", fmt.Errorf("flaresolverr: service is shutting down")
+	unlockDomain, err := lockDomainContext(ctx, domain)
+	if err != nil {
+		return "", "", "", err
 	}
-
-	releaseSlot := acquireFlareSlot()
+	defer unlockDomain()
+	releaseSlot, err := acquireFlareSlotContext(ctx)
+	if err != nil {
+		return "", "", "", err
+	}
 	defer releaseSlot()
-	flareSolveWG.Add(1)
-	flareInflight.Add(1)
-	defer flareSolveWG.Done()
-	defer flareInflight.Add(-1)
+	finishSolve, err := beginFlareSolve(ctx)
+	if err != nil {
+		return "", "", "", err
+	}
+	defer finishSolve()
 
 	browserID := flareSharedSessionID
 	log.Printf("flaresolverr: submitting login POST for %s", domain)
@@ -1801,7 +1917,9 @@ func (f *Fetcher) LoginViaFlare(ctx context.Context, rawURL, postData string) (c
 		Session:       browserID,
 	})
 	if err != nil {
-		markFlareFailure(domain)
+		if ctx.Err() == nil {
+			markFlareFailure(domain)
+		}
 		return "", "", "", err
 	}
 
@@ -1860,7 +1978,9 @@ func (f *Fetcher) LoginViaFlare(ctx context.Context, rawURL, postData string) (c
 	}
 
 	if cookies == "" {
-		markFlareFailure(domain)
+		if ctx.Err() == nil {
+			markFlareFailure(domain)
+		}
 		return "", userAgent, body, fmt.Errorf("flaresolverr: %s login POST returned 0 cookies (even after follow-up probe)", domain)
 	}
 	clearFlareFailure(domain)

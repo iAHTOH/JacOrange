@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -12,7 +13,20 @@ import (
 // The node tree fixes the key order; scalar strings use double-quoted YAML so
 // passwords, DSNs, cookies and proxy credentials round-trip safely even when
 // they contain quotes, backslashes, '#', newlines or tabs.
+//
+// It is kept as the convenient string-returning form for tests and callers
+// that treat a failure as an empty document. Every path that writes init.yaml
+// or verifies its content must use MarshalYAMLStrict instead: silently writing
+// an empty config would erase the whole deployment.
 func MarshalYAML(cfg Config) string {
+	out, _ := MarshalYAMLStrict(cfg)
+	return out
+}
+
+// MarshalYAMLStrict renders Config to init.yaml text and returns an error if
+// YAML encoding fails. Callers writing init.yaml must abort on error instead
+// of replacing the file with an empty document.
+func MarshalYAMLStrict(cfg Config) (string, error) {
 	root := mapNode()
 
 	// Server
@@ -53,6 +67,7 @@ func MarshalYAML(cfg Config) string {
 
 	// Runtime
 	addKV(root, "maxreadfile", scalarNode(cfg.MaxReadFile))
+	addKV(root, "search_timeout_ms", scalarNode(cfg.SearchTimeoutMs))
 	addKV(root, "memlimit", scalarNode(cfg.MemLimitMB))
 	addKV(root, "gcpercent", scalarNode(cfg.GCPercent))
 
@@ -169,10 +184,12 @@ func MarshalYAML(cfg Config) string {
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
 	if err := enc.Encode(root); err != nil {
-		return ""
+		return "", fmt.Errorf("config: encode init.yaml: %w", err)
 	}
-	_ = enc.Close()
-	return "---\n" + buf.String()
+	if err := enc.Close(); err != nil {
+		return "", fmt.Errorf("config: close yaml encoder: %w", err)
+	}
+	return "---\n" + buf.String(), nil
 }
 
 func addTrackerNode(root *yaml.Node, name string, t TrackerSettings) {

@@ -63,10 +63,11 @@ func (s *Store) shard(key string) *sync.Mutex {
 func (s *Store) GetConfig() app.Config {
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
-	return s.cfg
+	return app.CloneConfig(s.cfg)
 }
 
 func (s *Store) SetConfig(cfg app.Config) {
+	cfg = app.CloneConfig(cfg)
 	s.cfgMu.Lock()
 	s.cfg = cfg
 	s.cfgMu.Unlock()

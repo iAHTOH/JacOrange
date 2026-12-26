@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -24,7 +25,10 @@ func LoadConfig(path string) (Config, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			text := MarshalYAML(cfg)
+			text, merr := MarshalYAMLStrict(cfg)
+			if merr != nil {
+				return cfg, fmt.Errorf("create default %s: %w", path, merr)
+			}
 			if werr := os.WriteFile(path, []byte(text), 0o600); werr != nil {
 				return cfg, fmt.Errorf("create default %s: %w", path, werr)
 			}
@@ -596,6 +600,35 @@ func setProxyKV(p *ProxySettings, where, k, v string) {
 	}
 }
 
+// parseTimeoutMsAt reads either milliseconds (bare integer) or a Go duration
+// string ("10s", "500ms"). search_timeout is time, so both spellings are
+// accepted; anything unreadable warns and leaves the value at zero (default).
+func parseTimeoutMsAt(where, k, v string) int {
+	s := strings.Trim(strings.TrimSpace(v), `"`)
+	if isBlankValue(s) {
+		return 0
+	}
+	if n, err := strconv.Atoi(s); err == nil {
+		if n < 0 {
+			log.Printf("config: %s: %q is negative — using 0", keyPath(where, k), s)
+			return 0
+		}
+		return n
+	}
+	if d, err := time.ParseDuration(s); err == nil {
+		if d < 0 {
+			log.Printf("config: %s: %q is negative — using 0", keyPath(where, k), s)
+			return 0
+		}
+		if ms := int(d / time.Millisecond); ms > 0 {
+			return ms
+		}
+		return 1 // sub-millisecond durations still mean "very short", not "default"
+	}
+	log.Printf("config: %s: %q is not a timeout in ms or duration — using 0", keyPath(where, k), s)
+	return 0
+}
+
 func setConfigKV(cfg *Config, k, v string) {
 	num := func() int { return parseIntAt("", k, v) }
 	flag := func() bool { return parseBoolAt("", k, v) }
@@ -626,7 +659,7 @@ func setConfigKV(cfg *Config, k, v string) {
 		cfg.Log = flag()
 	case "logParsers":
 		cfg.LogParsers = flag()
-	case "logrequests":
+	case "logRequests", "logrequests":
 		cfg.LogRequests = flag()
 	case "openstats":
 		cfg.OpenStats = flag()
@@ -644,6 +677,8 @@ func setConfigKV(cfg *Config, k, v string) {
 		cfg.SyncSpidr = flag()
 	case "maxreadfile":
 		cfg.MaxReadFile = num()
+	case "search_timeout_ms", "search_timeout", "searchtimeout_ms", "searchtimeout", "searchTimeout":
+		cfg.SearchTimeoutMs = parseTimeoutMsAt("", k, v)
 	case "memlimit":
 		cfg.MemLimitMB = num()
 	case "gcpercent":
@@ -676,5 +711,12 @@ func setConfigKV(cfg *Config, k, v string) {
 		cfg.TracksCategory = unquote(v)
 	case "tsuri":
 		cfg.TSURI = []string{}
+	case "globalproxy":
+		// `globalproxy: []` is the explicit spelling of "no proxies". Without
+		// this the line fell through and DefaultConfig's .onion entry came back
+		// after every restart.
+		if v := strings.TrimSpace(stripInlineComment(v)); v == "" || v == "[]" {
+			cfg.GlobalProxy = nil
+		}
 	}
 }

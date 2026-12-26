@@ -1330,8 +1330,15 @@ func (p *Parser) config() *app.Config {
 }
 
 func (p *Parser) UpdateConfig(cfg app.Config) {
+	old := p.config().Toloka
 	c := cfg
 	p.liveConfig.Store(&c)
+	if old.Host != cfg.Toloka.Host || old.Alias != cfg.Toloka.Alias ||
+		old.Cookie != cfg.Toloka.Cookie || old.Login != cfg.Toloka.Login {
+		p.cookieMu.Lock()
+		p.cookie = ""
+		p.cookieMu.Unlock()
+	}
 	if p.Fetcher != nil {
 		p.Fetcher.UpdateConfig(cfg)
 	}

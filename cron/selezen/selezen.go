@@ -109,7 +109,6 @@ type Parser struct {
 	cookieMu         sync.Mutex
 	cookie           string
 	lastLoginAttempt time.Time
-	domain           string
 }
 
 type ParseResult struct {
@@ -121,10 +120,14 @@ type ParseResult struct {
 	Failed  int    `json:"failed"`
 }
 
+func (p *Parser) domainKey() string {
+	return core.DomainFromHost(p.config().Selezen.Host)
+}
+
 func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
-	p := &Parser{Config: cfg, DB: db, DataDir: dataDir, Fetcher: core.NewFetcher(cfg), domain: core.DomainFromHost(cfg.Selezen.Host)}
+	p := &Parser{Config: cfg, DB: db, DataDir: dataDir, Fetcher: core.NewFetcher(cfg)}
 	_ = p.loadTasks()
-	if saved, _ := core.DefaultSessionStore().LoadAuth(p.domain); saved != "" {
+	if saved, _ := core.DefaultSessionStore().LoadAuth(p.domainKey()); saved != "" {
 		p.cookie = saved
 		log.Printf("selezen: loaded saved cookie from disk")
 	}
@@ -362,7 +365,7 @@ func (p *Parser) invalidateCookie() {
 	p.cookie = ""
 	p.lastLoginAttempt = time.Time{}
 	p.cookieMu.Unlock()
-	_ = core.DefaultSessionStore().DeleteAuth(p.domain)
+	_ = core.DefaultSessionStore().DeleteAuth(p.domainKey())
 }
 
 // loginConfigured reports whether init.yaml supplies something to authenticate
@@ -469,7 +472,7 @@ func (p *Parser) ensureCookie(ctx context.Context) (string, error) {
 	p.cookie = cookie
 	p.cookieMu.Unlock()
 	if cookie != "" {
-		_ = core.DefaultSessionStore().SaveAuth(p.domain, cookie)
+		_ = core.DefaultSessionStore().SaveAuth(p.domainKey(), cookie)
 	}
 	return cookie, nil
 }
@@ -487,29 +490,28 @@ func (p *Parser) takeLogin(ctx context.Context) (string, error) {
 	vals.Set("login_password", p.config().Selezen.Login.P)
 	vals.Set("login_not_save", "1")
 	vals.Set("login", "submit")
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, host, strings.NewReader(vals.Encode()))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("User-Agent", selezenUA)
-	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
-	req.Header.Set("Referer", host+"/")
-	req.Header.Set("Origin", host)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	// Use separate client with redirect disabled to capture Set-Cookie from 302
-	loginClient := &http.Client{
-		Timeout: 20 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
+	// The login POST goes through the shared Fetcher for the same reason the
+	// page gets do: globalproxy rules, the tracker's useproxy, TLS
+	// impersonation and the caller's context all live there. A raw net/http
+	// client here silently bypassed the configured proxy.
+	res, err := p.Fetcher.Do(host, p.config().Selezen, core.FetchOptions{
+		Context:     ctx,
+		Method:      http.MethodPost,
+		Body:        []byte(vals.Encode()),
+		ContentType: "application/x-www-form-urlencoded",
+		UserAgent:   selezenUA,
+		NoRedirect:  true,
+		ExtraHeaders: map[string]string{
+			"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+			"Accept-Language": "en-US,en;q=0.9",
+			"Referer":         host + "/",
+			"Origin":          host,
 		},
-	}
-	resp, err := loginClient.Do(req)
+	})
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
-	for _, setCookie := range resp.Header.Values("Set-Cookie") {
+	for _, setCookie := range res.Header.Values("Set-Cookie") {
 		if m := loginSessionCookieRe.FindStringSubmatch(setCookie); len(m) > 1 && strings.TrimSpace(m[1]) != "" {
 			return fmt.Sprintf("PHPSESSID=%s; _ym_isad=2;", strings.TrimSpace(m[1])), nil
 		}
@@ -518,7 +520,7 @@ func (p *Parser) takeLogin(ctx context.Context) (string, error) {
 	// Returning an empty cookie with a nil error made all three look exactly
 	// like "login is not configured", and the run carried on anonymously.
 	return "", fmt.Errorf("selezen: login POST returned %d without a session cookie; set: [%s]",
-		resp.StatusCode, core.CookieNames(resp.Header.Values("Set-Cookie")...))
+		res.StatusCode, core.CookieNames(res.Header.Values("Set-Cookie")...))
 }
 
 // fetchText routes through the shared Fetcher so the tracker's fetchmode
@@ -933,8 +935,14 @@ func (p *Parser) config() *app.Config {
 }
 
 func (p *Parser) UpdateConfig(cfg app.Config) {
+	old := p.config().Selezen
 	c := cfg
 	p.liveConfig.Store(&c)
+	if old.Host != cfg.Selezen.Host || old.Cookie != cfg.Selezen.Cookie || old.Login != cfg.Selezen.Login {
+		p.cookieMu.Lock()
+		p.cookie = ""
+		p.cookieMu.Unlock()
+	}
 	if p.Fetcher != nil {
 		p.Fetcher.UpdateConfig(cfg)
 	}
