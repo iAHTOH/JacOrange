@@ -104,7 +104,7 @@ func newDockerClient() (*dockerClient, error) {
 	case strings.HasPrefix(host, "unix://"):
 		path := strings.TrimPrefix(host, "unix://")
 		if _, err := os.Stat(path); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrDockerUnavailable, err)
+			return nil, fmt.Errorf("%w: %w", ErrDockerUnavailable, err)
 		}
 		transport = &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -145,7 +145,7 @@ func (c *dockerClient) detectVersion(ctx context.Context) error {
 	}
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrDockerUnavailable, err)
+		return fmt.Errorf("%w: %w", ErrDockerUnavailable, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -153,7 +153,7 @@ func (c *dockerClient) detectVersion(ctx context.Context) error {
 	}
 	var v dockerVersion
 	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
-		return fmt.Errorf("%w: %v", ErrDockerUnavailable, err)
+		return fmt.Errorf("%w: %w", ErrDockerUnavailable, err)
 	}
 	if v.APIVersion == "" {
 		return fmt.Errorf("%w: empty ApiVersion", ErrDockerUnavailable)
@@ -214,7 +214,7 @@ func (c *dockerClient) pullImage(ctx context.Context, ref string) error {
 	pullClient := &http.Client{Transport: c.client.Transport}
 	resp, err := pullClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrDockerUnavailable, err)
+		return fmt.Errorf("%w: %w", ErrDockerUnavailable, err)
 	}
 	defer resp.Body.Close()
 	// Ответ — поток прогресса (JSON-кадры); дочитываем и выбрасываем.

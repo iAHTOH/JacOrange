@@ -352,12 +352,14 @@ func parseTopicHTML(body string, loc *time.Location) (topicInfo, bool) {
 }
 
 // parseRuDate reads the site's "23 июл 2026, 08:56" stamps.
+var ruDateRe = regexp.MustCompile(`^(\d{1,2})\s+([А-Яа-яЁё]+)\s+(\d{4})(?:,\s*(\d{2}):(\d{2}))?`)
+
 func parseRuDate(s string, loc *time.Location) time.Time {
 	if loc == nil {
 		loc = time.Local
 	}
 	s = strings.TrimSpace(spacesRe.ReplaceAllString(strings.ReplaceAll(s, " ", " "), " "))
-	m := regexp.MustCompile(`^(\d{1,2})\s+([А-Яа-яЁё]+)\s+(\d{4})(?:,\s*(\d{2}):(\d{2}))?`).FindStringSubmatch(s)
+	m := ruDateRe.FindStringSubmatch(s)
 	if len(m) < 4 {
 		return time.Time{}
 	}

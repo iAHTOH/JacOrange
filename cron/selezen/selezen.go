@@ -832,8 +832,10 @@ func parseNames(title string) (string, string, int) {
 	return "", "", 0
 }
 
+var selezenFallbackRe = regexp.MustCompile(`(\[|/|\(|\|)`)
+
 func fallbackName(title string) string {
-	parts := regexp.MustCompile(`(\[|/|\(|\|)`).Split(title, 2)
+	parts := selezenFallbackRe.Split(title, 2)
 	if len(parts) == 0 {
 		return ""
 	}

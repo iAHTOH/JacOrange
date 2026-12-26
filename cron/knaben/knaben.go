@@ -507,8 +507,11 @@ func formatSize(bytes int64) string {
 		return fmt.Sprintf("%.2f TB", float64(bytes)/float64(tb))
 	}
 }
+
+var knabenHTMLReplacer = strings.NewReplacer("&amp;", "&", "&quot;", "\"", "&#39;", "'", "&lt;", "<", "&gt;", ">")
+
 func htmlDecode(s string) string {
-	return strings.NewReplacer("&amp;", "&", "&quot;", "\"", "&#39;", "'", "&lt;", "<", "&gt;", ">").Replace(s)
+	return knabenHTMLReplacer.Replace(s)
 }
 func asString(v any) string { return convert.String(v) }
 func (p *Parser) apiDelay() time.Duration {

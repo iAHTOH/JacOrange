@@ -246,7 +246,7 @@ func (p *Parser) UpdateTasksParse(ctx context.Context) (map[string][]Task, error
 // ellipsis link's text is not numeric.
 func pagerMaxPage(htmlBody, cat string) (maxPages, links int) {
 	catEsc := regexp.QuoteMeta(cat)
-	catRe := regexp.MustCompile(`(?i)<a href="browse\.php\?tmp=` + catEsc + `&(?:amp;)?page=[^"]+">([0-9]+)</a>`)
+	catRe := core.CachedRegex(`(?i)<a href="browse\.php\?tmp=` + catEsc + `&(?:amp;)?page=[^"]+">([0-9]+)</a>`)
 	matches := catRe.FindAllStringSubmatch(htmlBody, -1)
 	maxPages = 1
 	for _, m := range matches {
@@ -616,8 +616,13 @@ func parseTitle(cat, title, row string) (string, string, int) {
 	return "", "", 0
 }
 
+var (
+	bitruFallbackRe = regexp.MustCompile(`(\[|\/|\(|\|)`)
+	bitruSizeRe     = regexp.MustCompile(`(?i)([0-9]+(?:[\.,][0-9]+)?)\s*(TB|GB|MB|KB|ТБ|ГБ|МБ|КБ)`)
+)
+
 func fallbackName(title string) string {
-	parts := regexp.MustCompile(`(\[|\/|\(|\|)`).Split(title, 2)
+	parts := bitruFallbackRe.Split(title, 2)
 	if len(parts) == 0 {
 		return ""
 	}
@@ -638,7 +643,7 @@ func parseBitruDate(day, monWord, year, hm string) time.Time {
 }
 
 func parseSizeBytes(v string) int64 {
-	m := regexp.MustCompile(`(?i)([0-9]+(?:[\.,][0-9]+)?)\s*(TB|GB|MB|KB|ТБ|ГБ|МБ|КБ)`).FindStringSubmatch(strings.TrimSpace(v))
+	m := bitruSizeRe.FindStringSubmatch(strings.TrimSpace(v))
 	if len(m) < 3 {
 		return 0
 	}

@@ -117,6 +117,10 @@ const (
 	// service that does not implement sessions answers an error mentioning it
 	// and the client retries stateless (see byparrClient.V1).
 	flareSharedSessionID = "jacorange-shared"
+
+	flareRequestTimeout     = 120 * time.Second
+	flareLoginProbeTimeout  = 90 * time.Second
+	maxHTTPResponseBodySize = 5 << 20
 )
 
 // InitFlareService stores the external service configuration. Call once at
@@ -203,6 +207,32 @@ func beginFlareSolve(ctx context.Context) (func(), error) {
 	return func() {
 		flareInflight.Add(-1)
 		flareSolveWG.Done()
+	}, nil
+}
+
+// acquireFlareSolve takes the per-domain lock, the global solve slot and the
+// lifecycle registration in the one order every solve path uses. The returned
+// cleanup releases them in reverse order.
+func acquireFlareSolve(ctx context.Context, domain string) (func(), error) {
+	unlockDomain, err := lockDomainContext(ctx, domain)
+	if err != nil {
+		return nil, err
+	}
+	releaseSlot, err := acquireFlareSlotContext(ctx)
+	if err != nil {
+		unlockDomain()
+		return nil, err
+	}
+	finishSolve, err := beginFlareSolve(ctx)
+	if err != nil {
+		releaseSlot()
+		unlockDomain()
+		return nil, err
+	}
+	return func() {
+		finishSolve()
+		releaseSlot()
+		unlockDomain()
 	}, nil
 }
 
@@ -844,15 +874,7 @@ func (f *Fetcher) Do(rawURL string, tracker app.TrackerSettings, opts FetchOptio
 	if mode == "flaresolverr" {
 		// Non-GET flare path: piggyback on cached cf_clearance, solving on the
 		// origin if needed. The actual request goes via standard HTTP.
-		flareCookie, flareUA := f.GetFlareCookiesContext(ctx, rawURL)
-		if flareCookie != "" {
-			// Login PHPSESSID in `cookie` must win over flare's guest PHPSESSID.
-			// cf_clearance from flare has no name conflict and is still added.
-			cookie = mergeCookies(flareCookie, cookie)
-		}
-		if strings.TrimSpace(ua) == "" && flareUA != "" {
-			ua = flareUA
-		}
+		cookie, ua = f.mergeFlareRequest(ctx, rawURL, cookie, ua)
 	}
 	if strings.TrimSpace(ua) == "" {
 		ua = defaultUserAgent
@@ -871,23 +893,31 @@ func (f *Fetcher) Do(rawURL string, tracker app.TrackerSettings, opts FetchOptio
 		if method == http.MethodGet {
 			return f.fetchViaFlare(ctx, rawURL, cookie, opts.ExtraHeaders, profile)
 		}
-		flareCookie, flareUA := f.GetFlareCookiesContext(ctx, rawURL)
-		if flareCookie != "" {
-			cookie = mergeCookies(flareCookie, cookie)
-		}
-		retryUA := opts.UserAgent
-		if strings.TrimSpace(retryUA) == "" {
-			retryUA = flareUA
-		}
-		if strings.TrimSpace(retryUA) == "" {
-			retryUA = defaultUserAgent
-		}
-		return f.doHTTPContext(ctx, method, rawURL, cookie, retryUA, opts.ContentType, opts.Body, opts.ExtraHeaders, profile)
+		retryCookie, retryUA := f.mergeFlareRequest(ctx, rawURL, cookie, opts.UserAgent)
+		return f.doHTTPContext(ctx, method, rawURL, retryCookie, retryUA, opts.ContentType, opts.Body, opts.ExtraHeaders, profile)
 	}
 	if mode != "flaresolverr" {
 		noteNonCFBlock(domain, rawURL, res.StatusCode)
 	}
 	return res, nil
+}
+
+// mergeFlareRequest folds the solver's cf_clearance into a non-GET request
+// and picks the matching User-Agent when the caller did not set one.
+func (f *Fetcher) mergeFlareRequest(ctx context.Context, rawURL, cookie, ua string) (string, string) {
+	flareCookie, flareUA := f.GetFlareCookiesContext(ctx, rawURL)
+	if flareCookie != "" {
+		// Login PHPSESSID in `cookie` must win over flare's guest PHPSESSID.
+		// cf_clearance from flare has no name conflict and is still added.
+		cookie = mergeCookies(flareCookie, cookie)
+	}
+	if strings.TrimSpace(ua) == "" && flareUA != "" {
+		ua = flareUA
+	}
+	if strings.TrimSpace(ua) == "" {
+		ua = defaultUserAgent
+	}
+	return cookie, ua
 }
 
 // doHTTP performs an HTTP request honoring the caller's method, body,
@@ -951,7 +981,7 @@ func (f *Fetcher) doHTTPContext(ctx context.Context, method, rawURL, cookie, use
 		defer rc.Close()
 		respBody = rc
 	}
-	data, err := readLimitedBody(respBody, 5<<20, "response body")
+	data, err := readLimitedBody(respBody, maxHTTPResponseBodySize, "response body")
 	if err != nil {
 		return nil, err
 	}
@@ -1057,21 +1087,9 @@ func (f *Fetcher) fetchViaFlare(ctx context.Context, rawURL, cookie string, extr
 			httpCookiesFailed = true
 		}
 	} else if !recentChallengeSeen(domain) {
-		// No cached flare session, and the last probe within flareProbeTTL
-		// did NOT see a challenge — probe again. Skips the wasted probe on
-		// still-protected sites where we already know CF is up.
-		if probe, err := f.doHTTPContext(ctx, http.MethodGet, rawURL, cookie, defaultUserAgent, "", nil, extraHeaders, profile); err == nil {
-			if probe.StatusCode != 403 && !isCloudflareChallenge(probe.Body) {
-				// CF appears inactive — skip the Chrome solve, use direct body.
-				clearChallengeSeen(domain)
-				return probe, nil
-			}
-			// Challenge confirmed: remember so the next caller within TTL
-			// skips this probe and dives straight to solveFlare.
-			markChallengeSeen(domain)
+		if probe, ok := f.probeUncachedFlare(ctx, rawURL, domain, cookie, extraHeaders, profile); ok {
+			return probe, nil
 		}
-		// On HTTP error fall through to solveFlare without marking — a
-		// transient network issue shouldn't lock us out of the probe path.
 	}
 
 	// Solve via flaresolverr-go browser. For non-binary URLs the browser
@@ -1092,10 +1110,12 @@ func (f *Fetcher) fetchViaFlare(ctx context.Context, rawURL, cookie string, extr
 	if direct != nil && !isCloudflareChallenge(direct.Body) {
 		return direct, nil
 	}
+	return f.fetchWithFlaredSession(ctx, rawURL, cookie, sess, direct, extraHeaders, profile)
+}
 
-	// Retry via cookies. If that still returns challenge, fall back to the
-	// browser-rendered body (even if direct == nil above, because e.g. the
-	// binary-download redirect stripped it).
+// fetchWithFlaredSession retries the URL over HTTP with the freshly solved
+// cookies and falls back to the browser-rendered body when that still fails.
+func (f *Fetcher) fetchWithFlaredSession(ctx context.Context, rawURL, cookie string, sess *flareSession, direct *FetchResult, extraHeaders map[string]string, profile FetchProfile) (*FetchResult, error) {
 	res, err := f.fetchWithCookiesContext(ctx, rawURL, cookie, sess, extraHeaders, profile)
 	if err == nil && res.StatusCode != 403 && !isCloudflareChallenge(res.Body) {
 		return res, nil
@@ -1104,6 +1124,27 @@ func (f *Fetcher) fetchViaFlare(ctx context.Context, rawURL, cookie string, extr
 		return direct, nil
 	}
 	return res, err
+}
+
+// probeUncachedFlare tries plain HTTP when there is no cached session and the
+// domain was not recently seen serving a challenge. A valid response skips
+// the browser solve; a challenge is remembered for the next caller.
+func (f *Fetcher) probeUncachedFlare(ctx context.Context, rawURL, domain, cookie string, extraHeaders map[string]string, profile FetchProfile) (*FetchResult, bool) {
+	probe, err := f.doHTTPContext(ctx, http.MethodGet, rawURL, cookie, defaultUserAgent, "", nil, extraHeaders, profile)
+	if err != nil {
+		// On HTTP error fall through to solveFlare without marking — a
+		// transient network issue shouldn't lock us out of the probe path.
+		return nil, false
+	}
+	if probe.StatusCode != 403 && !isCloudflareChallenge(probe.Body) {
+		// CF appears inactive — skip the Chrome solve, use direct body.
+		clearChallengeSeen(domain)
+		return probe, true
+	}
+	// Challenge confirmed: remember so the next caller within TTL skips this
+	// probe and dives straight to solveFlare.
+	markChallengeSeen(domain)
+	return nil, false
 }
 
 // nonCFBlockWindow re-arms the diagnosis below, so a block that persists shows
@@ -1163,20 +1204,31 @@ func shouldReportNonCFBlock(domain string, status int, now time.Time) bool {
 // Note: `/cdn-cgi/challenge-platform/` alone is NOT a challenge marker — CF
 // injects its JSD/RUM script on every proxied page. We match only on markers
 // that appear exclusively on interstitials.
+const cfChallengeScanLimit = 64 << 10
+
+var cfChallengeMarkers = [][]byte{
+	[]byte("<title>Just a moment"),
+	[]byte("window._cf_chl_opt"),
+	[]byte("cf-browser-verification"),
+	[]byte("Checking your browser before accessing"),
+}
+
 func isCloudflareChallenge(body []byte) bool {
 	if len(body) == 0 {
 		return false
 	}
-	// Cap the scan to keep things fast on large real pages.
+	// Cap the scan to keep things fast on large real pages, and search the
+	// bytes directly instead of copying up to 64 KiB into a string per response.
 	scan := body
-	if len(scan) > 64*1024 {
-		scan = scan[:64*1024]
+	if len(scan) > cfChallengeScanLimit {
+		scan = scan[:cfChallengeScanLimit]
 	}
-	s := string(scan)
-	return strings.Contains(s, "<title>Just a moment") ||
-		strings.Contains(s, "window._cf_chl_opt") ||
-		strings.Contains(s, "cf-browser-verification") ||
-		strings.Contains(s, "Checking your browser before accessing")
+	for _, marker := range cfChallengeMarkers {
+		if bytes.Contains(scan, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // LooksLikeCFChallenge reports whether a response body is a Cloudflare
@@ -1468,42 +1520,14 @@ func (f *Fetcher) solveFlare(parent context.Context, rawURL, domain, cookie stri
 		return nil, nil, fmt.Errorf("flaresolverr: %s in cooldown for %s after recent failure: %w", domain, remaining.Round(time.Second), ErrFlareCooldown)
 	}
 
-	unlockDomain, err := lockDomainContext(parent, domain)
+	cached, releaseSolve, err := f.enterFlareSolve(parent, domain, forceRender)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer unlockDomain()
-
-	// Re-check cache after acquiring domain lock: a prior concurrent caller
-	// may have already solved this domain. Skip when forceRender because the
-	// caller wants this specific URL rendered by the browser, not just cookies.
-	if !forceRender {
-		if sess := f.getFlareSession(domain); sess != nil {
-			return sess, nil, nil
-		}
+	if cached != nil {
+		return cached, nil, nil
 	}
-
-	// Re-check cooldown under the lock: waiters behind us may have seen the
-	// first solver fail, and we'd immediately spawn another Chrome otherwise.
-	if remaining, blocked := flareCooldownRemaining(domain); blocked {
-		return nil, nil, fmt.Errorf("flaresolverr: %s in cooldown for %s after recent failure: %w", domain, remaining.Round(time.Second), ErrFlareCooldown)
-	}
-
-	// Re-check shutdown: flag may have been raised while we waited for the lock.
-	if flareShutdown.Load() {
-		return nil, nil, fmt.Errorf("flaresolverr: service is shutting down")
-	}
-
-	releaseSlot, err := acquireFlareSlotContext(parent)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer releaseSlot()
-	finishSolve, err := beginFlareSolve(parent)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer finishSolve()
+	defer releaseSolve()
 
 	// All domains share one persistent browser session; see flareSharedSessionID.
 	// Firefox isolates cookies per origin inside the session's jar, so domains
@@ -1512,15 +1536,6 @@ func (f *Fetcher) solveFlare(parent context.Context, rawURL, domain, cookie stri
 	// fetchViaFlare skips the session for sites where cookies alone work.
 	browserID := flareSharedSessionID
 
-	// Say which of the two this is. The old wording claimed "solving challenge"
-	// for every navigation, so a domain that merely could not replay cookies
-	// read as one that was being re-challenged on every page.
-	if haveClearance {
-		log.Printf("flaresolverr: rendering %s in the browser (clearance already held)", domain)
-	} else {
-		log.Printf("flaresolverr: solving challenge for %s", domain)
-	}
-
 	// MaxTimeout caps the service's solve time; the outer ctx must exceed it,
 	// or the client would abandon a solve the service is still working on.
 	// Deriving from the parent keeps caller cancellation and process shutdown
@@ -1528,36 +1543,7 @@ func (f *Fetcher) solveFlare(parent context.Context, rawURL, domain, cookie stri
 	ctx, cancel := context.WithTimeout(parent, flareSolveTimeout())
 	defer cancel()
 
-	// If the URL that triggered us is a binary attachment (.torrent, /download.php
-	// etc.), point the browser at the site origin instead. cf_clearance is
-	// domain-scoped so it still covers the deep URL, and we avoid Firefox
-	// stalling on a save-file flow that never fires a load event.
-	solveURL := rawURL
-	redirected := false
-	if looksLikeBinaryDownload(rawURL) {
-		solveURL = originURL(rawURL)
-		redirected = true
-	}
-
-	// Hand the caller's session to the browser when it does not already have
-	// it. Without this the browser navigates with its own profile — which
-	// holds only what the solve put there, cf_clearance and the site's guest
-	// id — so a tracker that needs a login renders as a guest even though the
-	// parser logged in successfully. That is invisible in the logs: the login
-	// says OK, the solve says OK, and the parser quietly reads guest pages.
-	send := cookiesForBrowser(domain, cookie)
-	if len(send) > 0 {
-		log.Printf("flaresolverr: handing %s session to the browser [%s]", domain, cookieNameList(send))
-	}
-
-	resp, err := callFlareV1(ctx, svc, &V1Request{
-		Cmd:           "request.get",
-		URL:           solveURL,
-		MaxTimeout:    flareMaxTimeout(),
-		WaitInSeconds: flareWaitSeconds(haveClearance),
-		Session:       browserID,
-		Cookies:       send,
-	})
+	resp, solveURL, redirected, err := f.requestFlareSolve(ctx, svc, rawURL, domain, cookie, haveClearance, browserID)
 	if err != nil {
 		if parent.Err() == nil {
 			markFlareFailure(domain)
@@ -1566,36 +1552,7 @@ func (f *Fetcher) solveFlare(parent context.Context, rawURL, domain, cookie stri
 	}
 	clearFlareFailure(domain)
 
-	// Build cookie string from solution cookies
-	cookieParts := make([]string, 0, len(resp.Solution.Cookies))
-	names := make([]string, 0, len(resp.Solution.Cookies))
-	hasClearance := false
-	for _, c := range resp.Solution.Cookies {
-		cookieParts = append(cookieParts, c.Name+"="+c.Value)
-		names = append(names, c.Name)
-		if c.Name == "cf_clearance" {
-			hasClearance = true
-		}
-	}
-	cookieStr := strings.Join(cookieParts, "; ")
-	ua := resp.Solution.UserAgent
-	// Names, never values — a cf_clearance in the log is a replayable
-	// credential. The count alone could not distinguish "solved but CF issued
-	// no clearance" (replay can never work, the browser has to serve every
-	// page) from "clearance present but our TLS client is being rejected",
-	// which are opposite fixes.
-	log.Printf("flaresolverr: solved %s cookies=%d [%s] clearance=%v",
-		domain, len(resp.Solution.Cookies), strings.Join(names, " "), hasClearance)
-	if ua == "" {
-		ua = defaultUserAgent
-	}
-
-	sess := &flareSession{
-		cookies:   cookieStr,
-		userAgent: ua,
-		browserID: browserID,
-		obtained:  time.Now(),
-	}
+	cookieStr, sess := flareSessionFromSolution(domain, resp, browserID)
 
 	// An empty cookie set is not a browser failure, and treating it as one
 	// cost kinozal a whole day.
@@ -1649,22 +1606,134 @@ func (f *Fetcher) solveFlare(parent context.Context, rawURL, domain, cookie stri
 	// listing — the same silent-zero shape that hid the kinozal breakage.
 	// On a mismatch, fall through to the cookie replay, which fetches the URL
 	// we asked for.
-	var direct *FetchResult
+	direct := flareDirectResult(domain, solveURL, redirected, resp)
+	return sess, direct, nil
+}
+
+// enterFlareSolve acquires the per-domain solve lock and re-checks the cache,
+// cooldown and shutdown under it. On a cache hit it releases the lock and
+// returns the session with a nil cleanup.
+func (f *Fetcher) enterFlareSolve(parent context.Context, domain string, forceRender bool) (*flareSession, func(), error) {
+	releaseSolve, err := acquireFlareSolve(parent, domain)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Re-check cache after acquiring domain lock: a prior concurrent caller
+	// may have already solved this domain. Skip when forceRender because the
+	// caller wants this specific URL rendered by the browser, not just cookies.
+	if !forceRender {
+		if sess := f.getFlareSession(domain); sess != nil {
+			releaseSolve()
+			return sess, nil, nil
+		}
+	}
+	// Re-check cooldown under the lock: waiters behind us may have seen the
+	// first solver fail, and we'd immediately spawn another Chrome otherwise.
+	if remaining, blocked := flareCooldownRemaining(domain); blocked {
+		releaseSolve()
+		return nil, nil, fmt.Errorf("flaresolverr: %s in cooldown for %s after recent failure: %w", domain, remaining.Round(time.Second), ErrFlareCooldown)
+	}
+	// Re-check shutdown: flag may have been raised while we waited for the lock.
+	if flareShutdown.Load() {
+		releaseSolve()
+		return nil, nil, fmt.Errorf("flaresolverr: service is shutting down")
+	}
+	return nil, releaseSolve, nil
+}
+
+func (f *Fetcher) requestFlareSolve(ctx context.Context, svc *byparrClient, rawURL, domain, cookie string, haveClearance bool, browserID string) (*V1Response, string, bool, error) {
+	// Say which of the two this is. The old wording claimed "solving challenge"
+	// for every navigation, so a domain that merely could not replay cookies
+	// read as one that was being re-challenged on every page.
+	if haveClearance {
+		log.Printf("flaresolverr: rendering %s in the browser (clearance already held)", domain)
+	} else {
+		log.Printf("flaresolverr: solving challenge for %s", domain)
+	}
+
+	// If the URL that triggered us is a binary attachment (.torrent, /download.php
+	// etc.), point the browser at the site origin instead. cf_clearance is
+	// domain-scoped so it still covers the deep URL, and we avoid Firefox
+	// stalling on a save-file flow that never fires a load event.
+	solveURL := rawURL
+	redirected := false
+	if looksLikeBinaryDownload(rawURL) {
+		solveURL = originURL(rawURL)
+		redirected = true
+	}
+
+	// Hand the caller's session to the browser when it does not already have
+	// it. Without this the browser navigates with its own profile — which
+	// holds only what the solve put there, cf_clearance and the site's guest
+	// id — so a tracker that needs a login renders as a guest even though the
+	// parser logged in successfully. That is invisible in the logs: the login
+	// says OK, the solve says OK, and the parser quietly reads guest pages.
+	send := cookiesForBrowser(domain, cookie)
+	if len(send) > 0 {
+		log.Printf("flaresolverr: handing %s session to the browser [%s]", domain, cookieNameList(send))
+	}
+
+	resp, err := callFlareV1(ctx, svc, &V1Request{
+		Cmd:           "request.get",
+		URL:           solveURL,
+		MaxTimeout:    flareMaxTimeout(),
+		WaitInSeconds: flareWaitSeconds(haveClearance),
+		Session:       browserID,
+		Cookies:       send,
+	})
+	if err != nil {
+		return nil, solveURL, redirected, err
+	}
+	return resp, solveURL, redirected, nil
+}
+
+func flareSessionFromSolution(domain string, resp *V1Response, browserID string) (string, *flareSession) {
+	cookieParts := make([]string, 0, len(resp.Solution.Cookies))
+	names := make([]string, 0, len(resp.Solution.Cookies))
+	hasClearance := false
+	for _, c := range resp.Solution.Cookies {
+		cookieParts = append(cookieParts, c.Name+"="+c.Value)
+		names = append(names, c.Name)
+		if c.Name == "cf_clearance" {
+			hasClearance = true
+		}
+	}
+	cookieStr := strings.Join(cookieParts, "; ")
+	ua := resp.Solution.UserAgent
+	// Names, never values — a cf_clearance in the log is a replayable
+	// credential. The count alone could not distinguish "solved but CF issued
+	// no clearance" (replay can never work, the browser has to serve every
+	// page) from "clearance present but our TLS client is being rejected",
+	// which are opposite fixes.
+	log.Printf("flaresolverr: solved %s cookies=%d [%s] clearance=%v",
+		domain, len(resp.Solution.Cookies), strings.Join(names, " "), hasClearance)
+	if ua == "" {
+		ua = defaultUserAgent
+	}
+	return cookieStr, &flareSession{
+		cookies:   cookieStr,
+		userAgent: ua,
+		browserID: browserID,
+		obtained:  time.Now(),
+	}
+}
+
+func flareDirectResult(domain, solveURL string, redirected bool, resp *V1Response) *FetchResult {
 	if !redirected && resp.Solution.Response != "" && samePage(resp.Solution.URL, solveURL) {
 		status := resp.Solution.Status
 		if status == 0 {
 			status = 200
 		}
-		direct = &FetchResult{
+		return &FetchResult{
 			Body:       []byte(resp.Solution.Response),
 			StatusCode: status,
 		}
-	} else if !redirected && resp.Solution.URL != "" && !samePage(resp.Solution.URL, solveURL) {
+	}
+	if !redirected && resp.Solution.URL != "" && !samePage(resp.Solution.URL, solveURL) {
 		log.Printf("flaresolverr: %s redirected the browser to %s — refetching %s over HTTP",
 			domain, resp.Solution.URL, solveURL)
 	}
-
-	return sess, direct, nil
+	return nil
 }
 
 // PostViaBrowser submits a form through the browser instead of over HTTP, and
@@ -1714,24 +1783,14 @@ func (f *Fetcher) PostViaBrowser(ctx context.Context, rawURL, postData, cookie s
 	// stays. If a non-login caller is ever added, it has to decide this again
 	// rather than inherit the exemption.
 
-	unlockDomain, err := lockDomainContext(ctx, domain)
+	releaseSolve, err := acquireFlareSolve(ctx, domain)
 	if err != nil {
 		return "", "", err
 	}
-	defer unlockDomain()
-	releaseSlot, err := acquireFlareSlotContext(ctx)
-	if err != nil {
-		return "", "", err
-	}
-	defer releaseSlot()
-	finishSolve, err := beginFlareSolve(ctx)
-	if err != nil {
-		return "", "", err
-	}
-	defer finishSolve()
+	defer releaseSolve()
 
 	log.Printf("flaresolverr: submitting a form to %s in the browser", domain)
-	solveCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	solveCtx, cancel := context.WithTimeout(ctx, flareRequestTimeout)
 	defer cancel()
 
 	resp, err := callFlareV1(solveCtx, svc, &V1Request{
@@ -1750,19 +1809,24 @@ func (f *Fetcher) PostViaBrowser(ctx context.Context, rawURL, postData, cookie s
 		return "", "", err
 	}
 
-	parts := make([]string, 0, len(resp.Solution.Cookies))
-	names := make([]string, 0, len(resp.Solution.Cookies))
-	for _, c := range resp.Solution.Cookies {
-		parts = append(parts, c.Name+"="+c.Value)
-		names = append(names, c.Name)
-	}
+	cookieStr, names := flattenFlareCookies(resp.Solution.Cookies)
 	// Names only, never values — the same rule as everywhere else.
-	log.Printf("flaresolverr: form submitted to %s, cookies=%d [%s]", domain, len(parts), strings.Join(names, " "))
+	log.Printf("flaresolverr: form submitted to %s, cookies=%d [%s]", domain, len(resp.Solution.Cookies), names)
 
 	// The browser now holds whatever the site set, so the memo of what we
 	// injected no longer describes its jar.
 	forgetBrowserCookies(domain)
-	return strings.Join(parts, "; "), resp.Solution.Response, nil
+	return cookieStr, resp.Solution.Response, nil
+}
+
+func flattenFlareCookies(cookies []V1Cookie) (string, string) {
+	parts := make([]string, 0, len(cookies))
+	names := make([]string, 0, len(cookies))
+	for _, c := range cookies {
+		parts = append(parts, c.Name+"="+c.Value)
+		names = append(names, c.Name)
+	}
+	return strings.Join(parts, "; "), strings.Join(names, " ")
 }
 
 // SolveForLogin runs a fresh flaresolverr GET on rawURL and returns the full
@@ -1786,25 +1850,15 @@ func (f *Fetcher) SolveForLogin(ctx context.Context, rawURL string) (cookies, us
 	// PostViaBrowser: this is a login path, and a cooldown opened by an
 	// unrelated page stall must not be reported as a Cloudflare problem with
 	// the credentials. A failure here still marks the domain.
-	unlockDomain, err := lockDomainContext(ctx, domain)
+	releaseSolve, err := acquireFlareSolve(ctx, domain)
 	if err != nil {
 		return "", "", "", "", err
 	}
-	defer unlockDomain()
-	releaseSlot, err := acquireFlareSlotContext(ctx)
-	if err != nil {
-		return "", "", "", "", err
-	}
-	defer releaseSlot()
-	finishSolve, err := beginFlareSolve(ctx)
-	if err != nil {
-		return "", "", "", "", err
-	}
-	defer finishSolve()
+	defer releaseSolve()
 
 	log.Printf("flaresolverr: solving login flow for %s", domain)
 	browserID := flareSharedSessionID
-	solveCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	solveCtx, cancel := context.WithTimeout(ctx, flareRequestTimeout)
 	defer cancel()
 
 	resp, err := callFlareV1(solveCtx, svc, &V1Request{
@@ -1821,11 +1875,7 @@ func (f *Fetcher) SolveForLogin(ctx context.Context, rawURL string) (cookies, us
 		return "", "", "", "", err
 	}
 
-	parts := make([]string, 0, len(resp.Solution.Cookies))
-	for _, c := range resp.Solution.Cookies {
-		parts = append(parts, c.Name+"="+c.Value)
-	}
-	cookies = strings.Join(parts, "; ")
+	cookies, _ = flattenFlareCookies(resp.Solution.Cookies)
 	userAgent = resp.Solution.UserAgent
 	if userAgent == "" {
 		userAgent = defaultUserAgent
@@ -1837,18 +1887,22 @@ func (f *Fetcher) SolveForLogin(ctx context.Context, rawURL string) (cookies, us
 
 	if cookies != "" {
 		clearFlareFailure(domain)
-		sess := &flareSession{
-			cookies:   cookies,
-			userAgent: userAgent,
-			browserID: browserID,
-			obtained:  time.Now(),
-		}
-		f.flareMu.Lock()
-		f.flareCache[domain] = sess
-		f.flareMu.Unlock()
-		saveFlareSession(domain, sess)
+		f.cacheFlareLoginSession(domain, cookies, userAgent, browserID)
 	}
 	return cookies, userAgent, body, turnstileToken, nil
+}
+
+func (f *Fetcher) cacheFlareLoginSession(domain, cookies, userAgent, browserID string) {
+	sess := &flareSession{
+		cookies:   cookies,
+		userAgent: userAgent,
+		browserID: browserID,
+		obtained:  time.Now(),
+	}
+	f.flareMu.Lock()
+	f.flareCache[domain] = sess
+	f.flareMu.Unlock()
+	saveFlareSession(domain, sess)
 }
 
 // LoginViaFlare submits a login form through the flaresolverr browser. The
@@ -1879,26 +1933,16 @@ func (f *Fetcher) LoginViaFlare(ctx context.Context, rawURL, postData string) (c
 	// unrelated page stall must not be reported as a Cloudflare problem with
 	// the credentials. A failure here still marks the domain.
 
-	unlockDomain, err := lockDomainContext(ctx, domain)
+	releaseSolve, err := acquireFlareSolve(ctx, domain)
 	if err != nil {
 		return "", "", "", err
 	}
-	defer unlockDomain()
-	releaseSlot, err := acquireFlareSlotContext(ctx)
-	if err != nil {
-		return "", "", "", err
-	}
-	defer releaseSlot()
-	finishSolve, err := beginFlareSolve(ctx)
-	if err != nil {
-		return "", "", "", err
-	}
-	defer finishSolve()
+	defer releaseSolve()
 
 	browserID := flareSharedSessionID
 	log.Printf("flaresolverr: submitting login POST for %s", domain)
 
-	postCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	postCtx, cancel := context.WithTimeout(ctx, flareRequestTimeout)
 	defer cancel()
 
 	resp, err := callFlareV1(postCtx, svc, &V1Request{
@@ -1916,11 +1960,7 @@ func (f *Fetcher) LoginViaFlare(ctx context.Context, rawURL, postData string) (c
 		return "", "", "", err
 	}
 
-	cookieParts := make([]string, 0, len(resp.Solution.Cookies))
-	for _, c := range resp.Solution.Cookies {
-		cookieParts = append(cookieParts, c.Name+"="+c.Value)
-	}
-	cookies = strings.Join(cookieParts, "; ")
+	cookies, _ = flattenFlareCookies(resp.Solution.Cookies)
 	userAgent = resp.Solution.UserAgent
 	if userAgent == "" {
 		userAgent = defaultUserAgent
@@ -1936,38 +1976,7 @@ func (f *Fetcher) LoginViaFlare(ctx context.Context, rawURL, postData string) (c
 	// request.get on the same session to the site origin so the WebDriver
 	// re-reads cookies on a stable, fully-loaded same-origin page.
 	if cookies == "" {
-		origin := originURL(rawURL)
-		if origin == "" {
-			origin = rawURL
-		}
-		log.Printf("flaresolverr: post returned 0 cookies, probing %s for auth jar", origin)
-		probeCtx, cancel2 := context.WithTimeout(ctx, 90*time.Second)
-		resp2, probeErr := callFlareV1(probeCtx, svc, &V1Request{
-			Cmd:           "request.get",
-			URL:           origin,
-			MaxTimeout:    flareMaxTimeout() / 2,
-			WaitInSeconds: 2,
-			Session:       browserID,
-		})
-		cancel2()
-		if probeErr != nil {
-			log.Printf("flaresolverr: post follow-up probe %s failed: %v", domain, probeErr)
-		} else {
-			parts2 := make([]string, 0, len(resp2.Solution.Cookies))
-			for _, c := range resp2.Solution.Cookies {
-				parts2 = append(parts2, c.Name+"="+c.Value)
-			}
-			if len(parts2) > 0 {
-				cookies = strings.Join(parts2, "; ")
-				if resp2.Solution.UserAgent != "" {
-					userAgent = resp2.Solution.UserAgent
-				}
-				if resp2.Solution.Response != "" {
-					body = resp2.Solution.Response
-				}
-				log.Printf("flaresolverr: post follow-up probe %s returned cookies=%d", domain, len(parts2))
-			}
-		}
+		cookies, userAgent, body = probeLoginJar(ctx, svc, domain, rawURL, browserID, userAgent, body)
 	}
 
 	if cookies == "" {
@@ -1981,18 +1990,41 @@ func (f *Fetcher) LoginViaFlare(ctx context.Context, rawURL, postData string) (c
 	// Cache the CF half so subsequent listing fetches don't trigger another
 	// solve. We store the full cookie string — cf_clearance is the part that
 	// matters for CF, the extra session cookies are harmless to include.
-	sess := &flareSession{
-		cookies:   cookies,
-		userAgent: userAgent,
-		browserID: browserID,
-		obtained:  time.Now(),
-	}
-	f.flareMu.Lock()
-	f.flareCache[domain] = sess
-	f.flareMu.Unlock()
-	saveFlareSession(domain, sess)
-
+	f.cacheFlareLoginSession(domain, cookies, userAgent, browserID)
 	return cookies, userAgent, body, nil
+}
+
+func probeLoginJar(ctx context.Context, svc *byparrClient, domain, rawURL, browserID, userAgent, body string) (string, string, string) {
+	origin := originURL(rawURL)
+	if origin == "" {
+		origin = rawURL
+	}
+	log.Printf("flaresolverr: post returned 0 cookies, probing %s for auth jar", origin)
+	probeCtx, cancel := context.WithTimeout(ctx, flareLoginProbeTimeout)
+	defer cancel()
+	resp, err := callFlareV1(probeCtx, svc, &V1Request{
+		Cmd:           "request.get",
+		URL:           origin,
+		MaxTimeout:    flareMaxTimeout() / 2,
+		WaitInSeconds: 2,
+		Session:       browserID,
+	})
+	if err != nil {
+		log.Printf("flaresolverr: post follow-up probe %s failed: %v", domain, err)
+		return "", userAgent, body
+	}
+	probeCookies, _ := flattenFlareCookies(resp.Solution.Cookies)
+	if probeCookies == "" {
+		return "", userAgent, body
+	}
+	if resp.Solution.UserAgent != "" {
+		userAgent = resp.Solution.UserAgent
+	}
+	if resp.Solution.Response != "" {
+		body = resp.Solution.Response
+	}
+	log.Printf("flaresolverr: post follow-up probe %s returned cookies=%d", domain, len(resp.Solution.Cookies))
+	return probeCookies, userAgent, body
 }
 
 func extractDomain(rawURL string) string {

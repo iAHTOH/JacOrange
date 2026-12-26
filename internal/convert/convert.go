@@ -39,7 +39,7 @@ func StringTrim(v any) string {
 		if x == float64(int64(x)) {
 			return strconv.FormatInt(int64(x), 10)
 		}
-		return fmt.Sprintf("%v", x)
+		return strconv.FormatFloat(x, 'g', -1, 64)
 	case int:
 		return strconv.Itoa(x)
 	case int64:

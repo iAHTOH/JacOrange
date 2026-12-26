@@ -697,8 +697,10 @@ var (
 	bitruReleaseGroupRe = regexp.MustCompile(`(?i)[.\s]+-\s*[A-Za-z0-9][A-Za-z0-9.-]*$`)
 )
 
+var bitruHTMLReplacer = strings.NewReplacer("&amp;", "&", "&quot;", "\"", "&#39;", "'", "&lt;", "<", "&gt;", ">", "&nbsp;", " ")
+
 func htmlDecode(s string) string {
-	return strings.NewReplacer("&amp;", "&", "&quot;", "\"", "&#39;", "'", "&lt;", "<", "&gt;", ">", "&nbsp;", " ").Replace(s)
+	return bitruHTMLReplacer.Replace(s)
 }
 
 func asString(v any) string { return convert.String(v) }

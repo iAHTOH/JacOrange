@@ -1022,6 +1022,11 @@ func parseNamesAdvanced(title string) (string, string, int) {
 	return name, original, year
 }
 
+var (
+	mazepaBracketRe = regexp.MustCompile(`[\[\]|]`)
+	mazepaSpaceRe   = regexp.MustCompile(`\s{2,}`)
+)
+
 func cleanTitle(title string) string {
 	if title == "" {
 		return ""
@@ -1030,8 +1035,8 @@ func cleanTitle(title string) string {
 	t = seasonRe.ReplaceAllString(t, "")
 	t = sxxexxRe.ReplaceAllString(t, "")
 	t = cleanMetaRe.ReplaceAllString(t, "")
-	t = regexp.MustCompile(`[\[\]|]`).ReplaceAllString(t, " ")
-	t = regexp.MustCompile(`\s{2,}`).ReplaceAllString(t, " ")
+	t = mazepaBracketRe.ReplaceAllString(t, " ")
+	t = mazepaSpaceRe.ReplaceAllString(t, " ")
 	return strings.TrimSpace(t)
 }
 

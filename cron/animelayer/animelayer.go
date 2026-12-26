@@ -661,6 +661,8 @@ func parseRussianDate(s string) time.Time {
 	return time.Time{}
 }
 
+var animelayerFallbackRe = regexp.MustCompile(`(\[|\/|\(|\|)`)
+
 func parseNames(title string) (string, string) {
 	if m := nameYearSlashRe.FindStringSubmatch(title); len(m) > 2 {
 		return cleanText(m[2]), cleanText(m[1])
@@ -672,7 +674,7 @@ func parseNames(title string) (string, string) {
 }
 
 func fallbackName(title string) string {
-	parts := regexp.MustCompile(`(\[|\/|\(|\|)`).Split(title, 2)
+	parts := animelayerFallbackRe.Split(title, 2)
 	if len(parts) == 0 {
 		return ""
 	}

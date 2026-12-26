@@ -24,11 +24,26 @@ import (
 	"jacorange/core"
 	"jacorange/cron/bitruapi"
 	"jacorange/cron/knaben"
+	"jacorange/internal/atomicfile"
 	"jacorange/storage"
 	"jacorange/tracks"
 )
 
 var jsonDBSaveWork atomic.Bool
+
+const (
+	defaultSyncTake           = 2000
+	statsStartupDelay         = 30 * time.Second
+	statsDefaultInterval      = 60 * time.Minute
+	statsMaxFFProbeAttempts   = 3
+	devTestFetchTimeout       = 15 * time.Second
+	devTestFetchBodyLimit     = 5 << 20
+	devTestSnippetLimit       = 300
+	devTestCookiePreviewLimit = 30
+	bytesInMiB                = int64(1 << 20)
+	mibInGiB                  = int64(1024)
+	mibInTiB                  = int64(1024 * 1024)
+)
 
 func writeBareNotFound(w http.ResponseWriter) {
 	h := w.Header()
@@ -202,97 +217,78 @@ func (s *Server) handleSyncFdb(w http.ResponseWriter, r *http.Request) {
 	writeCanonicalJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) handleSyncFdbTorrents(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+type syncFdbQuery struct {
+	ft    int64
+	start int64
+	spidr bool
+	take  int
+}
 
+func parseSyncFdbQuery(q url.Values) (syncFdbQuery, bool) {
 	if strings.TrimSpace(q.Get("fileTime")) != "" ||
 		strings.TrimSpace(q.Get("startTime")) != "" ||
 		strings.TrimSpace(q.Get("spider")) != "" ||
 		(strings.TrimSpace(q.Get("take")) != "" && strings.TrimSpace(q.Get("limit")) == "") {
-		writeCanonicalJSON(w, http.StatusOK, map[string]any{
-			"collections": []any{},
-			"nextread":    false,
-		})
-		return
+		return syncFdbQuery{}, false
 	}
-
-	ft := storage.NormalizeFileTime(func() int64 {
-		v, _ := strconv.ParseInt(firstQuery(q, "time", "fileTime"), 10, 64)
-		return v
-	}())
+	ft, _ := strconv.ParseInt(firstQuery(q, "time", "fileTime"), 10, 64)
 	startRaw := firstQuery(q, "start", "startTime")
 	start, _ := strconv.ParseInt(startRaw, 10, 64)
 	if start == 0 && strings.TrimSpace(startRaw) == "" {
 		start = -1
 	}
-	spidr := parseBool(firstQuery(q, "spidr", "spider"))
+	take := defaultInt(firstQuery(q, "take", "limit"), defaultSyncTake)
+	if take <= 0 {
+		take = defaultSyncTake
+	}
+	return syncFdbQuery{
+		ft:    storage.NormalizeFileTime(ft),
+		start: start,
+		spidr: parseBool(firstQuery(q, "spidr", "spider")),
+		take:  take,
+	}, true
+}
 
-	if !s.GetConfig().OpenSync || ft == 0 {
+func (s *Server) handleSyncFdbTorrents(w http.ResponseWriter, r *http.Request) {
+	sq, ok := parseSyncFdbQuery(r.URL.Query())
+	if !ok || !s.GetConfig().OpenSync || sq.ft == 0 {
 		writeCanonicalJSON(w, http.StatusOK, map[string]any{
 			"collections": []any{},
 			"nextread":    false,
 		})
 		return
 	}
+	collections, countread, nextread := s.collectSyncFdbCollections(sq)
+	writeCanonicalJSON(w, http.StatusOK, map[string]any{
+		"nextread":    nextread,
+		"countread":   countread,
+		"take":        sq.take,
+		"collections": collections,
+	})
+}
 
-	take := defaultInt(firstQuery(q, "take", "limit"), 2000)
-	if take <= 0 {
-		take = 2000
-	}
-
+// collectSyncFdbCollections walks the buckets newer than the cursor and packs
+// them into the /sync/fdb/torrents response collections. It reports countread
+// and whether another page is needed.
+func (s *Server) collectSyncFdbCollections(sq syncFdbQuery) ([]map[string]any, int, bool) {
+	collections := []map[string]any{}
 	nextread := false
 	countread := 0
-	collections := []map[string]any{}
-
 	for _, item := range s.DB.OrderedMasterEntries() {
-		if item.Value.FileTime <= ft {
+		if item.Value.FileTime <= sq.ft {
 			continue
 		}
 		// If we already exceeded take in a previous collection, signal nextread
 		// but don't process any more — the client will resume from the last fileTime.
-		if countread > take {
+		if countread > sq.take {
 			nextread = true
 			break
 		}
-
-		bucket, err := s.DB.OpenReadNoCache(item.Key)
-		if err != nil {
-			continue
-		}
-
-		keys := make([]string, 0, len(bucket))
-		for k := range bucket {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-
-		torrent := map[string]storage.TorrentDetails{}
-		for _, k := range keys {
-			t := bucket[k]
-			if t == nil {
-				continue
-			}
-			if !trackerAllowedByConfig(s.GetConfig().DisableTrackers, asString(t["trackerName"])) {
-				continue
-			}
-
-			if spidr || (start != -1 && start > storage.ToFileTimeUTC(recordTime(t, "updateTime"))) {
-				torrent[k] = storage.TorrentDetails{
-					"sid": t["sid"],
-					"pir": t["pir"],
-					"url": t["url"],
-				}
-			} else {
-				torrent[k] = normalizeSyncTorrent(s.enrichTorrentWithTracks(cloneMap(t)))
-			}
-
-			countread++
-		}
-
+		torrent, n := s.syncFdbBucket(item.Key, sq)
+		countread += n
 		if len(torrent) == 0 {
 			continue
 		}
-
 		collections = append(collections, map[string]any{
 			"Key": item.Key,
 			"Value": map[string]any{
@@ -302,13 +298,43 @@ func (s *Server) handleSyncFdbTorrents(w http.ResponseWriter, r *http.Request) {
 			},
 		})
 	}
+	return collections, countread, nextread
+}
 
-	writeCanonicalJSON(w, http.StatusOK, map[string]any{
-		"nextread":    nextread,
-		"countread":   countread,
-		"take":        take,
-		"collections": collections,
-	})
+func (s *Server) syncFdbBucket(key string, sq syncFdbQuery) (map[string]storage.TorrentDetails, int) {
+	bucket, err := s.DB.OpenReadNoCache(key)
+	if err != nil {
+		return nil, 0
+	}
+	torrent := map[string]storage.TorrentDetails{}
+	count := 0
+	disabled := s.GetConfig().DisableTrackers
+	for _, k := range sortedBucketKeys(bucket) {
+		t := bucket[k]
+		if t == nil || !trackerAllowedByConfig(disabled, asString(t["trackerName"])) {
+			continue
+		}
+		if sq.spidr || (sq.start != -1 && sq.start > storage.ToFileTimeUTC(recordTime(t, "updateTime"))) {
+			torrent[k] = storage.TorrentDetails{
+				"sid": t["sid"],
+				"pir": t["pir"],
+				"url": t["url"],
+			}
+		} else {
+			torrent[k] = normalizeSyncTorrent(s.enrichTorrentWithTracks(cloneMap(t)))
+		}
+		count++
+	}
+	return torrent, count
+}
+
+func sortedBucketKeys(bucket map[string]storage.TorrentDetails) []string {
+	keys := make([]string, 0, len(bucket))
+	for k := range bucket {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func (s *Server) handleSyncTorrents(w http.ResponseWriter, r *http.Request) {
@@ -319,12 +345,22 @@ func (s *Server) handleSyncTorrents(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, []any{})
 		return
 	}
-	take := defaultInt(firstQuery(q, "take", "limit"), 2000)
+	take := defaultInt(firstQuery(q, "take", "limit"), defaultSyncTake)
 	if take <= 0 {
-		take = 2000
+		take = defaultSyncTake
 	}
 	trackerName := firstQuery(q, "trackerName", "tracker")
+	torrents := s.collectSyncTorrents(ft, take, trackerName)
+	sortSyncTorrents(torrents)
+	writeCanonicalJSON(w, http.StatusOK, map[string]any{
+		"take":     take,
+		"torrents": torrents,
+	})
+}
+
+func (s *Server) collectSyncTorrents(ft int64, take int, trackerName string) []map[string]any {
 	torrents := []map[string]any{}
+	disabled := s.GetConfig().DisableTrackers
 	for _, item := range s.DB.OrderedMasterEntries() {
 		if item.Value.FileTime <= ft {
 			continue
@@ -333,14 +369,9 @@ func (s *Server) handleSyncTorrents(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
-		keys := make([]string, 0, len(bucket))
-		for k := range bucket {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
+		for _, k := range sortedBucketKeys(bucket) {
 			t := bucket[k]
-			if t == nil || !trackerAllowedByConfig(s.GetConfig().DisableTrackers, asString(t["trackerName"])) {
+			if t == nil || !trackerAllowedByConfig(disabled, asString(t["trackerName"])) {
 				continue
 			}
 			if trackerName != "" && !strings.EqualFold(asString(t["trackerName"]), trackerName) {
@@ -350,13 +381,14 @@ func (s *Server) handleSyncTorrents(w http.ResponseWriter, r *http.Request) {
 			cp["updateTime"] = item.Value.UpdateTime
 			torrents = append(torrents, map[string]any{"key": k, "value": cp})
 			if len(torrents) >= take {
-				break
+				return torrents
 			}
 		}
-		if len(torrents) >= take {
-			break
-		}
 	}
+	return torrents
+}
+
+func sortSyncTorrents(torrents []map[string]any) {
 	sort.SliceStable(torrents, func(i, j int) bool {
 		iv, _ := torrents[i]["value"].(storage.TorrentDetails)
 		jv, _ := torrents[j]["value"].(storage.TorrentDetails)
@@ -366,10 +398,6 @@ func (s *Server) handleSyncTorrents(w http.ResponseWriter, r *http.Request) {
 			return asString(torrents[i]["key"]) < asString(torrents[j]["key"])
 		}
 		return ik < jk
-	})
-	writeCanonicalJSON(w, http.StatusOK, map[string]any{
-		"take":     take,
-		"torrents": torrents,
 	})
 }
 
@@ -426,6 +454,70 @@ func (s *Server) handleDevFindDuplicateKeys(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handleDevFindEmptySearchFields(w http.ResponseWriter, r *http.Request) {
 	writeCanonicalJSON(w, http.StatusOK, s.DB.FindEmptySearchFields(defaultInt(firstQuery(r.URL.Query(), "sampleSize", "sample", "limit"), 20)))
+}
+
+type bucketURLEntry struct {
+	url string
+	t   storage.TorrentDetails
+}
+
+// dedupeBucketIDGroups removes all but the newest URL in each tracker-ID
+// group and returns the number of removed records.
+func dedupeBucketIDGroups(bucket map[string]storage.TorrentDetails, groups map[string][]bucketURLEntry) int {
+	removed := 0
+	for _, group := range groups {
+		if len(group) <= 1 {
+			continue
+		}
+		sort.Slice(group, func(i, j int) bool {
+			ti := storage.TorrentTime(group[i].t, "updateTime")
+			tj := storage.TorrentTime(group[j].t, "updateTime")
+			return ti.After(tj)
+		})
+		for _, e := range group[1:] {
+			delete(bucket, e.url)
+			removed++
+		}
+	}
+	return removed
+}
+
+func selezenTargetHost(cfg app.Config) string {
+	if host := cfg.Selezen.Host; host != "" {
+		if u, err := url.Parse(host); err == nil && u.Host != "" {
+			return u.Host
+		}
+	}
+	return "selezen.top"
+}
+
+func canonicalSelezenURL(raw, targetHost string) string {
+	parsed, err := url.Parse(raw)
+	if err == nil && parsed.Host != "" && parsed.Host != targetHost {
+		parsed.Scheme = "https"
+		parsed.Host = targetHost
+		return parsed.String()
+	}
+	if strings.HasPrefix(raw, "http://") {
+		return "https://" + raw[7:]
+	}
+	return raw
+}
+
+type pendingBucketMigration struct {
+	url    string
+	t      storage.TorrentDetails
+	newKey string
+}
+
+// applyBucketMigrations moves queued records to their corrected bucket and
+// removes them from the current snapshot. It returns the number migrated.
+func (s *Server) applyBucketMigrations(bucket map[string]storage.TorrentDetails, pending []pendingBucketMigration) int {
+	for _, m := range pending {
+		delete(bucket, m.url)
+		_ = s.DB.MigrateTorrentToNewKey(m.t, m.newKey)
+	}
+	return len(pending)
 }
 
 func sortedStrings(in []string) []string {
@@ -531,40 +623,18 @@ func writeCanonicalJSONValue(b *strings.Builder, v any) {
 			b.WriteString("false")
 		}
 	case string:
-		enc, _ := json.Marshal(x)
-		b.Write(enc)
+		writeJSONString(b, x)
 	case json.Number:
 		b.WriteString(x.String())
 	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
 		enc, _ := json.Marshal(x)
 		b.Write(enc)
 	case []string:
-		b.WriteByte('[')
-		for i, it := range x {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			writeCanonicalJSONValue(b, it)
-		}
-		b.WriteByte(']')
+		writeCanonicalJSONStrings(b, x)
 	case []int:
-		b.WriteByte('[')
-		for i, it := range x {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			writeCanonicalJSONValue(b, it)
-		}
-		b.WriteByte(']')
+		writeCanonicalJSONInts(b, x)
 	case []any:
-		b.WriteByte('[')
-		for i, it := range x {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			writeCanonicalJSONValue(b, it)
-		}
-		b.WriteByte(']')
+		writeCanonicalJSONAnySlice(b, x)
 	case map[string]any:
 		writeCanonicalJSONMap(b, x)
 	case storage.TorrentDetails:
@@ -582,18 +652,61 @@ func writeCanonicalJSONValue(b *strings.Builder, v any) {
 		}
 		writeCanonicalJSONMap(b, m)
 	default:
-		enc, _ := json.Marshal(x)
-		if len(enc) == 0 {
-			b.WriteString("null")
-			return
+		writeCanonicalJSONFallback(b, x)
+	}
+}
+
+func writeJSONString(b *strings.Builder, s string) {
+	enc, _ := json.Marshal(s)
+	b.Write(enc)
+}
+
+func writeCanonicalJSONStrings(b *strings.Builder, items []string) {
+	b.WriteByte('[')
+	for i, it := range items {
+		if i > 0 {
+			b.WriteByte(',')
 		}
-		var decoded any
-		if err := json.Unmarshal(enc, &decoded); err == nil {
-			writeCanonicalJSONValue(b, decoded)
-			return
+		writeJSONString(b, it)
+	}
+	b.WriteByte(']')
+}
+
+func writeCanonicalJSONInts(b *strings.Builder, items []int) {
+	b.WriteByte('[')
+	for i, it := range items {
+		if i > 0 {
+			b.WriteByte(',')
 		}
+		enc, _ := json.Marshal(it)
 		b.Write(enc)
 	}
+	b.WriteByte(']')
+}
+
+func writeCanonicalJSONAnySlice(b *strings.Builder, items []any) {
+	b.WriteByte('[')
+	for i, it := range items {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		writeCanonicalJSONValue(b, it)
+	}
+	b.WriteByte(']')
+}
+
+func writeCanonicalJSONFallback(b *strings.Builder, v any) {
+	enc, _ := json.Marshal(v)
+	if len(enc) == 0 {
+		b.WriteString("null")
+		return
+	}
+	var decoded any
+	if err := json.Unmarshal(enc, &decoded); err == nil {
+		writeCanonicalJSONValue(b, decoded)
+		return
+	}
+	b.Write(enc)
 }
 
 func writeCanonicalJSONMap(b *strings.Builder, m map[string]any) {
@@ -607,8 +720,7 @@ func writeCanonicalJSONMap(b *strings.Builder, m map[string]any) {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		name, _ := json.Marshal(k)
-		b.Write(name)
+		writeJSONString(b, k)
 		b.WriteByte(':')
 		writeCanonicalJSONValue(b, m[k])
 	}
@@ -634,8 +746,7 @@ func writeJSONOrdered(w http.ResponseWriter, code int, pairs [][2]any) {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		name, _ := json.Marshal(k)
-		b.Write(name)
+		writeJSONString(&b, k)
 		b.WriteByte(':')
 		val, _ := json.Marshal(m[k])
 		b.Write(val)
@@ -792,16 +903,18 @@ func recomputeSizeBytes(sizeName string) int64 {
 	if value == 0 {
 		return 0
 	}
+	var mib float64
 	switch strings.ToLower(parts[1]) {
 	case "gb", "гб":
-		value *= 1024
+		mib = value * float64(mibInGiB)
 	case "tb", "тб":
-		value *= 1048576
+		mib = value * float64(mibInTiB)
 	case "mb", "мб":
+		mib = value
 	default:
 		return 0
 	}
-	return int64(value * 1048576)
+	return int64(mib * float64(bytesInMiB))
 }
 
 func (s *Server) handleDevUpdateSize(w http.ResponseWriter, r *http.Request) {
@@ -984,12 +1097,7 @@ func (s *Server) handleDevFixKnabenNames(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			continue
 		}
-		type migration struct {
-			url    string
-			t      storage.TorrentDetails
-			newKey string
-		}
-		var toMigrate []migration
+		var toMigrate []pendingBucketMigration
 		bucketChanged := false
 		for url, t := range bucket {
 			if t == nil {
@@ -1031,14 +1139,10 @@ func (s *Server) handleDevFixKnabenNames(w http.ResponseWriter, r *http.Request)
 			updated++
 			newKey := s.DB.KeyDb(newName, newName)
 			if newKey != "" && newKey != item.Key && strings.Contains(newKey, ":") {
-				toMigrate = append(toMigrate, migration{url, t, newKey})
+				toMigrate = append(toMigrate, pendingBucketMigration{url, t, newKey})
 			}
 		}
-		for _, m := range toMigrate {
-			delete(bucket, m.url)
-			_ = s.DB.MigrateTorrentToNewKey(m.t, m.newKey)
-			migrated++
-		}
+		migrated += s.applyBucketMigrations(bucket, toMigrate)
 		if bucketChanged {
 			_ = s.DB.SaveBucketUnlocked(item.Key, bucket, time.Now().UTC())
 		}
@@ -1058,12 +1162,7 @@ func (s *Server) handleDevFixBitruNames(w http.ResponseWriter, r *http.Request) 
 		if err != nil {
 			continue
 		}
-		type migration struct {
-			url    string
-			t      storage.TorrentDetails
-			newKey string
-		}
-		var toMigrate []migration
+		var toMigrate []pendingBucketMigration
 		bucketChanged := false
 		for url, t := range bucket {
 			if t == nil {
@@ -1100,14 +1199,10 @@ func (s *Server) handleDevFixBitruNames(w http.ResponseWriter, r *http.Request) 
 			updated++
 			newKey := s.DB.KeyDb(newName, newOrig)
 			if newKey != "" && newKey != item.Key && strings.Contains(newKey, ":") {
-				toMigrate = append(toMigrate, migration{url, t, newKey})
+				toMigrate = append(toMigrate, pendingBucketMigration{url, t, newKey})
 			}
 		}
-		for _, m := range toMigrate {
-			delete(bucket, m.url)
-			_ = s.DB.MigrateTorrentToNewKey(m.t, m.newKey)
-			migrated++
-		}
+		migrated += s.applyBucketMigrations(bucket, toMigrate)
 		if bucketChanged {
 			_ = s.DB.SaveBucketUnlocked(item.Key, bucket, time.Now().UTC())
 		}
@@ -1175,12 +1270,7 @@ func (s *Server) handleDevFixEmptySearchFields(w http.ResponseWriter, r *http.Re
 		if err != nil {
 			continue
 		}
-		type migration struct {
-			url    string
-			t      storage.TorrentDetails
-			newKey string
-		}
-		var toMigrate []migration
+		var toMigrate []pendingBucketMigration
 		bucketChanged := false
 		for url, t := range bucket {
 			if t == nil {
@@ -1209,13 +1299,11 @@ func (s *Server) handleDevFixEmptySearchFields(w http.ResponseWriter, r *http.Re
 			bucket[url] = t
 			newKey := s.DB.KeyDb(asString(t["name"]), asString(t["originalname"]))
 			if newKey != "" && newKey != item.Key && strings.Contains(newKey, ":") {
-				toMigrate = append(toMigrate, migration{url, t, newKey})
+				toMigrate = append(toMigrate, pendingBucketMigration{url, t, newKey})
 			}
 		}
-		for _, m := range toMigrate {
-			delete(bucket, m.url)
-			_ = s.DB.MigrateTorrentToNewKey(m.t, m.newKey)
-			migratedCount++
+		if n := s.applyBucketMigrations(bucket, toMigrate); n > 0 {
+			migratedCount += n
 			bucketChanged = true
 		}
 		if bucketChanged {
@@ -1358,11 +1446,7 @@ func (s *Server) handleDevFixAnimelayerDuplicates(w http.ResponseWriter, r *http
 			continue
 		}
 		// Normalize http→https for animelayer, collect by hex ID
-		type aEntry struct {
-			url string
-			t   storage.TorrentDetails
-		}
-		idMap := map[string][]aEntry{}
+		idMap := map[string][]bucketURLEntry{}
 		bucketChanged := false
 		for url, t := range bucket {
 			if t == nil || asString(t["trackerName"]) != "animelayer" {
@@ -1384,22 +1468,11 @@ func (s *Server) handleDevFixAnimelayerDuplicates(w http.ResponseWriter, r *http
 				continue
 			}
 			id := strings.ToLower(m[1])
-			idMap[id] = append(idMap[id], aEntry{newURL, t})
+			idMap[id] = append(idMap[id], bucketURLEntry{newURL, t})
 		}
-		for _, group := range idMap {
-			if len(group) <= 1 {
-				continue
-			}
-			sort.Slice(group, func(i, j int) bool {
-				ti := storage.TorrentTime(group[i].t, "updateTime")
-				tj := storage.TorrentTime(group[j].t, "updateTime")
-				return ti.After(tj)
-			})
-			for _, e := range group[1:] {
-				delete(bucket, e.url)
-				totalRemoved++
-				bucketChanged = true
-			}
+		if n := dedupeBucketIDGroups(bucket, idMap); n > 0 {
+			totalRemoved += n
+			bucketChanged = true
 		}
 		if bucketChanged {
 			_ = s.DB.SaveBucket(item.Key, bucket, time.Now().UTC())
@@ -1424,11 +1497,7 @@ func (s *Server) handleDevFixKinozalUrls(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			continue
 		}
-		type kEntry struct {
-			url string
-			t   storage.TorrentDetails
-		}
-		idMap := map[string][]kEntry{}
+		idMap := map[string][]bucketURLEntry{}
 		bucketChanged := false
 		for url, t := range bucket {
 			if t == nil || asString(t["trackerName"]) != "kinozal" {
@@ -1457,22 +1526,11 @@ func (s *Server) handleDevFixKinozalUrls(w http.ResponseWriter, r *http.Request)
 			if len(m) < 2 {
 				continue
 			}
-			idMap[m[1]] = append(idMap[m[1]], kEntry{newURL, t})
+			idMap[m[1]] = append(idMap[m[1]], bucketURLEntry{newURL, t})
 		}
-		for _, group := range idMap {
-			if len(group) <= 1 {
-				continue
-			}
-			sort.Slice(group, func(i, j int) bool {
-				ti := storage.TorrentTime(group[i].t, "updateTime")
-				tj := storage.TorrentTime(group[j].t, "updateTime")
-				return ti.After(tj)
-			})
-			for _, e := range group[1:] {
-				delete(bucket, e.url)
-				totalRemoved++
-				bucketChanged = true
-			}
+		if n := dedupeBucketIDGroups(bucket, idMap); n > 0 {
+			totalRemoved += n
+			bucketChanged = true
 		}
 		if bucketChanged {
 			_ = s.DB.SaveBucket(item.Key, bucket, time.Now().UTC())
@@ -1486,37 +1544,20 @@ func (s *Server) handleDevFixSelezenUrls(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
 		return
 	}
-	targetHost := "selezen.top"
-	if host := s.GetConfig().Selezen.Host; host != "" {
-		if u, err := url.Parse(host); err == nil && u.Host != "" {
-			targetHost = u.Host
-		}
-	}
+	targetHost := selezenTargetHost(s.GetConfig())
 	totalFixed, totalRemoved := 0, 0
 	for _, item := range s.DB.UnorderedMasterEntries() {
 		bucket, err := s.DB.OpenReadOrEmpty(item.Key)
 		if err != nil {
 			continue
 		}
-		type sEntry struct {
-			url string
-			t   storage.TorrentDetails
-		}
-		idMap := map[string][]sEntry{}
+		idMap := map[string][]bucketURLEntry{}
 		bucketChanged := false
 		for u, t := range bucket {
 			if t == nil || asString(t["trackerName"]) != "selezen" {
 				continue
 			}
-			newURL := u
-			parsed, perr := url.Parse(u)
-			if perr == nil && parsed.Host != "" && parsed.Host != targetHost {
-				parsed.Scheme = "https"
-				parsed.Host = targetHost
-				newURL = parsed.String()
-			} else if strings.HasPrefix(u, "http://") {
-				newURL = "https://" + u[7:]
-			}
+			newURL := canonicalSelezenURL(u, targetHost)
 			if newURL != u {
 				if _, clash := bucket[newURL]; !clash {
 					delete(bucket, u)
@@ -1535,22 +1576,11 @@ func (s *Server) handleDevFixSelezenUrls(w http.ResponseWriter, r *http.Request)
 			if len(m) < 2 {
 				continue
 			}
-			idMap[m[1]] = append(idMap[m[1]], sEntry{newURL, t})
+			idMap[m[1]] = append(idMap[m[1]], bucketURLEntry{newURL, t})
 		}
-		for _, group := range idMap {
-			if len(group) <= 1 {
-				continue
-			}
-			sort.Slice(group, func(i, j int) bool {
-				ti := storage.TorrentTime(group[i].t, "updateTime")
-				tj := storage.TorrentTime(group[j].t, "updateTime")
-				return ti.After(tj)
-			})
-			for _, e := range group[1:] {
-				delete(bucket, e.url)
-				totalRemoved++
-				bucketChanged = true
-			}
+		if n := dedupeBucketIDGroups(bucket, idMap); n > 0 {
+			totalRemoved += n
+			bucketChanged = true
 		}
 		if bucketChanged {
 			_ = s.DB.SaveBucket(item.Key, bucket, time.Now().UTC())
@@ -1767,26 +1797,63 @@ func (s *Server) RunStatsLoop(ctx context.Context) {
 	}
 }
 
+type trackerStat struct {
+	LastNewTor  time.Time
+	NewTor      int
+	Update      int
+	Check       int
+	AllTorrents int
+	TrkConfirm  int
+	TrkWait     int
+	TrkError    int
+}
+
+type statsTracksEntry struct {
+	Wait    int `json:"wait"`
+	Confirm int `json:"confirm"`
+	Skip    int `json:"skip"`
+}
+
+type statsEntry struct {
+	TrackerName string           `json:"trackerName"`
+	LastNewTor  string           `json:"lastnewtor"`
+	NewTor      int              `json:"newtor"`
+	Update      int              `json:"update"`
+	Check       int              `json:"check"`
+	AllTorrents int              `json:"alltorrents"`
+	Tracks      statsTracksEntry `json:"tracks"`
+}
+
 func (s *Server) generateStatsFile() {
 	if !s.GetConfig().OpenStats {
 		return
 	}
 	start := time.Now()
-	today := todayLocalMidnightUTC()
-
-	type trackerStat struct {
-		LastNewTor  time.Time
-		NewTor      int
-		Update      int
-		Check       int
-		AllTorrents int
-		TrkConfirm  int
-		TrkWait     int
-		TrkError    int
+	trackers := s.collectTrackerStats(todayLocalMidnightUTC())
+	entries := buildStatsEntries(trackers)
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].AllTorrents > entries[j].AllTorrents
+	})
+	data, err := json.MarshalIndent(entries, "", "  ")
+	if err != nil {
+		log.Printf("stats: marshal error: %v", err)
+		return
 	}
+	statsPath := filepath.Join(s.DB.DataDirPath(), "temp", "stats.json")
+	if err := atomicfile.Write(statsPath, data, 0o644); err != nil {
+		log.Printf("stats: write error: %v", err)
+		return
+	}
+	log.Printf("stats: generated in %dms, trackers=%d", time.Since(start).Milliseconds(), len(trackers))
+	// Manual runtime.GC() used to live here on the assumption that the
+	// bucket maps just scanned needed prompt collection. In practice the
+	// GC pacer reclaims them on its own within seconds, and forcing a
+	// stop-the-world pause from a request handler hurts request latency
+	// more than the early reclaim helps memory pressure.
+}
 
+func (s *Server) collectTrackerStats(today time.Time) map[string]*trackerStat {
 	trackers := map[string]*trackerStat{}
-
 	for _, item := range s.DB.UnorderedMasterEntries() {
 		bucket, err := s.DB.OpenReadNoCache(item.Key)
 		if err != nil {
@@ -1800,60 +1867,49 @@ func (s *Server) generateStatsFile() {
 			if name == "" {
 				continue
 			}
-			st, ok := trackers[name]
-			if !ok {
+			st := trackers[name]
+			if st == nil {
 				st = &trackerStat{}
 				trackers[name] = st
 			}
-			st.AllTorrents++
-
-			ct := recordTime(t, "createTime")
-			ut := recordTime(t, "updateTime")
-			chk := recordTime(t, "checkTime")
-
-			if ct.After(st.LastNewTor) {
-				st.LastNewTor = ct
-			}
-			if !ct.Before(today) {
-				st.NewTor++
-			}
-			if !ut.Before(today) {
-				st.Update++
-			}
-			if !chk.IsZero() && !chk.Before(today) {
-				st.Check++
-			}
-
-			magnet := strings.TrimSpace(asString(t["magnet"]))
-			types := toStringSliceAny(t["types"])
-			if magnet != "" && !tracks.TheBad(types) {
-				if asInt(t["ffprobe_tryingdata"]) >= 3 {
-					st.TrkError++
-				} else if t["ffprobe"] != nil || s.tracksHasFFProbe(magnet, types) {
-					st.TrkConfirm++
-				} else {
-					st.TrkWait++
-				}
-			}
+			s.accumulateTrackerStat(st, t, today)
 		}
 	}
+	return trackers
+}
 
-	// Build output array sorted by alltorrents desc
-	type tracksEntry struct {
-		Wait    int `json:"wait"`
-		Confirm int `json:"confirm"`
-		Skip    int `json:"skip"`
+func (s *Server) accumulateTrackerStat(st *trackerStat, t storage.TorrentDetails, today time.Time) {
+	st.AllTorrents++
+	ct := recordTime(t, "createTime")
+	ut := recordTime(t, "updateTime")
+	chk := recordTime(t, "checkTime")
+	if ct.After(st.LastNewTor) {
+		st.LastNewTor = ct
 	}
-	type statsEntry struct {
-		TrackerName string      `json:"trackerName"`
-		LastNewTor  string      `json:"lastnewtor"`
-		NewTor      int         `json:"newtor"`
-		Update      int         `json:"update"`
-		Check       int         `json:"check"`
-		AllTorrents int         `json:"alltorrents"`
-		Tracks      tracksEntry `json:"tracks"`
+	if !ct.Before(today) {
+		st.NewTor++
 	}
+	if !ut.Before(today) {
+		st.Update++
+	}
+	if !chk.IsZero() && !chk.Before(today) {
+		st.Check++
+	}
+	magnet := strings.TrimSpace(asString(t["magnet"]))
+	types := toStringSliceAny(t["types"])
+	if magnet == "" || tracks.TheBad(types) {
+		return
+	}
+	if asInt(t["ffprobe_tryingdata"]) >= statsMaxFFProbeAttempts {
+		st.TrkError++
+	} else if t["ffprobe"] != nil || s.tracksHasFFProbe(magnet, types) {
+		st.TrkConfirm++
+	} else {
+		st.TrkWait++
+	}
+}
 
+func buildStatsEntries(trackers map[string]*trackerStat) []statsEntry {
 	entries := make([]statsEntry, 0, len(trackers))
 	for name, st := range trackers {
 		lastNew := ""
@@ -1867,35 +1923,81 @@ func (s *Server) generateStatsFile() {
 			Update:      st.Update,
 			Check:       st.Check,
 			AllTorrents: st.AllTorrents,
-			Tracks: tracksEntry{
+			Tracks: statsTracksEntry{
 				Wait:    st.TrkWait,
 				Confirm: st.TrkConfirm,
 				Skip:    st.TrkError,
 			},
 		})
 	}
+	return entries
+}
 
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].AllTorrents > entries[j].AllTorrents
-	})
+// handleDevTestFetch performs a diagnostic fetch of a tracker page and reports results.
+// Usage: /dev/testfetch?tracker=megapeer
+type devTestTarget struct {
+	host   string
+	cookie string
+	alias  string
+}
 
-	data, err := json.MarshalIndent(entries, "", "  ")
+func devTestTargetFor(tracker string, cfg app.Config) (devTestTarget, bool) {
+	switch tracker {
+	case "megapeer":
+		return devTestTarget{cfg.Megapeer.Host, cfg.Megapeer.Cookie, cfg.Megapeer.Alias}, true
+	case "bitru":
+		return devTestTarget{cfg.Bitru.Host, cfg.Bitru.Cookie, cfg.Bitru.Alias}, true
+	case "rutor":
+		return devTestTarget{cfg.Rutor.Host, cfg.Rutor.Cookie, cfg.Rutor.Alias}, true
+	case "torrentby":
+		return devTestTarget{cfg.TorrentBy.Host, cfg.TorrentBy.Cookie, cfg.TorrentBy.Alias}, true
+	default:
+		return devTestTarget{}, false
+	}
+}
+
+func cookiePreview(cookie string) string {
+	if cookie == "" {
+		return ""
+	}
+	if len(cookie) > devTestCookiePreviewLimit {
+		return cookie[:devTestCookiePreviewLimit] + "..."
+	}
+	return cookie
+}
+
+func runStandardDevTestFetch(r *http.Request, testURL, ua, cookie string) map[string]any {
+	client := &http.Client{Timeout: devTestFetchTimeout}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, testURL, nil)
 	if err != nil {
-		log.Printf("stats: marshal error: %v", err)
-		return
+		return map[string]any{"error": err.Error()}
 	}
-
-	statsPath := filepath.Join(s.DB.DataDirPath(), "temp", "stats.json")
-	if err := os.WriteFile(statsPath, data, 0o644); err != nil {
-		log.Printf("stats: write error: %v", err)
-		return
+	req.Header.Set("User-Agent", ua)
+	req.Header.Set("Cookie", cookie)
+	resp, err := client.Do(req)
+	errStr := ""
+	if err != nil {
+		errStr = err.Error()
 	}
-	log.Printf("stats: generated in %dms, trackers=%d", time.Since(start).Milliseconds(), len(trackers))
-	// Manual runtime.GC() used to live here on the assumption that the
-	// bucket maps just scanned needed prompt collection. In practice the
-	// GC pacer reclaims them on its own within seconds, and forcing a
-	// stop-the-world pause from a request handler hurts request latency
-	// more than the early reclaim helps memory pressure.
+	if resp == nil {
+		if errStr != "" {
+			return map[string]any{"error": errStr}
+		}
+		return nil
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, devTestFetchBodyLimit))
+	body := string(b)
+	snippet := body
+	if len(body) > devTestSnippetLimit {
+		snippet = body[:devTestSnippetLimit]
+	}
+	return map[string]any{
+		"status":  resp.StatusCode,
+		"bodyLen": len(body),
+		"error":   errStr,
+		"snippet": snippet,
+	}
 }
 
 // handleDevTestFetch performs a diagnostic fetch of a tracker page and reports results.
@@ -1906,96 +2008,41 @@ func (s *Server) handleDevTestFetch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "tracker param required"})
 		return
 	}
-	cfg := s.GetConfig()
-	var host, cookie, alias string
-	switch tracker {
-	case "megapeer":
-		host = cfg.Megapeer.Host
-		cookie = cfg.Megapeer.Cookie
-		alias = cfg.Megapeer.Alias
-	case "bitru":
-		host = cfg.Bitru.Host
-		cookie = cfg.Bitru.Cookie
-		alias = cfg.Bitru.Alias
-	case "rutor":
-		host = cfg.Rutor.Host
-		cookie = cfg.Rutor.Cookie
-		alias = cfg.Rutor.Alias
-	case "torrentby":
-		host = cfg.TorrentBy.Host
-		cookie = cfg.TorrentBy.Cookie
-		alias = cfg.TorrentBy.Alias
-	default:
+	target, ok := devTestTargetFor(tracker, s.GetConfig())
+	if !ok {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown tracker: " + tracker})
 		return
 	}
-
-	testURL := strings.TrimRight(host, "/") + "/"
-	if alias != "" {
-		testURL = strings.TrimRight(alias, "/") + "/"
+	testURL := strings.TrimRight(target.host, "/") + "/"
+	if target.alias != "" {
+		testURL = strings.TrimRight(target.alias, "/") + "/"
 	}
-
-	hasCookie := cookie != ""
-	cookiePreview := ""
-	if hasCookie && len(cookie) > 30 {
-		cookiePreview = cookie[:30] + "..."
-	} else if hasCookie {
-		cookiePreview = cookie
-	}
-
+	hasCookie := target.cookie != ""
+	preview := cookiePreview(target.cookie)
 	ua := "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
 	if qUA := r.URL.Query().Get("ua"); qUA != "" {
 		ua = qUA
 	}
-
 	// nocookie=true → test without cookie to check if CF blocks the IP itself
+	cookie := target.cookie
 	if r.URL.Query().Get("nocookie") == "true" {
 		cookie = ""
 		hasCookie = false
 	}
-
 	result := map[string]any{
 		"tracker":       tracker,
-		"host":          host,
-		"alias":         alias,
+		"host":          target.host,
+		"alias":         target.alias,
 		"testURL":       testURL,
 		"hasCookie":     hasCookie,
-		"cookiePreview": cookiePreview,
+		"cookiePreview": preview,
 		"userAgent":     ua,
 	}
-
-	// Test with standard http.Client + cookie
 	if hasCookie {
-		client := &http.Client{Timeout: 15 * time.Second}
-		req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, testURL, nil)
-		req.Header.Set("User-Agent", ua)
-		req.Header.Set("Cookie", cookie)
-		resp, err := client.Do(req)
-		errStr := ""
-		if err != nil {
-			errStr = err.Error()
-		}
-		if resp != nil {
-			defer resp.Body.Close()
-			b, _ := io.ReadAll(io.LimitReader(resp.Body, 5<<20))
-			body := string(b)
-			snippet := ""
-			if len(body) > 300 {
-				snippet = body[:300]
-			} else {
-				snippet = body
-			}
-			result["stdClient"] = map[string]any{
-				"status":  resp.StatusCode,
-				"bodyLen": len(body),
-				"error":   errStr,
-				"snippet": snippet,
-			}
-		} else if errStr != "" {
-			result["stdClient"] = map[string]any{"error": errStr}
+		if std := runStandardDevTestFetch(r, testURL, ua, cookie); std != nil {
+			result["stdClient"] = std
 		}
 	}
-
 	writeJSON(w, http.StatusOK, result)
 }
 

@@ -958,7 +958,7 @@ func (p *Parser) authorize(ctx context.Context) error {
 	}
 	body, err = probe()
 	if err != nil {
-		return fmt.Errorf("kinozal: browse.php still unreachable after a fresh login: %w: %v",
+		return fmt.Errorf("kinozal: browse.php still unreachable after a fresh login: %w: %w",
 			core.ErrNotAuthorized, err)
 	}
 	if ok, _ := loggedIn(body); !ok {
@@ -1388,8 +1388,11 @@ func requestHost(cfg app.TrackerSettings) string {
 	}
 	return strings.TrimSpace(cfg.Host)
 }
+
+var kinozalBadNameReplacer = strings.NewReplacer("Ванда/Вижн ", "ВандаВижн ", "Ё", "Е", "ё", "е")
+
 func replaceBadNames(s string) string {
-	return strings.NewReplacer("Ванда/Вижн ", "ВандаВижн ", "Ё", "Е", "ё", "е").Replace(s)
+	return kinozalBadNameReplacer.Replace(s)
 }
 func parseCreateTime(line, format string) time.Time {
 	line = strings.ToLower(strings.TrimSpace(line))

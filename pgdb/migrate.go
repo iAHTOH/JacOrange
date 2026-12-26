@@ -6,6 +6,8 @@ import (
 	"log"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // The schema is the one the project brief asks for, column for column: a flat
@@ -153,39 +155,53 @@ func (db *DB) migrate(ctx context.Context) error {
 		log.Printf("pgdb: error: %s", msg)
 	}
 
-	if _, err := db.pool.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS pg_trgm`); err != nil {
-		status.PGTrgmAvailable = false
-		warnf("could not enable pg_trgm (%v) — fuzzy GIN indexes are unavailable", err)
-	} else {
-		status.PGTrgmAvailable = true
+	db.prepareTrgm(ctx, &status, warnf)
+	if err := db.applySchemaDDL(ctx); err != nil {
+		return fmt.Errorf("pgdb: apply schema: %w", err)
 	}
-
-	// The peer table is renamed before the schema is applied: CREATE TABLE IF
-	// NOT EXISTS p2p_peers would otherwise shadow the legacy table and the
-	// rename would look like "both exist" and drop the rows.
-	ddlCtx, cancel := context.WithTimeout(ctx, ddlTimeout)
-	if err := db.renameLegacyPeers(ddlCtx); err != nil {
-		cancel()
-		return err
-	}
-	for _, stmt := range splitStatements(schemaSQL) {
-		if _, err := db.pool.Exec(ddlCtx, stmt); err != nil {
-			cancel()
-			return err
-		}
-	}
-	cancel()
 
 	// The conversion runs before the indexes: inserting into a table that has
 	// only its primary key is far cheaper than maintaining five of them.
-	convCtx, convCancel := context.WithTimeout(ctx, legacyTimeout)
-	if err := db.convertLegacySchema(convCtx); err != nil {
-		convCancel()
+	if err := db.convertLegacySchemaWithTimeout(ctx); err != nil {
 		return err
 	}
-	convCancel()
+	return db.createIndexesAndAnalyze(ctx, &status, warnf)
+}
 
-	ddlCtx, cancel = context.WithTimeout(ctx, ddlTimeout)
+func (db *DB) prepareTrgm(ctx context.Context, status *MigrationStatus, warnf func(string, ...any)) {
+	if _, err := db.pool.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS pg_trgm`); err != nil {
+		status.PGTrgmAvailable = false
+		warnf("could not enable pg_trgm (%v) — fuzzy GIN indexes are unavailable", err)
+		return
+	}
+	status.PGTrgmAvailable = true
+}
+
+func (db *DB) applySchemaDDL(ctx context.Context) error {
+	ddlCtx, cancel := context.WithTimeout(ctx, ddlTimeout)
+	defer cancel()
+	// The peer table is renamed before the schema is applied: CREATE TABLE IF
+	// NOT EXISTS p2p_peers would otherwise shadow the legacy table and the
+	// rename would look like "both exist" and drop the rows.
+	if err := db.renameLegacyPeers(ddlCtx); err != nil {
+		return fmt.Errorf("pgdb: rename legacy peers: %w", err)
+	}
+	for _, stmt := range splitStatements(schemaSQL) {
+		if _, err := db.pool.Exec(ddlCtx, stmt); err != nil {
+			return fmt.Errorf("pgdb: create schema: %w", err)
+		}
+	}
+	return nil
+}
+
+func (db *DB) convertLegacySchemaWithTimeout(ctx context.Context) error {
+	convCtx, convCancel := context.WithTimeout(ctx, legacyTimeout)
+	defer convCancel()
+	return db.convertLegacySchema(convCtx)
+}
+
+func (db *DB) createIndexesAndAnalyze(ctx context.Context, status *MigrationStatus, warnf func(string, ...any)) error {
+	ddlCtx, cancel := context.WithTimeout(ctx, ddlTimeout)
 	defer cancel()
 	for _, stmt := range splitStatements(btreeIdxSQL) {
 		if _, err := db.pool.Exec(ddlCtx, stmt); err != nil {
@@ -204,11 +220,10 @@ func (db *DB) migrate(ctx context.Context) error {
 		}
 		status.GINIndexes[idx.Name] = true
 	}
-	if _, err := db.pool.Exec(ddlCtx, `ANALYZE torrents`); err != nil {
-		warnf("ANALYZE torrents failed (%v)", err)
-	}
-	if _, err := db.pool.Exec(ddlCtx, `ANALYZE p2p_peers`); err != nil {
-		warnf("ANALYZE p2p_peers failed (%v)", err)
+	for _, table := range []string{"torrents", "p2p_peers"} {
+		if _, err := db.pool.Exec(ddlCtx, `ANALYZE `+table); err != nil {
+			warnf("ANALYZE %s failed (%v)", table, err)
+		}
 	}
 	return nil
 }
@@ -221,44 +236,54 @@ func (db *DB) renameLegacyPeers(ctx context.Context) error {
 	if err := db.pool.QueryRow(ctx,
 		`SELECT to_regclass('jacorange_p2p_peers') IS NOT NULL, to_regclass('p2p_peers') IS NOT NULL`).
 		Scan(&legacy, &current); err != nil {
-		return err
+		return fmt.Errorf("pgdb: inspect legacy peers: %w", err)
 	}
 	if !legacy {
 		return nil
 	}
 	if current {
-		// Both exist: the new table is the live one, but copy any peer the
-		// legacy table still holds before dropping it, and verify nothing was
-		// left behind instead of silently discarding rows.
-		tx, err := db.pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO p2p_peers (public_key, addr, name, seq, last_seen, valid_until, active, trust_level)
-			SELECT public_key, addr, name, seq, last_seen, valid_until, active, trust_level
-			  FROM jacorange_p2p_peers
-			ON CONFLICT (public_key) DO NOTHING`); err != nil {
-			return fmt.Errorf("pgdb: migrate legacy peers: %w", err)
-		}
-		var missing int
-		if err := tx.QueryRow(ctx, `
-			SELECT count(*) FROM jacorange_p2p_peers l
-			 WHERE NOT EXISTS (SELECT 1 FROM p2p_peers n WHERE n.public_key = l.public_key)`).
-			Scan(&missing); err != nil {
-			return fmt.Errorf("pgdb: verify legacy peers: %w", err)
-		}
-		if missing > 0 {
-			return fmt.Errorf("pgdb: refusing to drop jacorange_p2p_peers: %d peer(s) not migrated", missing)
-		}
-		if _, err := tx.Exec(ctx, `DROP TABLE jacorange_p2p_peers`); err != nil {
-			return err
-		}
-		return tx.Commit(ctx)
+		return db.mergeLegacyPeers(ctx)
 	}
+	return db.renameLegacyPeersTable(ctx)
+}
+
+// mergeLegacyPeers copies peers from the old table into the live one, verifies
+// nothing was left behind, and only then drops the legacy table.
+func (db *DB) mergeLegacyPeers(ctx context.Context) error {
+	tx, err := db.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("pgdb: begin legacy peer merge: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO p2p_peers (public_key, addr, name, seq, last_seen, valid_until, active, trust_level)
+		SELECT public_key, addr, name, seq, last_seen, valid_until, active, trust_level
+		  FROM jacorange_p2p_peers
+		ON CONFLICT (public_key) DO NOTHING`); err != nil {
+		return fmt.Errorf("pgdb: migrate legacy peers: %w", err)
+	}
+	var missing int
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*) FROM jacorange_p2p_peers l
+		 WHERE NOT EXISTS (SELECT 1 FROM p2p_peers n WHERE n.public_key = l.public_key)`).
+		Scan(&missing); err != nil {
+		return fmt.Errorf("pgdb: verify legacy peers: %w", err)
+	}
+	if missing > 0 {
+		return fmt.Errorf("pgdb: refusing to drop jacorange_p2p_peers: %d peer(s) not migrated", missing)
+	}
+	if _, err := tx.Exec(ctx, `DROP TABLE jacorange_p2p_peers`); err != nil {
+		return fmt.Errorf("pgdb: drop legacy peers: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("pgdb: commit legacy peer merge: %w", err)
+	}
+	return nil
+}
+
+func (db *DB) renameLegacyPeersTable(ctx context.Context) error {
 	if _, err := db.pool.Exec(ctx, `ALTER TABLE jacorange_p2p_peers RENAME TO p2p_peers`); err != nil {
-		return err
+		return fmt.Errorf("pgdb: rename legacy peers table: %w", err)
 	}
 	// The table's indexes keep the old prefix through a rename; the primary
 	// key is renamed to match, and the secondary index is simply dropped —
@@ -268,9 +293,64 @@ func (db *DB) renameLegacyPeers(ctx context.Context) error {
 		log.Printf("pgdb: warning: renaming the peers primary key: %v", err)
 	}
 	if _, err := db.pool.Exec(ctx, `DROP INDEX IF EXISTS jacorange_p2p_peers_valid_until_idx`); err != nil {
-		return err
+		return fmt.Errorf("pgdb: drop legacy peers index: %w", err)
 	}
 	return nil
+}
+
+const legacyConversionMetaExpr = `jsonb_strip_nulls(t.raw_meta || jsonb_build_object(
+		'name',       t.name,
+		'sizeName',   t.size_name,
+		'languages',  to_jsonb(t.languages),
+		'trackers',   to_jsonb(t.trackers),
+		'files',      t.files,
+		'is_private', t.is_private,
+		'origin',     t.origin))`
+
+const legacyConversionHeader = `INSERT INTO torrents (` + rowColumns + `) `
+
+// legacyConversionQueries returns the two fan-out inserts: one row per tracker
+// source keyed by topic url, and one row per release no tracker carried.
+func legacyConversionQueries() []string {
+	fromSources := legacyConversionHeader + `
+	SELECT md5(s.topic_url), s.tracker, s.topic_url, t.title, t.original_name, t.release_year,
+	       t.size_bytes, t.created_at, t.updated_at, s.seeders, s.leechers,
+	       CASE WHEN s.magnet <> '' THEN s.magnet
+	            ELSE 'magnet:?xt=urn:btih:' || encode(t.btih, 'hex') END,
+	       t.video_type, t.quality, t.voices, t.seasons, t.kp_id, t.imdb_id, t.types,
+	       ` + legacyConversionMetaExpr + `,
+	       t.search_name || ':' || t.search_orig_name, t.btih, t.seq_id
+	  FROM jacorange_torrents t
+	  JOIN jacorange_torrent_sources s ON s.btih = t.btih
+	 WHERE s.topic_url <> ''
+	ON CONFLICT (url) DO NOTHING`
+
+	fromOrphans := legacyConversionHeader + `
+	SELECT md5(o.magnet), '', o.magnet, o.title, o.original_name, o.release_year,
+	       o.size_bytes, o.created_at, o.updated_at, o.seeders, o.leechers,
+	       o.magnet, o.video_type, o.quality, o.voices, o.seasons, o.kp_id, o.imdb_id, o.types,
+	       o.meta, o.bucket_key, o.btih, o.seq_id
+	  FROM (
+	        SELECT t.*, ` + legacyConversionMetaExpr + ` AS meta,
+	               t.search_name || ':' || t.search_orig_name AS bucket_key,
+	               'magnet:?xt=urn:btih:' || encode(t.btih, 'hex') AS magnet
+	          FROM jacorange_torrents t
+	         WHERE NOT EXISTS (SELECT 1 FROM jacorange_torrent_sources s
+	                            WHERE s.btih = t.btih AND s.topic_url <> '')
+	       ) o
+	ON CONFLICT (url) DO NOTHING`
+
+	return []string{fromSources, fromOrphans}
+}
+
+func (db *DB) legacySchemaPresent(ctx context.Context) (bool, error) {
+	var legacy, current bool
+	if err := db.pool.QueryRow(ctx,
+		`SELECT to_regclass('jacorange_torrents') IS NOT NULL, to_regclass('jacorange_torrent_sources') IS NOT NULL`).
+		Scan(&legacy, &current); err != nil {
+		return false, fmt.Errorf("pgdb: inspect legacy schema: %w", err)
+	}
+	return legacy && current, nil
 }
 
 // convertLegacySchema rewrites the info-hash schema into the flat table.
@@ -286,59 +366,11 @@ func (db *DB) renameLegacyPeers(ctx context.Context) error {
 // The sequence is moved past the highest converted seq_id so the federation
 // cursor keeps walking forward from where the old schema left it.
 func (db *DB) convertLegacySchema(ctx context.Context) error {
-	var legacy, current bool
-	if err := db.pool.QueryRow(ctx,
-		`SELECT to_regclass('jacorange_torrents') IS NOT NULL, to_regclass('jacorange_torrent_sources') IS NOT NULL`).
-		Scan(&legacy, &current); err != nil {
+	present, err := db.legacySchemaPresent(ctx)
+	if err != nil || !present {
 		return err
 	}
-	if !legacy || !current {
-		return nil
-	}
 	log.Printf("pgdb: converting jacorange_torrents/jacorange_torrent_sources into torrents")
-
-	const metaExpr = `jsonb_strip_nulls(t.raw_meta || jsonb_build_object(
-		'name',       t.name,
-		'sizeName',   t.size_name,
-		'languages',  to_jsonb(t.languages),
-		'trackers',   to_jsonb(t.trackers),
-		'files',      t.files,
-		'is_private', t.is_private,
-		'origin',     t.origin))`
-
-	const header = `INSERT INTO torrents (id, tracker, url, title, original_title, relased, size,
-		create_time, update_time, sid, pir, magnet, videotype, quality, voices, seasons,
-		kp_id, imdb_id, types, raw_meta, bucket_key, btih, seq_id) `
-
-	// 1. One row per tracker source, keyed by the topic url.
-	fromSources := header + `
-	SELECT md5(s.topic_url), s.tracker, s.topic_url, t.title, t.original_name, t.release_year,
-	       t.size_bytes, t.created_at, t.updated_at, s.seeders, s.leechers,
-	       CASE WHEN s.magnet <> '' THEN s.magnet
-	            ELSE 'magnet:?xt=urn:btih:' || encode(t.btih, 'hex') END,
-	       t.video_type, t.quality, t.voices, t.seasons, t.kp_id, t.imdb_id, t.types,
-	       ` + metaExpr + `,
-	       t.search_name || ':' || t.search_orig_name, t.btih, t.seq_id
-	  FROM jacorange_torrents t
-	  JOIN jacorange_torrent_sources s ON s.btih = t.btih
-	 WHERE s.topic_url <> ''
-	ON CONFLICT (url) DO NOTHING`
-
-	// 2. Releases no tracker carried: the built magnet is the identity.
-	fromOrphans := header + `
-	SELECT md5(o.magnet), '', o.magnet, o.title, o.original_name, o.release_year,
-	       o.size_bytes, o.created_at, o.updated_at, o.seeders, o.leechers,
-	       o.magnet, o.video_type, o.quality, o.voices, o.seasons, o.kp_id, o.imdb_id, o.types,
-	       o.meta, o.bucket_key, o.btih, o.seq_id
-	  FROM (
-	        SELECT t.*, ` + metaExpr + ` AS meta,
-	               t.search_name || ':' || t.search_orig_name AS bucket_key,
-	               'magnet:?xt=urn:btih:' || encode(t.btih, 'hex') AS magnet
-	          FROM jacorange_torrents t
-	         WHERE NOT EXISTS (SELECT 1 FROM jacorange_torrent_sources s
-	                            WHERE s.btih = t.btih AND s.topic_url <> '')
-	       ) o
-	ON CONFLICT (url) DO NOTHING`
 
 	// One transaction: either the store is converted and the old tables are
 	// gone, or nothing moved and the next start retries from scratch. Half a
@@ -346,14 +378,43 @@ func (db *DB) convertLegacySchema(ctx context.Context) error {
 	// insert on top of the first.
 	tx, err := db.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("pgdb: begin legacy conversion: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, q := range []string{fromSources, fromOrphans} {
+	if err := execLegacyConversionQueries(ctx, tx); err != nil {
+		return err
+	}
+	missing, err := countUnmigratedLegacyRows(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if missing > 0 {
+		return fmt.Errorf("pgdb: refusing to drop legacy torrent tables: %d row(s) did not migrate", missing)
+	}
+	if err := finalizeLegacyConversion(ctx, tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("pgdb: commit legacy conversion: %w", err)
+	}
+	var n int64
+	if err := db.pool.QueryRow(ctx, `SELECT count(*) FROM torrents`).Scan(&n); err != nil {
+		log.Printf("pgdb: warning: count converted rows: %v", err)
+	}
+	log.Printf("pgdb: converted %d rows into torrents", n)
+	return nil
+}
+
+func execLegacyConversionQueries(ctx context.Context, tx pgx.Tx) error {
+	for i, q := range legacyConversionQueries() {
 		if _, err := tx.Exec(ctx, q); err != nil {
-			return err
+			return fmt.Errorf("pgdb: convert legacy rows (%d): %w", i+1, err)
 		}
 	}
+	return nil
+}
+
+func countUnmigratedLegacyRows(ctx context.Context, tx pgx.Tx) (int, error) {
 	// Verify every legacy posting/release actually has a destination row
 	// before dropping the source tables. A partial migration must abort and
 	// roll back rather than delete data that never landed.
@@ -372,27 +433,22 @@ func (db *DB) convertLegacySchema(ctx context.Context) error {
 			        WHERE s.btih = t.btih AND s.topic_url <> '')
 		) src
 		WHERE NOT EXISTS (SELECT 1 FROM torrents d WHERE d.url = src.url)`).Scan(&missing); err != nil {
-		return fmt.Errorf("pgdb: verify legacy migration: %w", err)
+		return 0, fmt.Errorf("pgdb: verify legacy migration: %w", err)
 	}
-	if missing > 0 {
-		return fmt.Errorf("pgdb: refusing to drop legacy torrent tables: %d row(s) did not migrate", missing)
-	}
+	return missing, nil
+}
+
+func finalizeLegacyConversion(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx,
 		`SELECT setval('torrents_seq_id_seq', GREATEST((SELECT coalesce(max(seq_id), 0) FROM torrents), 1))`); err != nil {
-		return err
+		return fmt.Errorf("pgdb: reset torrents sequence: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `DROP TABLE jacorange_torrent_sources`); err != nil {
-		return err
+		return fmt.Errorf("pgdb: drop legacy sources: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `DROP TABLE jacorange_torrents`); err != nil {
-		return err
+		return fmt.Errorf("pgdb: drop legacy torrents: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	var n int64
-	_ = db.pool.QueryRow(ctx, `SELECT count(*) FROM torrents`).Scan(&n)
-	log.Printf("pgdb: converted %d rows into torrents", n)
 	return nil
 }
 

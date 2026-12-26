@@ -464,7 +464,7 @@ func (p *Parser) parsePage(ctx context.Context, host, cookie string, page int, p
 	if !strings.Contains(body, lostfilmMark) {
 		return out, nil
 	}
-	normalized := strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(body)
+	normalized := lostfilmFlatReplacer.Replace(body)
 	nameMap := buildHorBreakerNameMap(normalized)
 	list := p.collectFromEpisodeLinks(normalized, host, nameMap)
 	if len(list) == 0 {
@@ -906,7 +906,7 @@ func (p *Parser) parseVPageQualityLinks(ctx context.Context, host, cookie, searc
 	if !strings.Contains(searchHTML, "inner-box--link") {
 		return nil, nil
 	}
-	flat := strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(searchHTML)
+	flat := lostfilmFlatReplacer.Replace(searchHTML)
 	out := make([]magnetQuality, 0)
 	for _, m := range innerLinkRe.FindAllStringSubmatch(flat, -1) {
 		if len(m) < 3 {
@@ -1022,8 +1022,15 @@ func hasRuName(t storage.TorrentDetails) bool {
 	return name != "" && original != "" && !strings.EqualFold(name, original)
 }
 
+var (
+	lostfilmFlatReplacer  = strings.NewReplacer("\n", " ", "\r", " ", "\t", " ")
+	lostfilmDateCreatedRe = regexp.MustCompile(`itemprop="dateCreated"\s+content="(\d{4})-\d{2}-\d{2}"`)
+	lostfilmQualityRe     = regexp.MustCompile(`^\d{3,4}p$`)
+	lostfilmSeriesNameRe  = regexp.MustCompile(`^(.+?)\s*/\s*[^/]+?\s*/\s*\d+\s*сезон\s*\d+\s*серия\s*\[\d{4}(?:,[^\]]*)?\]\s*$`)
+)
+
 func parseRelasedAndNameFromHTML(htmlBody string) (int, string) {
-	m := regexp.MustCompile(`itemprop="dateCreated"\s+content="(\d{4})-\d{2}-\d{2}"`).FindStringSubmatch(htmlBody)
+	m := lostfilmDateCreatedRe.FindStringSubmatch(htmlBody)
 	if len(m) < 2 {
 		return 0, ""
 	}
@@ -1069,7 +1076,7 @@ func normalizeQuality(quality string) string {
 	case "mp4":
 		return "720p"
 	}
-	if regexp.MustCompile(`^\d{3,4}p$`).MatchString(q) {
+	if lostfilmQualityRe.MatchString(q) {
 		return q
 	}
 	return quality
@@ -1089,7 +1096,7 @@ func shortenSeriesName(title string) string {
 			return s
 		}
 	}
-	if m := regexp.MustCompile(`^(.+?)\s*/\s*[^/]+?\s*/\s*\d+\s*сезон\s*\d+\s*серия\s*\[\d{4}(?:,[^\]]*)?\]\s*$`).FindStringSubmatch(s); len(m) > 1 {
+	if m := lostfilmSeriesNameRe.FindStringSubmatch(s); len(m) > 1 {
 		s = strings.TrimSpace(m[1])
 		if s != "" {
 			return s
@@ -1301,7 +1308,11 @@ func absURL(host, ref string) string {
 }
 
 func firstSubmatch(s, pattern string) string {
-	m := regexp.MustCompile(pattern).FindStringSubmatch(s)
+	re := core.CachedRegex(pattern)
+	if re == nil {
+		return ""
+	}
+	m := re.FindStringSubmatch(s)
 	if len(m) > 1 {
 		return m[1]
 	}

@@ -332,6 +332,12 @@ func extractSizeName(htmlBody string) string {
 	return cleanText(matchOne(sizeInlineRe, htmlBody))
 }
 
+var (
+	anidubDateRe     = regexp.MustCompile(`([0-9]{1,2})-([0-9]{2})-([0-9]{4})`)
+	anidubFallbackRe = regexp.MustCompile(`(\[|\/|\(|\|)`)
+	anidubSizeRe     = regexp.MustCompile(`(?i)([0-9]+(?:[\.,][0-9]+)?)\s*(TB|GB|MB|KB|ТБ|ГБ|МБ|КБ)`)
+)
+
 func parseCreateTime(raw string, page int, now time.Time) time.Time {
 	raw = cleanText(raw)
 	if raw == "" {
@@ -346,7 +352,7 @@ func parseCreateTime(raw string, page int, now time.Time) time.Time {
 	if strings.Contains(raw, "Вчера") {
 		return now.UTC().AddDate(0, 0, -1)
 	}
-	m := regexp.MustCompile(`([0-9]{1,2})-([0-9]{2})-([0-9]{4})`).FindStringSubmatch(raw)
+	m := anidubDateRe.FindStringSubmatch(raw)
 	if len(m) != 4 {
 		if page == 1 {
 			return now.UTC()
@@ -395,7 +401,7 @@ func parseNames(title string) (string, string) {
 }
 
 func fallbackName(title string) string {
-	parts := regexp.MustCompile(`(\[|\/|\(|\|)`).Split(title, 2)
+	parts := anidubFallbackRe.Split(title, 2)
 	if len(parts) == 0 {
 		return ""
 	}
@@ -434,7 +440,7 @@ func buildDownloadURL(host, raw string) string {
 }
 
 func parseSizeBytes(v string) float64 {
-	m := regexp.MustCompile(`(?i)([0-9]+(?:[\.,][0-9]+)?)\s*(TB|GB|MB|KB|ТБ|ГБ|МБ|КБ)`).FindStringSubmatch(strings.TrimSpace(v))
+	m := anidubSizeRe.FindStringSubmatch(strings.TrimSpace(v))
 	if len(m) < 3 {
 		return 0
 	}

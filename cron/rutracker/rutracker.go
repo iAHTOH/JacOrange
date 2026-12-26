@@ -1245,14 +1245,18 @@ func parseTitle(cat, title string) (string, string, int) {
 func parseMovieTitle(title string) (string, string, int) {
 	pats := []string{`^([^/\(\[]+) / [^/\(\[]+ / ([^/\(\[]+) \([^\)]+\) \[([0-9]+), `, `^([^/\(\[]+) / ([^/\(\[]+) \([^\)]+\) \[([0-9]+), `, `^([^/\(\[]+) \([^\)]+\) \[([0-9]+), `}
 	for i, pat := range pats {
-		m := regexp.MustCompile(pat).FindStringSubmatch(title)
+		re := core.CachedRegex(pat)
+		if re == nil {
+			continue
+		}
+		m := re.FindStringSubmatch(title)
 		if len(m) == 0 {
 			continue
 		}
 		switch i {
 		case 0, 1:
 			y, _ := strconv.Atoi(m[3])
-			return strings.TrimSpace(strings.ReplaceAll(m[1], "в 3Д", "")), strings.TrimSpace(strings.NewReplacer(" in 3D", "", " 3D", "").Replace(m[2])), y
+			return strings.TrimSpace(strings.ReplaceAll(m[1], "в 3Д", "")), strings.TrimSpace(rutracker3DReplacer.Replace(m[2])), y
 		case 2:
 			y, _ := strconv.Atoi(m[2])
 			return strings.TrimSpace(strings.ReplaceAll(m[1], "в 3Д", "")), "", y
@@ -1266,7 +1270,11 @@ func parseSerialTitle(title string) (string, string, int) {
 	}
 	pats := []string{`^([^/\(\[]+) / [^/\(\[]+ / [^/\(\[]+ / ([^/\(\[]+) / Сезон: [^/]+ / [^\(\[]+ \([^\)]+\) \[([0-9]+)(,|-)`, `^([^/\(\[]+) / [^/\(\[]+ / ([^/\(\[]+) / Сезон: [^/]+ / [^\(\[]+ \([^\)]+\) \[([0-9]+)(,|-)`, `^([^/\(\[]+) / ([^/\(\[]+) / Сезон: [^/]+ / [^\(\[]+ \([^\)]+\) \[([0-9]+)(,|-)`, `^([^/\(\[]+) / Сезон: [^/]+ / [^\(\[]+ \([^\)]+\) \[([0-9]+)(,|-)`, `^([^/\(\[]+) / [^/\(\[]+ / ([^/\(\[]+) / [^\(\[]+ \([^\)]+\) \[([0-9]+)(,|-)`, `^([^/\(\[]+) / ([^/\(\[]+) / [^\(\[]+ \([^\)]+\) \[([0-9]+)(,|-)`, `^([^/\(\[]+) / [^\(\[]+ \([^\)]+\) \[([0-9]+)(,|-)`}
 	for idx, pat := range pats {
-		m := regexp.MustCompile(pat).FindStringSubmatch(title)
+		re := core.CachedRegex(pat)
+		if re == nil {
+			continue
+		}
+		m := re.FindStringSubmatch(title)
 		if len(m) == 0 {
 			continue
 		}
@@ -1290,7 +1298,11 @@ func parseSerialTitle(title string) (string, string, int) {
 	return "", "", 0
 }
 func matchString(s, pat string, idx int) string {
-	m := regexp.MustCompile(pat).FindStringSubmatch(s)
+	re := core.CachedRegex(pat)
+	if re == nil {
+		return ""
+	}
+	m := re.FindStringSubmatch(s)
 	if len(m) > idx {
 		return strings.TrimSpace(m[idx])
 	}
@@ -1310,8 +1322,14 @@ func requestHost(cfg app.TrackerSettings) string {
 	}
 	return strings.TrimSpace(cfg.Host)
 }
+
+var (
+	rutrackerBadNameReplacer = strings.NewReplacer("Ё", "Е", "ё", "е")
+	rutracker3DReplacer      = strings.NewReplacer(" in 3D", "", " 3D", "")
+)
+
 func replaceBadNames(s string) string {
-	return strings.NewReplacer("Ё", "Е", "ё", "е").Replace(s)
+	return rutrackerBadNameReplacer.Replace(s)
 }
 
 // titleKind selects which grammar parseTitle applies to a forum's titles.

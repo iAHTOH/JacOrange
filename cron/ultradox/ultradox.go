@@ -527,9 +527,11 @@ func extractFullMagnet(body string, start int) string {
 // extractQuality pulls a resolution token out of a torrent filename. The
 // site occasionally obfuscates digits with capital O ("1O8Op" for "1080p");
 // normalize before matching.
+var ultradoxQualityRe = regexp.MustCompile(`([0-9]{3,4})[pP]`)
+
 func extractQuality(dn string) string {
 	clean := strings.ReplaceAll(dn, "O", "0")
-	if m := regexp.MustCompile(`([0-9]{3,4})[pP]`).FindStringSubmatch(clean); len(m) >= 2 {
+	if m := ultradoxQualityRe.FindStringSubmatch(clean); len(m) >= 2 {
 		return m[1] + "p"
 	}
 	for _, tag := range []string{"BDRip", "DVDRip", "HDRip", "WEBRip", "WEB-DL", "CAMRip", "CamRip", "TS"} {

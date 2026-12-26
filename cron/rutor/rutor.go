@@ -712,18 +712,19 @@ func fileTime(t storage.TorrentDetails) time.Time {
 	return time.Now().UTC()
 }
 
+var rutorMonthReplacer = strings.NewReplacer(
+	// abbreviated with period (original C# format)
+	" янв. ", ".01.", " февр. ", ".02.", " март ", ".03.", " апр. ", ".04.", " май ", ".05.", " июнь ", ".06.", " июль ", ".07.", " авг. ", ".08.", " сент. ", ".09.", " окт. ", ".10.", " нояб. ", ".11.", " дек. ", ".12.",
+	// abbreviated WITHOUT period (rutor actual format: "14 Мар 26")
+	" янв ", ".01.", " фев ", ".02.", " мар ", ".03.", " апр ", ".04.", " май ", ".05.", " июн ", ".06.", " июл ", ".07.", " авг ", ".08.", " сен ", ".09.", " окт ", ".10.", " ноя ", ".11.", " дек ", ".12.",
+	// English full
+	" january ", ".01.", " february ", ".02.", " march ", ".03.", " april ", ".04.", " may ", ".05.", " june ", ".06.", " july ", ".07.", " august ", ".08.", " september ", ".09.", " october ", ".10.", " november ", ".11.", " december ", ".12.",
+	// English abbreviated
+	" jan ", ".01.", " feb ", ".02.", " mar ", ".03.", " apr ", ".04.", " jun ", ".06.", " jul ", ".07.", " aug ", ".08.", " sep ", ".09.", " oct ", ".10.", " nov ", ".11.", " dec ", ".12.",
+)
+
 func parseCreateTime(line, layout string) time.Time {
-	repl := strings.NewReplacer(
-		// abbreviated with period (original C# format)
-		" янв. ", ".01.", " февр. ", ".02.", " март ", ".03.", " апр. ", ".04.", " май ", ".05.", " июнь ", ".06.", " июль ", ".07.", " авг. ", ".08.", " сент. ", ".09.", " окт. ", ".10.", " нояб. ", ".11.", " дек. ", ".12.",
-		// abbreviated WITHOUT period (rutor actual format: "14 Мар 26")
-		" янв ", ".01.", " фев ", ".02.", " мар ", ".03.", " апр ", ".04.", " май ", ".05.", " июн ", ".06.", " июл ", ".07.", " авг ", ".08.", " сен ", ".09.", " окт ", ".10.", " ноя ", ".11.", " дек ", ".12.",
-		// English full
-		" january ", ".01.", " february ", ".02.", " march ", ".03.", " april ", ".04.", " may ", ".05.", " june ", ".06.", " july ", ".07.", " august ", ".08.", " september ", ".09.", " october ", ".10.", " november ", ".11.", " december ", ".12.",
-		// English abbreviated
-		" jan ", ".01.", " feb ", ".02.", " mar ", ".03.", " apr ", ".04.", " jun ", ".06.", " jul ", ".07.", " aug ", ".08.", " sep ", ".09.", " oct ", ".10.", " nov ", ".11.", " dec ", ".12.",
-	)
-	line = repl.Replace(" " + strings.ToLower(strings.TrimSpace(line)) + " ")
+	line = rutorMonthReplacer.Replace(" " + strings.ToLower(strings.TrimSpace(line)) + " ")
 	line = strings.TrimSpace(line)
 	if singleDigitDateRe.MatchString(line) {
 		line = "0" + line

@@ -515,18 +515,19 @@ func requestHost(t app.TrackerSettings) string {
 	return strings.TrimSpace(t.Host)
 }
 
+var megapeerMonthReplacer = strings.NewReplacer(
+	" янв ", ".01.", " фев ", ".02.", " мар ", ".03.", " апр ", ".04.", " мая ", ".05.", " май ", ".05.", " июн ", ".06.", " июл ", ".07.", " авг ", ".08.", " сен ", ".09.", " сент ", ".09.", " окт ", ".10.", " ноя ", ".11.", " дек ", ".12.",
+	"янв", ".01.", "фев", ".02.", "мар", ".03.", "апр", ".04.", "мая", ".05.", "май", ".05.", "июн", ".06.", "июл", ".07.", "авг", ".08.", "сен", ".09.", "сент", ".09.", "окт", ".10.", "ноя", ".11.", "дек", ".12.",
+)
+
 func parseCreateTime(line, layout string) time.Time {
 	// Russian month abbreviations / forms used by megapeer in browse listings:
 	// "Янв", "Фев", "Мар", "Апр", "Мая" (genitive!), "Июн", "Июл", "Авг",
 	// "Сен"/"Сент", "Окт", "Ноя", "Дек". The genitive "мая" is special — the
 	// short nominative "май" is only 3 letters, but the displayed form on
 	// listings is the genitive "мая" ("8 Мая 26" = "8th of May, 2026").
-	repl := strings.NewReplacer(
-		" янв ", ".01.", " фев ", ".02.", " мар ", ".03.", " апр ", ".04.", " мая ", ".05.", " май ", ".05.", " июн ", ".06.", " июл ", ".07.", " авг ", ".08.", " сен ", ".09.", " сент ", ".09.", " окт ", ".10.", " ноя ", ".11.", " дек ", ".12.",
-		"янв", ".01.", "фев", ".02.", "мар", ".03.", "апр", ".04.", "мая", ".05.", "май", ".05.", "июн", ".06.", "июл", ".07.", "авг", ".08.", "сен", ".09.", "сент", ".09.", "окт", ".10.", "ноя", ".11.", "дек", ".12.",
-	)
 	line = strings.ToLower(strings.TrimSpace(line))
-	line = repl.Replace(" " + line + " ")
+	line = megapeerMonthReplacer.Replace(" " + line + " ")
 	line = strings.TrimSpace(strings.ReplaceAll(line, " ", ""))
 	if dateLeadingDigit.MatchString(line) {
 		line = "0" + line
