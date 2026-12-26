@@ -21,6 +21,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
+	"jacorange/internal/atomicfile"
 	"jacorange/storage"
 )
 
@@ -526,7 +527,7 @@ func (p *Parser) fetchText(ctx context.Context, urlv, cookie, _ string) (string,
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	body, status, err := p.Fetcher.GetStringExt(urlv, p.config().Selezen, cookie, selezenUA)
+	body, status, err := p.Fetcher.GetStringExtContext(ctx, urlv, p.config().Selezen, cookie, selezenUA)
 	if err != nil {
 		return "", err
 	}
@@ -825,7 +826,7 @@ func (p *Parser) saveTasksLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o644)
+	return atomicfile.Write(path, b, 0o644)
 }
 
 func cloneTasks(src []Task) []Task {

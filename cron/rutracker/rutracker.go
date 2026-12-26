@@ -21,6 +21,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
+	"jacorange/internal/atomicfile"
 	"jacorange/storage"
 )
 
@@ -299,7 +300,7 @@ func (p *Parser) takeLogin(ctx context.Context) bool {
 	// FetchOptions.NoRedirect.
 	ua := strings.TrimSpace(p.config().Rutracker.UserAgent)
 	postCookie := strings.TrimSpace(p.config().Rutracker.Cookie)
-	if flareCookie, flareUA := p.Fetcher.GetFlareCookies(loginURL); flareCookie != "" {
+	if flareCookie, flareUA := p.Fetcher.GetFlareCookiesContext(ctx, loginURL); flareCookie != "" {
 		postCookie = core.MergeCookieStrings(postCookie, flareCookie)
 		if ua == "" {
 			ua = flareUA
@@ -332,6 +333,7 @@ func (p *Parser) takeLogin(ctx context.Context) bool {
 	// request. The point is that it is not the raw net/http client.
 	tracker.FetchMode = "standard"
 	res, err := p.Fetcher.Do(loginURL, tracker, core.FetchOptions{
+		Context:     ctx,
 		Method:      http.MethodPost,
 		Body:        []byte(form.Encode()),
 		ContentType: "application/x-www-form-urlencoded",
@@ -1153,7 +1155,7 @@ func (p *Parser) fetch(ctx context.Context, rawURL string) (string, error) {
 		}
 		last := attempt == len(delays)-1
 		started := time.Now()
-		data, status, err := p.Fetcher.DownloadExt(rawURL, p.config().Rutracker, cookie, p.config().Rutracker.UserAgent)
+		data, status, err := p.Fetcher.DownloadExtContext(ctx, rawURL, p.config().Rutracker, cookie, p.config().Rutracker.UserAgent)
 		elapsed := time.Since(started).Round(time.Millisecond)
 		if err != nil {
 			log.Printf("rutracker: fetch err elapsed=%s attempt=%d url=%s err=%v", elapsed, attempt+1, rawURL, err)
@@ -1213,7 +1215,7 @@ func (p *Parser) saveTasksLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o644)
+	return atomicfile.Write(path, b, 0o644)
 }
 func cloneTasks(in map[string][]Task) map[string][]Task {
 	out := make(map[string][]Task, len(in))
@@ -1758,7 +1760,7 @@ func (p *Parser) fetchQuickPage(ctx context.Context, rawURL string) (string, err
 	if cookie == "" {
 		cookie = p.config().Rutracker.Cookie
 	}
-	data, status, err := p.Fetcher.DownloadExt(rawURL, p.config().Rutracker, cookie, p.config().Rutracker.UserAgent)
+	data, status, err := p.Fetcher.DownloadExtContext(ctx, rawURL, p.config().Rutracker, cookie, p.config().Rutracker.UserAgent)
 	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
 		if p.searchGate.Block(searchHoldOff, "throttled (HTTP "+strconv.Itoa(status)+")") {
 			log.Printf("rutracker: %s answered HTTP %d — no on-demand fetches for %s; "+

@@ -58,6 +58,7 @@ type p2pRunner struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 	applied app.P2PSettings // effective settings of the running node
+	stopped bool
 }
 
 func newP2PRunner(parent context.Context, db *pgdb.DB, srv *server.Server, logf func(string, ...any)) *p2pRunner {
@@ -72,6 +73,13 @@ func newP2PRunner(parent context.Context, db *pgdb.DB, srv *server.Server, logf 
 func (r *p2pRunner) Apply(cfg app.Config) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.stopped {
+		return
+	}
+	if r.parent != nil && r.parent.Err() != nil {
+		r.stopLocked()
+		return
+	}
 	switch decideP2P(r.node != nil, r.applied, cfg) {
 	case p2pNoop:
 		return
@@ -94,7 +102,19 @@ func (r *p2pRunner) Running() bool {
 	return r.node != nil
 }
 
+// Stop shuts the runner down permanently and waits for the node goroutine to
+// finish. Safe to call more than once and from the OTA restart hook.
+func (r *p2pRunner) Stop() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stopped = true
+	r.stopLocked()
+}
+
 func (r *p2pRunner) startLocked(cfg app.Config) {
+	if r.stopped || (r.parent != nil && r.parent.Err() != nil) {
+		return
+	}
 	pdb := r.db
 	if pdb == nil {
 		r.srv.SetP2PError("p2p store is not initialised")

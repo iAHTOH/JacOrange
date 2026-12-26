@@ -22,6 +22,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
+	"jacorange/internal/atomicfile"
 	"jacorange/storage"
 )
 
@@ -797,7 +798,7 @@ func (p *Parser) saveQuota() {
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(p.quotaPath(), b, 0o644)
+	_ = atomicfile.Write(p.quotaPath(), b, 0o644)
 }
 
 // loadQuota reopens the window saved by an earlier process. A file whose window
@@ -849,6 +850,7 @@ func (p *Parser) resolveMagnet(ctx context.Context, detailURL string) (string, e
 	// crossed order: GET and POST returned the identical quota message every
 	// time. The method is not the variable, whatever issue #5 hoped.
 	res, err := p.Fetcher.Do(reqURL, p.config().Kinozal, core.FetchOptions{
+		Context:      ctx,
 		Method:       http.MethodGet,
 		ExtraCookie:  cookie,
 		UserAgent:    kinozalUA(p.config().Kinozal),
@@ -1037,7 +1039,7 @@ func (p *Parser) takeLogin(ctx context.Context) error {
 	// things that used to require the raw client.
 	ua := kinozalUA(p.config().Kinozal)
 	postCookie := strings.TrimSpace(p.config().Kinozal.Cookie)
-	if flareCookie, flareUA := p.Fetcher.GetFlareCookies(loginURL); flareCookie != "" {
+	if flareCookie, flareUA := p.Fetcher.GetFlareCookiesContext(ctx, loginURL); flareCookie != "" {
 		postCookie = core.MergeCookieStrings(postCookie, flareCookie)
 		if ua == "" {
 			ua = flareUA
@@ -1060,6 +1062,7 @@ func (p *Parser) takeLogin(ctx context.Context) error {
 	// never the raw net/http client this function used to build.
 	tracker.FetchMode = "standard"
 	res, err := p.Fetcher.Do(loginURL, tracker, core.FetchOptions{
+		Context:      ctx,
 		Method:       http.MethodPost,
 		Body:         []byte(form.Encode()),
 		ContentType:  "application/x-www-form-urlencoded",
@@ -1270,7 +1273,7 @@ func (p *Parser) saveTasksLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p.tasksPath(), data, 0o644)
+	return atomicfile.Write(p.tasksPath(), data, 0o644)
 }
 
 func cloneTasks(in map[string]map[string][]Task) map[string]map[string][]Task {

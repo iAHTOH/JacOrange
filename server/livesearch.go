@@ -287,8 +287,9 @@ func (s *Server) runLiveSearch(key string, queries []string, run *liveSearchRun)
 	if timeout <= 0 {
 		timeout = time.Duration(app.DefaultLiveSearchTimeoutMs) * time.Millisecond
 	}
-	//nolint:staticcheck // the run must outlive the request that started it
-	lctx, cancel := context.WithTimeout(context.Background(), timeout*2)
+	// Derive from the server lifecycle context, not the request: the run must
+	// outlive the client that started it, but stop when the process shuts down.
+	lctx, cancel := context.WithTimeout(s.baseContext(), timeout*2)
 
 	var added atomic.Int32
 	var wg sync.WaitGroup
@@ -304,7 +305,7 @@ func (s *Server) runLiveSearch(key string, queries []string, run *liveSearchRun)
 		}(name, qs)
 	}
 
-	go func() {
+	s.Background(func() {
 		wg.Wait()
 		cancel()
 		close(run.done)
@@ -318,7 +319,7 @@ func (s *Server) runLiveSearch(key string, queries []string, run *liveSearchRun)
 		}
 		delete(s.live.inflight, key)
 		s.live.mu.Unlock()
-	}()
+	})
 }
 
 // searchOneTracker asks one tracker for the spellings in the order that tracker

@@ -309,3 +309,24 @@ func udpAddrOf(t *testing.T, n *Node) *net.UDPAddr {
 	}
 	return &net.UDPAddr{IP: ip, Port: port}
 }
+
+func TestNodeRunWaitsForSubsystemsOnCancel(t *testing.T) {
+	store := newFakeStore()
+	n := newTestEngine(t, store)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		n.Run(ctx)
+		close(done)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Node.Run did not return after context cancellation")
+	}
+	if err := n.Close(); err != nil {
+		t.Fatalf("Close after Run: %v", err)
+	}
+}

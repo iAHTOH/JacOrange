@@ -115,3 +115,44 @@ func TestConfigReloaderSerializesConcurrentChecks(t *testing.T) {
 		t.Fatalf("after no-op check port = %d, want 9137", got)
 	}
 }
+
+// A debounced reload must be cancelled when Run exits: no callback may fire
+// from a stopped timer after shutdown returned.
+func TestConfigReloaderStopsPendingDebounceOnShutdown(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "init.yaml")
+	initial := app.DefaultConfig()
+	initial.ListenPort = 9117
+	if err := os.WriteFile(path, []byte(app.MarshalYAML(initial)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cr := NewConfigReloader(path, initial)
+	var fired atomic.Int32
+	cr.OnReload(func(app.Config) { fired.Add(1) })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		cr.Run(ctx)
+		close(done)
+	}()
+	time.Sleep(100 * time.Millisecond)
+
+	updated := initial
+	updated.ListenPort = 9127
+	if err := os.WriteFile(path, []byte(app.MarshalYAML(updated)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Let fsnotify deliver the event and arm the 150ms debounce, then shut
+	// down before it can fire.
+	time.Sleep(30 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not exit after cancel")
+	}
+	time.Sleep(200 * time.Millisecond)
+	if fired.Load() != 0 {
+		t.Fatalf("reload callback fired %d time(s) after shutdown", fired.Load())
+	}
+}

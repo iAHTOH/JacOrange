@@ -21,12 +21,13 @@ import (
 // killed without graceful shutdown (call FlushParserLogs from cmd/main.go on
 // SIGTERM to make that window zero).
 type ParserLog struct {
-	path     string
-	disabled bool
-	mu       sync.Mutex
-	f        *os.File
-	bw       *bufio.Writer
-	timer    *time.Timer
+	path        string
+	disabled    bool
+	mu          sync.Mutex
+	f           *os.File
+	bw          *bufio.Writer
+	timer       *time.Timer
+	timerCancel chan struct{}
 }
 
 const (
@@ -107,18 +108,38 @@ func (l *ParserLog) scheduleFlushLocked() {
 	if l.timer != nil {
 		return
 	}
-	l.timer = time.AfterFunc(parserLogFlushDelay, func() {
-		l.mu.Lock()
-		l.flushLocked()
-		l.mu.Unlock()
-	})
+	t := time.NewTimer(parserLogFlushDelay)
+	cancel := make(chan struct{})
+	l.timer = t
+	l.timerCancel = cancel
+	go func() {
+		select {
+		case <-t.C:
+			l.mu.Lock()
+			if l.timer == t {
+				l.timer = nil
+				l.timerCancel = nil
+				l.flushLocked()
+			}
+			l.mu.Unlock()
+		case <-cancel:
+		}
+	}()
 }
 
-func (l *ParserLog) flushLocked() {
+func (l *ParserLog) stopTimerLocked() {
 	if l.timer != nil {
 		l.timer.Stop()
 		l.timer = nil
 	}
+	if l.timerCancel != nil {
+		close(l.timerCancel)
+		l.timerCancel = nil
+	}
+}
+
+func (l *ParserLog) flushLocked() {
+	l.stopTimerLocked()
 	if l.bw != nil {
 		_ = l.bw.Flush()
 	}

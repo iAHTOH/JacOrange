@@ -23,6 +23,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
+	"jacorange/internal/atomicfile"
 	"jacorange/storage"
 )
 
@@ -183,7 +184,7 @@ func (p *Parser) saveTasksLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o644)
+	return atomicfile.Write(path, b, 0o644)
 }
 
 func (p *Parser) saveTasks() error {
@@ -972,7 +973,7 @@ func (p *Parser) takeLogin(ctx context.Context) (string, error) {
 	// production run.
 	ua := strings.TrimSpace(p.config().Toloka.UserAgent)
 	postCookie := strings.TrimSpace(p.config().Toloka.Cookie)
-	flareCookie, flareUA := p.Fetcher.GetFlareCookies(loginURL)
+	flareCookie, flareUA := p.Fetcher.GetFlareCookiesContext(ctx, loginURL)
 	if flareCookie != "" {
 		// Hand the browser's own session to the POST as well: phpBB upgrades
 		// that session in place, so the sid the browser already holds is the
@@ -994,6 +995,7 @@ func (p *Parser) takeLogin(ctx context.Context) (string, error) {
 	// routes end in a plain POST over the impersonating client either way.
 	tracker.FetchMode = "standard"
 	resp, err := p.Fetcher.Do(loginURL, tracker, core.FetchOptions{
+		Context:     ctx,
 		Method:      http.MethodPost,
 		Body:        []byte(vals.Encode()),
 		ContentType: "application/x-www-form-urlencoded",
@@ -1063,7 +1065,7 @@ func (p *Parser) fetchPageHTML(ctx context.Context, cat string, page int) (strin
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		res, err := p.Fetcher.GetExt(urlv, p.config().Toloka, cookie, defaultUA())
+		res, err := p.Fetcher.GetExtContext(ctx, urlv, p.config().Toloka, cookie, defaultUA())
 		var body string
 		var status int
 		if res != nil {
@@ -1099,7 +1101,7 @@ func (p *Parser) downloadMagnet(ctx context.Context, downloadID, cookie string) 
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		res, err := p.Fetcher.GetExt(rawURL, p.config().Toloka, cookie, defaultUA())
+		res, err := p.Fetcher.GetExtContext(ctx, rawURL, p.config().Toloka, cookie, defaultUA())
 		var data []byte
 		var status int
 		if res != nil {

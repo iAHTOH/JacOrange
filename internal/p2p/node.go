@@ -331,14 +331,25 @@ func addrPortFromNet(a net.Addr) (netip.AddrPort, bool) {
 	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), ap.IsValid()
 }
 
-// Run drives the long-lived loops until ctx is cancelled.
+// Run drives the long-lived loops until ctx is cancelled. It waits for every
+// subsystem to return before leaving, so the caller can close the node (and
+// its sockets/client) without racing an in-flight goroutine.
 func (n *Node) Run(ctx context.Context) {
 	n.restoreRouting()
 	n.bootstrap(ctx)
-	go n.routingLoop(ctx)
-	go n.spider.Run(ctx)
-	go n.fed.Run(ctx)
+	var wg sync.WaitGroup
+	run := func(fn func()) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fn()
+		}()
+	}
+	run(func() { n.routingLoop(ctx) })
+	run(func() { n.spider.Run(ctx) })
+	run(func() { n.fed.Run(ctx) })
 	<-ctx.Done()
+	wg.Wait()
 }
 
 // bootstrap brings the routing table up: the saved one first, then the public

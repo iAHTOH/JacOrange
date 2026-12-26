@@ -1753,10 +1753,12 @@ func (s *Server) RunStatsLoop(ctx context.Context) {
 		interval = 60 * time.Minute
 	}
 	// Generate once at startup (after 30s delay)
+	startup := time.NewTimer(30 * time.Second)
 	select {
 	case <-ctx.Done():
+		startup.Stop()
 		return
-	case <-time.After(30 * time.Second):
+	case <-startup.C:
 	}
 	s.generateStatsFile()
 	ticker := time.NewTicker(interval)

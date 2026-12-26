@@ -53,6 +53,7 @@ type Scheduler struct {
 	jobs    []*job
 	lastMod time.Time
 	lastSz  int64
+	fireWG  sync.WaitGroup
 }
 
 type job struct {
@@ -105,10 +106,13 @@ func (s *Scheduler) Run(ctx context.Context) {
 		// Align to the next minute so a job written for :05 runs at :05 rather
 		// than at whatever second the process happened to start.
 		next := time.Now().Truncate(time.Minute).Add(time.Minute)
+		timer := time.NewTimer(time.Until(next))
 		select {
 		case <-ctx.Done():
+			timer.Stop()
+			s.fireWG.Wait()
 			return
-		case <-time.After(time.Until(next)):
+		case <-timer.C:
 		}
 		on := s.enabled()
 		if on != wasOn {
@@ -149,7 +153,9 @@ func (s *Scheduler) tick(ctx context.Context, now time.Time) {
 			j.skips.Add(1)
 			continue
 		}
+		s.fireWG.Add(1)
 		go func(j *job) {
+			defer s.fireWG.Done()
 			defer j.running.Store(false)
 			s.fire(ctx, j)
 		}(j)

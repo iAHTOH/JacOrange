@@ -6,6 +6,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"jacorange/internal/atomicfile"
 )
 
 // Auto-CF registry: domains observed to serve a CloudFlare challenge during a
@@ -23,11 +25,12 @@ const (
 )
 
 var (
-	cfAutoMu       sync.RWMutex
-	cfAutoMap      map[string]time.Time
-	cfAutoPath     string
-	cfAutoDirty    bool
-	cfAutoFlushTmr *time.Timer
+	cfAutoMu          sync.RWMutex
+	cfAutoMap         map[string]time.Time
+	cfAutoPath        string
+	cfAutoDirty       bool
+	cfAutoFlushTmr    *time.Timer
+	cfAutoFlushCancel chan struct{}
 )
 
 func init() {
@@ -47,26 +50,45 @@ func markCFAutoDirtyLocked() {
 	if cfAutoFlushTmr != nil {
 		return
 	}
-	cfAutoFlushTmr = time.AfterFunc(cfAutoFlushDelay, func() {
-		cfAutoMu.Lock()
-		defer cfAutoMu.Unlock()
-		cfAutoFlushTmr = nil
-		if !cfAutoDirty {
-			return
+	t := time.NewTimer(cfAutoFlushDelay)
+	cancel := make(chan struct{})
+	cfAutoFlushTmr = t
+	cfAutoFlushCancel = cancel
+	go func() {
+		select {
+		case <-t.C:
+			cfAutoMu.Lock()
+			if cfAutoFlushTmr == t {
+				cfAutoFlushTmr = nil
+				cfAutoFlushCancel = nil
+				if cfAutoDirty {
+					cfAutoDirty = false
+					saveCFAutoLocked()
+				}
+			}
+			cfAutoMu.Unlock()
+		case <-cancel:
 		}
-		cfAutoDirty = false
-		saveCFAutoLocked()
-	})
+	}()
 }
 
-// FlushCFAuto persists pending CF-auto changes immediately. Call on shutdown.
-func FlushCFAuto() {
-	cfAutoMu.Lock()
-	defer cfAutoMu.Unlock()
+func stopCFAutoTimerLocked() {
 	if cfAutoFlushTmr != nil {
 		cfAutoFlushTmr.Stop()
 		cfAutoFlushTmr = nil
 	}
+	if cfAutoFlushCancel != nil {
+		close(cfAutoFlushCancel)
+		cfAutoFlushCancel = nil
+	}
+}
+
+// FlushCFAuto persists pending CF-auto changes immediately and cancels the
+// debounce timer. Call on shutdown.
+func FlushCFAuto() {
+	cfAutoMu.Lock()
+	defer cfAutoMu.Unlock()
+	stopCFAutoTimerLocked()
 	if !cfAutoDirty {
 		return
 	}
@@ -126,14 +148,8 @@ func saveCFAutoLocked() {
 	if err != nil {
 		return
 	}
-	tmp := cfAutoPath + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	if err := atomicfile.Write(cfAutoPath, b, 0o644); err != nil {
 		log.Printf("cf-auto: write %s: %v", cfAutoPath, err)
-		return
-	}
-	if err := os.Rename(tmp, cfAutoPath); err != nil {
-		log.Printf("cf-auto: rename %s: %v", cfAutoPath, err)
-		_ = os.Remove(tmp)
 	}
 }
 

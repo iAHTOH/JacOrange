@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,6 +25,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"jacorange/core"
+	"jacorange/internal/atomicfile"
 )
 
 // maxPublicationBytes is the BEP 44 limit for a mutable item's value. The
@@ -35,6 +37,17 @@ const maxPublicationBytes = 900
 // worth keeping while a subscriber might still be catching up, and a subscriber
 // that fell further behind re-reads the newest bundle.
 const keepBundles = 10
+
+// Hard limits on bundles received from the network. A federation bundle is a
+// small compressed JSONL file with at most 500 published rows; these bounds
+// leave plenty of headroom while preventing an untrusted peer from making us
+// download or decode an arbitrarily large torrent.
+const (
+	maxBundleBytes        = 32 << 20
+	maxBundleFiles        = 1
+	maxBundleRecords      = 20000
+	maxBundleDecodedBytes = 64 << 20
+)
 
 // Publication is the BEP 44 value other nodes read: where the newest bundle
 // lives and up to which sequence number it covers. It carries no torrent data
@@ -122,7 +135,7 @@ func (f *Federation) saveCursor(c federationCursor) {
 	if err != nil {
 		return
 	}
-	if err := os.WriteFile(f.cursorPath(), b, 0o644); err != nil {
+	if err := atomicfile.Write(f.cursorPath(), b, 0o644); err != nil {
 		f.n.logf("p2p: save cursor: %v", err)
 	}
 }
@@ -240,9 +253,14 @@ func (f *Federation) publishOnce(ctx context.Context) {
 		f.n.logf("p2p: publish: encode: %v", err)
 		return
 	}
+	if len(bundle) > maxBundleBytes {
+		f.publishErrors.Add(1)
+		f.n.logf("p2p: publish: encoded bundle is %d bytes, limit is %d", len(bundle), maxBundleBytes)
+		return
+	}
 	name := fmt.Sprintf("jacorange-%s-%d.jsonl.zst", f.n.key.PublicHex()[:8], maxSeq)
 	path := filepath.Join(f.n.stateDir, "bundles", name)
-	if err := os.WriteFile(path, bundle, 0o644); err != nil {
+	if err := atomicfile.Write(path, bundle, 0o644); err != nil {
 		f.publishErrors.Add(1)
 		f.n.logf("p2p: publish: write bundle: %v", err)
 		return
@@ -475,15 +493,26 @@ func encodeBundle(recs []Record) ([]byte, error) {
 // skipped rather than aborting the import: one bad row from a peer must not
 // cost the whole delta, and the hash of every surviving row is verified.
 func decodeBundle(data []byte) ([]Record, error) {
+	return decodeBundleLimited(data, maxBundleRecords, maxBundleDecodedBytes)
+}
+
+func decodeBundleLimited(data []byte, maxRecords int, maxDecoded int64) ([]Record, error) {
+	if len(data) > maxBundleBytes {
+		return nil, fmt.Errorf("bundle size %d exceeds the %d-byte limit", len(data), maxBundleBytes)
+	}
 	dec, err := zstd.NewReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
 	defer dec.Close()
-	sc := bufio.NewScanner(dec)
+	limited := &io.LimitedReader{R: dec, N: maxDecoded + 1}
+	sc := bufio.NewScanner(limited)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	var out []Record
 	for sc.Scan() {
+		if consumed := maxDecoded + 1 - limited.N; consumed > maxDecoded {
+			return nil, fmt.Errorf("decoded bundle exceeds the %d-byte limit", maxDecoded)
+		}
 		line := bytes.TrimSpace(sc.Bytes())
 		if len(line) == 0 {
 			continue
@@ -496,7 +525,13 @@ func decodeBundle(data []byte) ([]Record, error) {
 		if !ok {
 			continue
 		}
+		if len(out) >= maxRecords {
+			return nil, fmt.Errorf("bundle has more than %d records", maxRecords)
+		}
 		out = append(out, rec)
+	}
+	if consumed := maxDecoded + 1 - limited.N; consumed > maxDecoded {
+		return nil, fmt.Errorf("decoded bundle exceeds the %d-byte limit", maxDecoded)
 	}
 	if err := sc.Err(); err != nil {
 		return out, err
@@ -759,37 +794,98 @@ func (f *Federation) fetchBundle(ctx context.Context, btihHex string) ([]Record,
 	case <-t.GotInfo():
 	}
 
+	files := t.Files()
+	fileSizes := make([]int64, 0, len(files))
+	for _, file := range files {
+		fileSizes = append(fileSizes, file.Length())
+	}
+	if err := validateBundleMeta(t.Length(), fileSizes); err != nil {
+		return nil, err
+	}
+	rel := files[0].Path()
+	clean := filepath.Clean(rel)
+	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(os.PathSeparator)) {
+		return nil, fmt.Errorf("bundle has unsafe file path %q", rel)
+	}
+
 	t.DownloadAll()
-	deadline := time.Now().Add(4 * time.Minute)
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.NewTimer(4 * time.Minute)
+	defer deadline.Stop()
 	for {
 		if t.BytesCompleted() >= t.Length() {
 			break
 		}
-		if time.Now().After(deadline) || ctx.Err() != nil {
-			return nil, errors.New("bundle download timeout")
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(500 * time.Millisecond):
+		case <-deadline.C:
+			return nil, errors.New("bundle download timeout")
+		case <-ticker.C:
 		}
 	}
 
-	files := t.Files()
-	if len(files) == 0 {
-		return nil, errors.New("bundle has no files")
-	}
-	path := filepath.Join(f.n.stateDir, "bundles", files[0].Path())
-	data, err := os.ReadFile(path)
+	path := filepath.Join(f.n.stateDir, "bundles", clean)
+	data, err := readBundleFile(path)
 	if err != nil {
 		return nil, err
 	}
 	recs, err := decodeBundle(data)
-	if err != nil && len(recs) == 0 {
+	if err != nil {
 		return nil, err
 	}
-	f.pruneForeignBundles(files[0].Path())
+	f.pruneForeignBundles(clean)
 	return recs, nil
+}
+
+// validateBundleMeta enforces the bundle shape limits before any data is
+// downloaded or decoded.
+func validateBundleMeta(total int64, fileSizes []int64) error {
+	if total < 0 || total > maxBundleBytes {
+		return fmt.Errorf("bundle size %d exceeds the %d-byte limit", total, maxBundleBytes)
+	}
+	if len(fileSizes) == 0 {
+		return errors.New("bundle has no files")
+	}
+	if len(fileSizes) > maxBundleFiles {
+		return fmt.Errorf("bundle has %d files, maximum is %d", len(fileSizes), maxBundleFiles)
+	}
+	var sum int64
+	for _, size := range fileSizes {
+		if size < 0 || size > maxBundleBytes {
+			return fmt.Errorf("bundle file size %d exceeds the %d-byte limit", size, maxBundleBytes)
+		}
+		sum += size
+		if sum > maxBundleBytes {
+			return fmt.Errorf("bundle files total %d exceeds the %d-byte limit", sum, maxBundleBytes)
+		}
+	}
+	return nil
+}
+
+func readBundleFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil {
+		return nil, err
+	} else if st.Size() > maxBundleBytes {
+		return nil, fmt.Errorf("bundle file size %d exceeds the %d-byte limit", st.Size(), maxBundleBytes)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxBundleBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > maxBundleBytes {
+		return nil, fmt.Errorf("bundle file exceeds the %d-byte limit", maxBundleBytes)
+	}
+	return b, nil
 }
 
 // pruneForeignBundles keeps the downloaded bundles of other nodes from filling

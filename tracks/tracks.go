@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"jacorange/internal/atomicfile"
 )
 
 // DB indexes which infohashes have on-disk ffprobe results.
@@ -159,7 +161,7 @@ func (db *DB) Put(infohash string, model FFProbeModel) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, body, 0o644); err != nil {
+	if err := atomicfile.Write(path, body, 0o644); err != nil {
 		return err
 	}
 	db.mu.Lock()

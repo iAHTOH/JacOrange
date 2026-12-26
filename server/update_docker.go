@@ -698,19 +698,18 @@ func (s *Server) startDockerOTA(ctx context.Context, pull bool) (*dockerEnv, err
 		},
 	}
 	// Engine API не скачивает образ при create — тянем helper заранее.
-	// Иначе на хосте без образа получаем «404 No such image: docker:cli».
+	// Без образа helper'а create/start бессмыслен: не идём дальше при ошибке pull.
 	pullErr := c.pullImage(ctx, helperImage)
 	if pullErr != nil {
-		log.Printf("OTA: загрузка образа helper %s: %v", helperImage, pullErr)
+		reason := fmt.Sprintf("не удалось скачать образ helper %s: %v", helperImage, pullErr)
+		log.Printf("OTA: %s", reason)
+		_ = writeOTAStatus("failed", reason)
+		s.otaMu.Unlock()
+		return nil, errors.New(reason)
 	}
 	helperID, err := c.createAndStart(ctx, req)
 	if err != nil {
-		// Если образ так и не появился локально — причина именно в pull:
-		// отдаём её, иначе пользователь видит только «No such image».
 		reason := err.Error()
-		if pullErr != nil && strings.Contains(err.Error(), "No such image") {
-			reason += " (скачать образ helper не удалось: " + pullErr.Error() + ")"
-		}
 		_ = writeOTAStatus("failed", reason)
 		s.otaMu.Unlock()
 		return nil, errors.New(reason)
@@ -734,19 +733,33 @@ var otaWatchInterval = 2 * time.Second
 //   - failed — ошибка, показываем журнал helper'а.
 func (s *Server) watchOTA(c *dockerClient, helperID string) {
 	defer s.otaMu.Unlock()
+	ctx := s.baseContext()
 	ticker := time.NewTicker(otaWatchInterval)
 	defer ticker.Stop()
-	deadline := time.Now().Add(10 * time.Minute)
+	deadline := time.NewTimer(10 * time.Minute)
+	defer deadline.Stop()
 	preparedLogged := false
-	for time.Now().Before(deadline) {
-		<-ticker.C
+	for {
+		select {
+		case <-ctx.Done():
+			log.Printf("OTA: остановка процесса — прекращаем ожидание helper'а")
+			return
+		case <-deadline.C:
+			_ = writeOTAStatus("failed", "превышено время ожидания обновления (10 мин)")
+			log.Printf("OTA: таймаут ожидания helper'а")
+			c.removeBestEffort(context.Background(), helperID)
+			return
+		case <-ticker.C:
+		}
 		st := readOTAStatus()
 		switch st.Phase {
 		case "prepared":
 			// Пересоздание выполняет helper через `up -d`; нас остановит
-			// Docker. Только логируем переход.
+			// Docker. Перед этим останавливаем фоновые воркеры и P2P, чтобы
+			// рестарт не застал их посреди работы.
 			if !preparedLogged {
 				log.Printf("OTA: helper готов пересоздать контейнер, ждём остановки процесса")
+				s.stopForRestart()
 				preparedLogged = true
 			}
 			continue
@@ -766,9 +779,6 @@ func (s *Server) watchOTA(c *dockerClient, helperID string) {
 			return
 		}
 	}
-	_ = writeOTAStatus("failed", "превышено время ожидания обновления (10 мин)")
-	log.Printf("OTA: таймаут ожидания helper'а")
-	c.removeBestEffort(context.Background(), helperID)
 }
 
 func shortID(id string) string {

@@ -19,6 +19,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/background"
+	"jacorange/internal/atomicfile"
 )
 
 // Settings and state backup — the half of this installation that nothing can
@@ -42,6 +43,11 @@ const (
 	// backupMaxUpload bounds a restore. The real archive is kilobytes; this is
 	// slack for a large crontab and many task maps, not a target.
 	backupMaxUpload = 16 << 20
+	// backupMaxUnpacked bounds the total uncompressed bytes read from the tar
+	// stream, and backupMaxFiles bounds the number of tar entries (including
+	// skipped ones) so a small gzip bomb cannot exhaust memory or CPU.
+	backupMaxUnpacked = 64 << 20
+	backupMaxFiles    = 512
 	// backupManifest records what the archive is, so a restore can refuse one
 	// it does not understand instead of scattering files.
 	backupManifest = "MANIFEST.json"
@@ -318,7 +324,15 @@ func (s *Server) handleAdminBackup(w http.ResponseWriter, r *http.Request) {
 // cleaning approach has a long history of being outsmarted, and there is no
 // reason to accept a name we did not expect in the first place.
 func readBackupArchive(r io.Reader) (map[string][]byte, []string, error) {
-	gz, err := gzip.NewReader(io.LimitReader(r, backupMaxUpload))
+	return readBackupArchiveLimits(r, backupMaxFiles, backupMaxUnpacked)
+}
+
+func readBackupArchiveLimits(r io.Reader, maxFiles int, maxUnpacked int64) (map[string][]byte, []string, error) {
+	compressed, err := readBytesLimited(r, backupMaxUpload, "archive")
+	if err != nil {
+		return nil, nil, err
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(compressed))
 	if err != nil {
 		return nil, nil, fmt.Errorf("not a gzip archive: %w", err)
 	}
@@ -326,6 +340,8 @@ func readBackupArchive(r io.Reader) (map[string][]byte, []string, error) {
 	tr := tar.NewReader(gz)
 	files := map[string][]byte{}
 	var skipped []string
+	entries := 0
+	var unpacked int64
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
@@ -333,6 +349,10 @@ func readBackupArchive(r io.Reader) (map[string][]byte, []string, error) {
 		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("not a readable tar archive: %w", err)
+		}
+		entries++
+		if entries > maxFiles {
+			return nil, nil, fmt.Errorf("archive has more than %d entries", maxFiles)
 		}
 		if h.Typeflag != tar.TypeReg {
 			skipped = append(skipped, h.Name+" (not a regular file)")
@@ -343,9 +363,23 @@ func readBackupArchive(r io.Reader) (map[string][]byte, []string, error) {
 			skipped = append(skipped, h.Name)
 			continue
 		}
-		b, err := io.ReadAll(io.LimitReader(tr, backupMaxUpload))
+		if h.Size < 0 || h.Size > backupMaxUpload {
+			return nil, nil, fmt.Errorf("%s: declared size %d exceeds the %d-byte member limit", h.Name, h.Size, backupMaxUpload)
+		}
+		if maxUnpacked >= 0 && h.Size > maxUnpacked-unpacked {
+			return nil, nil, fmt.Errorf("unpacked archive exceeds the %d-byte limit", maxUnpacked)
+		}
+		remaining := int64(backupMaxUpload)
+		if maxUnpacked >= 0 && maxUnpacked-unpacked < remaining {
+			remaining = maxUnpacked - unpacked
+		}
+		b, err := readBytesLimited(tr, remaining, h.Name)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", h.Name, err)
+		}
+		unpacked += int64(len(b))
+		if maxUnpacked >= 0 && unpacked > maxUnpacked {
+			return nil, nil, fmt.Errorf("unpacked archive exceeds the %d-byte limit", maxUnpacked)
 		}
 		files[name] = b
 	}
@@ -353,6 +387,22 @@ func readBackupArchive(r io.Reader) (map[string][]byte, []string, error) {
 		return nil, skipped, fmt.Errorf("the archive holds nothing this server recognises")
 	}
 	return files, skipped, nil
+}
+
+// readBytesLimited reads at most limit bytes and reports overflow explicitly
+// instead of silently truncating like io.LimitReader does.
+func readBytesLimited(r io.Reader, limit int64, what string) ([]byte, error) {
+	if limit < 0 {
+		limit = 0
+	}
+	b, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("%s exceeds the %d-byte limit", what, limit)
+	}
+	return b, nil
 }
 
 // backupMemberAllowed is the whitelist. A name has to be exactly one of the
@@ -404,6 +454,7 @@ func (s *Server) handleAdminBackupRestore(w http.ResponseWriter, r *http.Request
 		return
 	}
 	defer r.Body.Close()
+	r.Body = http.MaxBytesReader(w, r.Body, backupMaxUpload)
 
 	body, err := readUploadedArchive(r)
 	if err != nil {
@@ -561,17 +612,24 @@ func readUploadedArchive(r *http.Request) ([]byte, error) {
 		}
 		for _, hs := range r.MultipartForm.File {
 			for _, h := range hs {
+				if h.Size > backupMaxUpload {
+					return nil, fmt.Errorf("the uploaded archive exceeds the %d-byte limit", backupMaxUpload)
+				}
 				f, err := h.Open()
 				if err != nil {
 					return nil, err
 				}
-				defer f.Close()
-				return io.ReadAll(io.LimitReader(f, backupMaxUpload))
+				b, rerr := readBytesLimited(f, backupMaxUpload, "uploaded archive")
+				_ = f.Close()
+				if rerr != nil {
+					return nil, rerr
+				}
+				return b, nil
 			}
 		}
 		return nil, fmt.Errorf("the upload carried no file")
 	}
-	b, err := io.ReadAll(io.LimitReader(r.Body, backupMaxUpload))
+	b, err := readBytesLimited(r.Body, backupMaxUpload, "uploaded archive")
 	if err != nil {
 		return nil, err
 	}
@@ -618,34 +676,5 @@ func writeFileWithBackup(dest string, body []byte) error {
 }
 
 func writeFileAtomically(dest string, body []byte) error {
-	dir := filepath.Dir(dest)
-	f, err := os.CreateTemp(dir, filepath.Base(dest)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	fail := func(e error) error {
-		f.Close()
-		os.Remove(tmp)
-		return e
-	}
-	if _, err := f.Write(body); err != nil {
-		return fail(err)
-	}
-	if err := f.Sync(); err != nil {
-		return fail(err)
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, dest); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
+	return atomicfile.Write(dest, body, 0o600)
 }

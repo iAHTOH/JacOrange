@@ -17,6 +17,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
+	"jacorange/internal/atomicfile"
 	"jacorange/storage"
 )
 
@@ -194,7 +195,7 @@ func dumpEmptyBody(cat string, page int, body string) {
 		return
 	}
 	fp := filepath.Join(dir, fmt.Sprintf("megapeer-empty-cat-%s-page-%d.html", cat, page))
-	if err := os.WriteFile(fp, []byte(body), 0o644); err != nil {
+	if err := atomicfile.Write(fp, []byte(body), 0o644); err != nil {
 		return
 	}
 	log.Printf("megapeer: dumped empty page body to %s (bodyLen=%d)", fp, len(body))
@@ -231,6 +232,7 @@ func (p *Parser) getBrowsePage(ctx context.Context, rawURL, cat string) (string,
 		}
 
 		result, err := p.Fetcher.Do(rawURL, p.config().Megapeer, core.FetchOptions{
+			Context:      ctx,
 			Method:       "GET",
 			ExtraHeaders: headers,
 		})

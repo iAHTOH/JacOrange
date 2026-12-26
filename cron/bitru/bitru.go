@@ -19,6 +19,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
+	"jacorange/internal/atomicfile"
 	"jacorange/storage"
 )
 
@@ -859,7 +860,7 @@ func (p *Parser) saveTasksLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p.tasksPath(), b, 0o644)
+	return atomicfile.Write(p.tasksPath(), b, 0o644)
 }
 
 func cloneTasks(src map[string][]Task) map[string][]Task {

@@ -20,6 +20,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
+	"jacorange/internal/atomicfile"
 	"jacorange/storage"
 )
 
@@ -274,6 +275,7 @@ func (p *Parser) apiRequestAsync(ctx context.Context, jsonParams map[string]any)
 	// POST is sent via standard HTTP with cookies already obtained from the
 	// shared flare session. Standard mode just sends a plain POST.
 	res, err := p.Fetcher.Do(apiURL, p.config().Bitru, core.FetchOptions{
+		Context:     ctx,
 		Method:      http.MethodPost,
 		Body:        []byte(form.Encode()),
 		ContentType: "application/x-www-form-urlencoded",
@@ -569,7 +571,7 @@ func (p *Parser) writeLastNewTor(torrents []storage.TorrentDetails) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(maxTime.UTC().Format("02.01.2006")), 0o644)
+	return atomicfile.Write(path, []byte(maxTime.UTC().Format("02.01.2006")), 0o644)
 }
 
 func apiDelay() time.Duration { return apiDelayMs * time.Millisecond }

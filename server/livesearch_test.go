@@ -505,3 +505,40 @@ func TestHandleTorrentsAsksTrackersForGarbageAndReadsWithoutYear(t *testing.T) {
 		t.Error("the trackers were never asked")
 	}
 }
+
+// Server shutdown cancels in-flight live searches and Wait waits for their
+// bookkeeping goroutine to finish.
+func TestLiveSearchStopsOnServerShutdown(t *testing.T) {
+	block := make(chan struct{})
+	defer close(block)
+	f := &fakeQuick{block: block}
+	s := liveServer(app.LiveSearchSettings{Enable: true, TimeoutMs: 5000, CacheSeconds: 600},
+		map[string]quickSearcher{"rutor": f})
+	ctx, cancel := context.WithCancel(context.Background())
+	s.SetBaseContext(ctx)
+	done := make(chan struct{})
+	go func() {
+		s.liveSearch(context.Background(), "Дюна shutdown")
+		close(done)
+	}()
+	deadline := time.Now().Add(time.Second)
+	for f.calls.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("live search never reached the tracker")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("live search did not stop on server shutdown")
+	}
+	waited := make(chan struct{})
+	go func() { s.Wait(); close(waited) }()
+	select {
+	case <-waited:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Server.Wait did not wait for live search cleanup")
+	}
+}

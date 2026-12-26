@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"jacorange/internal/atomicfile"
 )
 
 // ParseAllTask sweeps a tracker's task map one page at a time, and until this
@@ -136,11 +138,7 @@ func SaveParseAllCycle(path string, c *ParseAllCycle) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return atomicfile.Write(path, data, 0o644)
 }
 
 // PendingInCycle reports whether a page still has to be visited in this cycle.

@@ -74,14 +74,16 @@ func (s *Server) backendName() string { return "postgresql" }
 // stats page does not wait for a count(*): the numbers are ready before anyone
 // asks, and a slow database cannot hold up a page load.
 func (s *Server) WarmDBStats(ctx context.Context) {
-	go func() {
+	s.Background(func() {
+		timer := time.NewTimer(30 * time.Second)
+		defer timer.Stop()
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(30 * time.Second):
+		case <-timer.C:
 		}
 		if _, err := s.dbStats(ctx, false); err != nil {
 			log.Printf("dbstats: %v", err)
 		}
-	}()
+	})
 }

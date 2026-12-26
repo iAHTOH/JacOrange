@@ -12,6 +12,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -59,9 +60,16 @@ func cleanOldLogs(logDir string, keepDays int) {
 }
 
 func main() {
+	if code := run(); code != 0 {
+		os.Exit(code)
+	}
+}
+
+func run() int {
 	cfg, err := app.LoadConfig("init.yaml")
 	if err != nil {
-		log.Fatal(err)
+		log.Printf("config: %v", err)
+		return 1
 	}
 	_ = os.MkdirAll(filepath.Join("Data", "temp"), 0o755)
 	_ = os.MkdirAll(filepath.Join("Data", "log"), 0o755)
@@ -115,7 +123,8 @@ func main() {
 	// PostgreSQL is the only storage backend and is mandatory at startup.
 	pdb, err := pgdb.Open(cfg, "Data")
 	if err != nil {
-		log.Fatalf("storage: PostgreSQL: %v", err)
+		log.Printf("storage: PostgreSQL: %v", err)
+		return 1
 	}
 	defer pdb.Close()
 	db := pdb
@@ -124,8 +133,16 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	go db.RunBackgroundJobs(ctx)
-	go background.RunTrackersCron(ctx, db, "Data")
+	var bgWG sync.WaitGroup
+	runBG := func(name string, fn func()) {
+		bgWG.Add(1)
+		go func() {
+			defer bgWG.Done()
+			fn()
+		}()
+	}
+	runBG("db-background", func() { db.RunBackgroundJobs(ctx) })
+	runBG("trackers-cron", func() { background.RunTrackersCron(ctx, db, "Data") })
 
 	tracksDB := tracks.New("Data")
 	if err := tracksDB.Load(); err != nil {
@@ -162,7 +179,8 @@ func main() {
 				nativeAnalyzer = analyzer
 				manager := tracks.NewManager(cfg, db, tracksDB, "Data", analyzer)
 				for i := 1; i <= 5; i++ {
-					go manager.RunLoop(ctx, i)
+					typetask := i
+					runBG("tracks", func() { manager.RunLoop(ctx, typetask) })
 				}
 			}
 		}
@@ -177,6 +195,7 @@ func main() {
 		wwwroot = "wwwroot"
 	}
 	srv := server.New(cfg, db, tracksDB, wwwroot)
+	srv.SetBaseContext(ctx)
 
 	// P2P-узел (DHT + паук ut_metadata + федерация BEP 44). Требует
 	// PostgreSQL: btih-ключ — единственное, чем можно адресовать торрент,
@@ -186,6 +205,12 @@ func main() {
 	// работает без перезапуска процесса.
 	p2pNode := newP2PRunner(ctx, db, srv, log.Printf)
 	p2pNode.Apply(cfg)
+	// OTA-перезапуск обязан остановить фоновые воркеры и P2P до подмены
+	// процесса/пересоздания контейнера.
+	srv.SetRestartHook(func() {
+		cancel()
+		p2pNode.Stop()
+	})
 
 	// Config hot-reload: check init.yaml mtime every 10 seconds
 	reloader := background.NewConfigReloader("init.yaml", cfg)
@@ -193,13 +218,13 @@ func main() {
 		srv.UpdateConfig(newCfg)
 		p2pNode.Apply(newCfg)
 	})
-	go reloader.Run(ctx)
+	runBG("config-reload", func() { reloader.Run(ctx) })
 
-	srv.Background(func() { srv.RunStatsLoop(ctx) })
+	runBG("stats-loop", func() { srv.RunStatsLoop(ctx) })
 	// Самообновление (OTA): плановая проверка релизов GitHub и ночная
 	// автоустановка. Настройки читаются из конфига на каждом тике, поэтому
 	// переключатели в init.yaml и форме настроек применяются без перезапуска.
-	go srv.RunUpdateLoop(ctx)
+	runBG("update-loop", func() { srv.RunUpdateLoop(ctx) })
 	srv.WarmDBStats(ctx)
 	addr := listenAddress(cfg.ListenIP, cfg.ListenPort)
 
@@ -211,11 +236,13 @@ func main() {
 		IdleTimeout:  60 * time.Second,
 	}
 
-	// Запуск HTTP-сервера в горутине
+	// Запуск HTTP-сервера в горутине. Ошибку запуска (например, занятый
+	// порт) передаём в main через канал вместо log.Fatalf из горутины.
+	serveErr := make(chan error, 1)
 	go func() {
 		log.Printf("jacorange listening on %s", addr)
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("http server error: %v", err)
+			serveErr <- fmt.Errorf("http server: %w", err)
 		}
 	}()
 
@@ -235,13 +262,19 @@ func main() {
 	sched := background.NewScheduler(file, "http://127.0.0.1:"+strconv.Itoa(cfg.ListenPort),
 		func() bool { return srv.GetConfig().Scheduler })
 	srv.SetScheduler(sched)
-	go sched.Run(ctx)
+	runBG("scheduler", func() { sched.Run(ctx) })
 
-	// Ожидание сигнала завершения
+	// Ожидание сигнала завершения или ошибки запуска HTTP-сервера.
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	sig := <-quit
-	log.Printf("received signal %v, shutting down...", sig)
+	exitCode := 0
+	select {
+	case sig := <-quit:
+		log.Printf("received signal %v, shutting down...", sig)
+	case err := <-serveErr:
+		log.Printf("%v", err)
+		exitCode = 1
+	}
 
 	// Отмена контекста для фоновых горутин
 	cancel()
@@ -254,8 +287,13 @@ func main() {
 		log.Printf("http server shutdown error: %v", err)
 	}
 
-	// Wait for tracked Server-owned goroutines (stats refresh, RunStatsLoop)
-	// to finish so we don't kill an in-flight stats.json write.
+	// Wait for the P2P node goroutine (Run waits for routing/spider/fed before
+	// Close) and all root-scoped background loops.
+	p2pNode.Stop()
+	bgWG.Wait()
+
+	// Wait for tracked Server-owned goroutines (stats refresh, live searches)
+	// to finish so we don't kill an in-flight write.
 	srv.Wait()
 
 	// Stop waiting on the external solver (no local browser to close).
@@ -268,10 +306,12 @@ func main() {
 	// Drain buffered parser logs so the last few entries hit disk before exit.
 	core.CloseParserLogs()
 
-	// Shutdown native tracks analyzer (close torrent client)
+	// Shutdown native tracks analyzer (close torrent client) after manager
+	// loops have stopped.
 	if nativeAnalyzer != nil {
 		nativeAnalyzer.Close()
 	}
 
 	log.Println("jacorange stopped")
+	return exitCode
 }

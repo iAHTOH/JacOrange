@@ -24,6 +24,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
+	"jacorange/internal/atomicfile"
 	"jacorange/storage"
 )
 
@@ -686,13 +687,8 @@ func (p *Parser) persistCheckpoint(state *checkpoint) {
 	}
 	// Write through a temp file: a run interrupted mid-write would otherwise
 	// leave truncated JSON and lose every cached sid.
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	if err := atomicfile.Write(path, data, 0o644); err != nil {
 		log.Printf("subsplease: cannot write checkpoint: %v", err)
-		return
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		log.Printf("subsplease: cannot replace checkpoint: %v", err)
 	}
 }
 

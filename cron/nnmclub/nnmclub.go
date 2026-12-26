@@ -22,6 +22,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
+	"jacorange/internal/atomicfile"
 	"jacorange/storage"
 )
 
@@ -170,7 +171,7 @@ func (p *Parser) takeLogin(ctx context.Context) error {
 	// CP1251 "login" field byte sequence isn't mangled by the browser's
 	// UTF-8 form-encoding (flaresolverr-go builds the POST inside a
 	// charset=utf-8 data:URL, which breaks the raw CP1251 submit byte).
-	flareCookie, flareUA := p.Fetcher.GetFlareCookies(loginURL)
+	flareCookie, flareUA := p.Fetcher.GetFlareCookiesContext(ctx, loginURL)
 	if strings.TrimSpace(flareUA) == "" {
 		flareUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 	}
@@ -974,7 +975,7 @@ func (p *Parser) saveTasksLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o644)
+	return atomicfile.Write(path, b, 0o644)
 }
 
 func cloneTasks(src map[string][]Task) map[string][]Task {
@@ -1481,7 +1482,7 @@ func (p *Parser) resolveLiveMagnets(ctx context.Context, items []storage.Torrent
 			ts.Cookie = c
 		}
 		rawURL := strings.TrimRight(requestHost(p.config().NNMClub), "/") + "/forum/download.php?id=" + row.id
-		data, status, err := p.Fetcher.DownloadExt(rawURL, ts, ts.Cookie, ts.UserAgent)
+		data, status, err := p.Fetcher.DownloadExtContext(ctx, rawURL, ts, ts.Cookie, ts.UserAgent)
 		if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
 			if p.dlGate.Block(downloadHoldOff, "download refused (HTTP "+strconv.Itoa(status)+")") {
 				log.Printf("nnmclub: download.php answered HTTP %d — no more .torrent downloads for %s; "+

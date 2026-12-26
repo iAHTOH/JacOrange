@@ -161,11 +161,11 @@ func (s *Server) syncUpdater(u app.UpdateSettings) {
 }
 
 // beforeRestart вызывается go-selfupdater'ом после подмены бинарника и до
-// exec(2). Сбрасываем на диск то, что живёт только в памяти: сессии трекеров
-// (cf_clearance, авторизация) и список автоопределённых CF-доменов.
+// exec(2). Останавливаем фоновые воркеры и P2P, затем сбрасываем на диск то,
+// что живёт только в памяти: сессии трекеров и CF-домены.
 func (s *Server) beforeRestart() error {
 	log.Printf("update: подготовка к перезапуску процесса")
-	flushRuntimeState()
+	s.stopForRestart()
 	return nil
 }
 

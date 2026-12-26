@@ -96,24 +96,38 @@ func (cr *ConfigReloader) runWatch(ctx context.Context) bool {
 	cr.check()
 
 	// Coalesce bursts of events (editors typically emit several writes per
-	// save) into a single reload via a small debounce.
+	// save) into a single reload via a small debounce. The timer is owned by
+	// this loop instead of time.AfterFunc so shutdown stops it cleanly and no
+	// check runs after Run returned.
 	var debounce *time.Timer
+	var debounceC <-chan time.Time
 	defer func() {
 		if debounce != nil {
 			debounce.Stop()
 		}
 	}()
 	scheduleReload := func() {
-		if debounce != nil {
-			debounce.Stop()
+		if debounce == nil {
+			debounce = time.NewTimer(150 * time.Millisecond)
+		} else {
+			if !debounce.Stop() {
+				select {
+				case <-debounce.C:
+				default:
+				}
+			}
+			debounce.Reset(150 * time.Millisecond)
 		}
-		debounce = time.AfterFunc(150*time.Millisecond, cr.check)
+		debounceC = debounce.C
 	}
 
 	for {
 		select {
 		case <-ctx.Done():
 			return true
+		case <-debounceC:
+			debounceC = nil
+			cr.check()
 		case ev, ok := <-watcher.Events:
 			if !ok {
 				return true

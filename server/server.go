@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"encoding/xml"
@@ -154,11 +155,19 @@ type Server struct {
 	// a stall can be provoked in milliseconds instead of 45 minutes.
 	jobLimits func(op string) core.JobLimits
 
-	// bgWG tracks Server-owned background goroutines (RunStatsLoop and
-	// ad-hoc /stats/refresh fires). On shutdown, main.go calls Wait() to
-	// give in-flight stats generation a chance to finish writing
-	// stats.json before the binary exits.
+	// bgWG tracks Server-owned background goroutines (RunStatsLoop, live
+	// searches and ad-hoc /stats/refresh fires). On shutdown, main.go calls
+	// Wait() to give in-flight work a chance to finish before exit.
 	bgWG sync.WaitGroup
+
+	// lifecycleMu guards baseCtx and restartHook. baseCtx is the process
+	// lifecycle context handed in by cmd/main.go; live searches and the OTA
+	// watcher derive from it so shutdown cancels them. restartHook stops
+	// application-level background workers and P2P before an OTA restart.
+	lifecycleMu sync.RWMutex
+	baseCtx     context.Context
+	restartHook func()
+	restartOnce sync.Once
 
 	// Self-update (OTA), see update.go / update_docker.go. updater is rebuilt
 	// by syncUpdater when the settings baked into it change (prerelease,
@@ -184,6 +193,51 @@ func (s *Server) jobLimitsFor(op string) core.JobLimits {
 		return s.jobLimits(op)
 	}
 	return core.JobLimitsForOp(op)
+}
+
+// SetBaseContext installs the process lifecycle context. Cancelling it stops
+// server-owned background work (live searches, the OTA watcher). A nil context
+// falls back to context.Background for tests.
+func (s *Server) SetBaseContext(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.lifecycleMu.Lock()
+	s.baseCtx = ctx
+	s.lifecycleMu.Unlock()
+}
+
+func (s *Server) baseContext() context.Context {
+	s.lifecycleMu.RLock()
+	ctx := s.baseCtx
+	s.lifecycleMu.RUnlock()
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+// SetRestartHook registers the callback that stops background workers and P2P
+// before an OTA restart. Called once from cmd/main.go.
+func (s *Server) SetRestartHook(fn func()) {
+	s.lifecycleMu.Lock()
+	s.restartHook = fn
+	s.lifecycleMu.Unlock()
+}
+
+// stopForRestart flushes runtime state and invokes the restart hook at most
+// once. It is shared by the binary and Docker OTA paths.
+func (s *Server) stopForRestart() {
+	s.restartOnce.Do(func() {
+		log.Printf("update: остановка фоновых воркеров и P2P перед перезапуском")
+		flushRuntimeState()
+		s.lifecycleMu.RLock()
+		hook := s.restartHook
+		s.lifecycleMu.RUnlock()
+		if hook != nil {
+			hook()
+		}
+	})
 }
 
 // Background spawns fn as a tracked background goroutine. Server.Wait

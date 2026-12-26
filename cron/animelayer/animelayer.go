@@ -570,7 +570,7 @@ func (p *Parser) fetchHTML(ctx context.Context, rawURL, cookie string) (string, 
 	if cookie != "" {
 		ts.Cookie = cookie
 	}
-	body, status, err := p.Fetcher.GetString(rawURL, ts)
+	body, status, err := p.Fetcher.GetStringContext(ctx, rawURL, ts)
 	if err != nil {
 		return "", err
 	}
@@ -586,6 +586,7 @@ func (p *Parser) downloadTorrent(ctx context.Context, rawURL, referer, cookie st
 		ts.Cookie = cookie
 	}
 	res, err := p.Fetcher.Do(rawURL, ts, core.FetchOptions{
+		Context: ctx,
 		ExtraHeaders: map[string]string{
 			// The attachment is reached from the topic page; animelayer bounces
 			// requests that do not look like a browser following that link.

@@ -171,6 +171,7 @@ func (p *Parser) fetchPage(ctx context.Context, from, size, secondsSince int, qu
 	case <-time.After(p.apiDelay()):
 	}
 	res, err := p.Fetcher.Do(strings.TrimRight(p.config().Knaben.Host, "/")+"/v1", p.config().Knaben, core.FetchOptions{
+		Context:     ctx,
 		Method:      http.MethodPost,
 		Body:        payload,
 		ContentType: "application/json",

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"jacorange/internal/atomicfile"
 )
 
 // SessionStore unifies per-domain persistence for both auth cookies (set by
@@ -36,13 +38,14 @@ type domainSession struct {
 }
 
 type SessionStore struct {
-	dir        string
-	mu         sync.Mutex
-	cache      map[string]*domainSession // nil entry = no session (file should not exist)
-	loaded     map[string]bool           // tracks whether disk was consulted
-	dirty      map[string]struct{}
-	flushTimer *time.Timer
-	flushDelay time.Duration
+	dir         string
+	mu          sync.Mutex
+	cache       map[string]*domainSession // nil entry = no session (file should not exist)
+	loaded      map[string]bool           // tracks whether disk was consulted
+	dirty       map[string]struct{}
+	flushTimer  *time.Timer
+	flushCancel chan struct{}
+	flushDelay  time.Duration
 }
 
 const sessionFlushDelay = 5 * time.Second
@@ -161,11 +164,34 @@ func (s *SessionStore) scheduleFlushLocked() {
 	if s.flushTimer != nil {
 		return
 	}
-	s.flushTimer = time.AfterFunc(s.flushDelay, func() {
-		s.mu.Lock()
-		s.flushLocked()
-		s.mu.Unlock()
-	})
+	t := time.NewTimer(s.flushDelay)
+	cancel := make(chan struct{})
+	s.flushTimer = t
+	s.flushCancel = cancel
+	go func() {
+		select {
+		case <-t.C:
+			s.mu.Lock()
+			if s.flushTimer == t {
+				s.flushTimer = nil
+				s.flushCancel = nil
+				s.flushLocked()
+			}
+			s.mu.Unlock()
+		case <-cancel:
+		}
+	}()
+}
+
+func (s *SessionStore) stopFlushTimerLocked() {
+	if s.flushTimer != nil {
+		s.flushTimer.Stop()
+		s.flushTimer = nil
+	}
+	if s.flushCancel != nil {
+		close(s.flushCancel)
+		s.flushCancel = nil
+	}
 }
 
 // flushLocked writes all dirty entries to disk. Caller holds s.mu. Errors
@@ -173,10 +199,7 @@ func (s *SessionStore) scheduleFlushLocked() {
 // others). The dirty set is cleared in full even on partial failure to
 // prevent retry storms — next change re-queues the same domain.
 func (s *SessionStore) flushLocked() {
-	if s.flushTimer != nil {
-		s.flushTimer.Stop()
-		s.flushTimer = nil
-	}
+	s.stopFlushTimerLocked()
 	if len(s.dirty) == 0 {
 		return
 	}
@@ -202,14 +225,8 @@ func (s *SessionStore) writeDomainLocked(domain string) {
 		log.Printf("session-store: marshal %s: %v", domain, err)
 		return
 	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	if err := atomicfile.Write(p, b, 0o600); err != nil {
 		log.Printf("session-store: write %s: %v", p, err)
-		return
-	}
-	if err := os.Rename(tmp, p); err != nil {
-		log.Printf("session-store: rename %s: %v", p, err)
-		_ = os.Remove(tmp)
 	}
 }
 

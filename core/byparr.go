@@ -177,7 +177,7 @@ func (c *byparrClient) v1(ctx context.Context, req *V1Request) (*V1Response, err
 	}
 	defer httpResp.Body.Close()
 
-	raw, readErr := io.ReadAll(io.LimitReader(httpResp.Body, 32<<20))
+	raw, readErr := readLimitedBody(httpResp.Body, 32<<20, "flaresolverr response")
 	if readErr != nil {
 		return errorResponse(fmt.Sprintf("read response from %s: %v", c.endpoint, readErr)), readErr
 	}
@@ -196,6 +196,22 @@ func (c *byparrClient) v1(ctx context.Context, req *V1Request) (*V1Response, err
 	log.Printf("flaresolverr: %s cmd=%s url=%s → %s in %s",
 		c.endpoint, req.Cmd, truncateForLog(req.URL, 120), out.Status, time.Since(started).Round(time.Millisecond))
 	return &out, nil
+}
+
+// readLimitedBody reads a response body with an explicit overflow error
+// rather than silently truncating at the limit.
+func readLimitedBody(r io.Reader, limit int64, label string) ([]byte, error) {
+	if limit < 0 {
+		return nil, fmt.Errorf("%s: invalid limit %d", label, limit)
+	}
+	b, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("%s exceeds the %d-byte limit", label, limit)
+	}
+	return b, nil
 }
 
 // errorResponse builds the synthetic envelope described on V1.

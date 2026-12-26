@@ -509,12 +509,18 @@ func (f *Fetcher) UpdateConfig(cfg app.Config) {
 
 // GetFlareCookies returns cached or freshly solved flaresolverr cookies and user-agent for a URL's domain.
 func (f *Fetcher) GetFlareCookies(rawURL string) (cookie, userAgent string) {
+	return f.GetFlareCookiesContext(context.Background(), rawURL)
+}
+
+// GetFlareCookiesContext is GetFlareCookies with a caller context, so a
+// cancelled request or shutdown aborts an in-flight browser solve.
+func (f *Fetcher) GetFlareCookiesContext(ctx context.Context, rawURL string) (cookie, userAgent string) {
 	domain := extractDomain(rawURL)
 	if sess := f.getFlareSession(domain); sess != nil {
 		return sess.cookies, sess.userAgent
 	}
 	// Reached only when there is no cached session, so this is a cold solve.
-	sess, _, err := f.solveFlare(rawURL, domain, "", false, false)
+	sess, _, err := f.solveFlare(ctx, rawURL, domain, "", false, false)
 	if err != nil {
 		return "", ""
 	}
@@ -556,7 +562,12 @@ type FetchResult struct {
 // Get fetches a URL using the mode specified in tracker settings.
 // Modes: "standard" (default), "flaresolverr".
 func (f *Fetcher) Get(rawURL string, tracker app.TrackerSettings) (*FetchResult, error) {
-	return f.GetExt(rawURL, tracker, "", "")
+	return f.GetContext(context.Background(), rawURL, tracker)
+}
+
+// GetContext is Get with a caller context propagated to flare solves.
+func (f *Fetcher) GetContext(ctx context.Context, rawURL string, tracker app.TrackerSettings) (*FetchResult, error) {
+	return f.getExt(ctx, rawURL, tracker, "", "")
 }
 
 // GetExt is like Get but lets callers merge an extra runtime cookie
@@ -565,6 +576,16 @@ func (f *Fetcher) Get(rawURL string, tracker app.TrackerSettings) (*FetchResult,
 // the browser's User-Agent regardless of the userAgent argument, since the
 // cookie is bound to the UA that solved the challenge.
 func (f *Fetcher) GetExt(rawURL string, tracker app.TrackerSettings, extraCookie, userAgent string) (*FetchResult, error) {
+	return f.getExt(context.Background(), rawURL, tracker, extraCookie, userAgent)
+}
+
+// GetExtContext is GetExt with a caller context.
+func (f *Fetcher) GetExtContext(ctx context.Context, rawURL string, tracker app.TrackerSettings, extraCookie, userAgent string) (*FetchResult, error) {
+	return f.getExt(ctx, rawURL, tracker, extraCookie, userAgent)
+}
+
+func (f *Fetcher) getExt(ctx context.Context, rawURL string, tracker app.TrackerSettings, extraCookie, userAgent string) (*FetchResult, error) {
+	ctx = ensureContext(ctx)
 	if strings.TrimSpace(extraCookie) != "" {
 		tracker.Cookie = MergeCookieStrings(tracker.Cookie, extraCookie)
 	}
@@ -586,13 +607,13 @@ func (f *Fetcher) GetExt(rawURL string, tracker app.TrackerSettings, extraCookie
 
 	switch mode {
 	case "flaresolverr":
-		return f.fetchViaFlare(rawURL, cookie, nil, profile)
+		return f.fetchViaFlare(ctx, rawURL, cookie, nil, profile)
 	default:
 		ua := userAgent
 		if strings.TrimSpace(ua) == "" {
 			ua = defaultUserAgent
 		}
-		res, err := f.doHTTP(http.MethodGet, rawURL, cookie, ua, "", nil, nil, profile)
+		res, err := f.doHTTPContext(ctx, http.MethodGet, rawURL, cookie, ua, "", nil, nil, profile)
 		if err != nil {
 			return res, err
 		}
@@ -602,7 +623,7 @@ func (f *Fetcher) GetExt(rawURL string, tracker app.TrackerSettings, extraCookie
 		// roundtrip via the isDomainCFAuto check above.
 		if isCloudflareChallenge(res.Body) {
 			markDomainCF(domain)
-			return f.fetchViaFlare(rawURL, cookie, nil, profile)
+			return f.fetchViaFlare(ctx, rawURL, cookie, nil, profile)
 		}
 		noteNonCFBlock(domain, rawURL, res.StatusCode)
 		return res, nil
@@ -611,12 +632,22 @@ func (f *Fetcher) GetExt(rawURL string, tracker app.TrackerSettings, extraCookie
 
 // GetString is a convenience wrapper that returns body as string.
 func (f *Fetcher) GetString(rawURL string, tracker app.TrackerSettings) (string, int, error) {
-	return f.GetStringExt(rawURL, tracker, "", "")
+	return f.GetStringContext(context.Background(), rawURL, tracker)
+}
+
+// GetStringContext is GetString with a caller context.
+func (f *Fetcher) GetStringContext(ctx context.Context, rawURL string, tracker app.TrackerSettings) (string, int, error) {
+	return f.GetStringExtContext(ctx, rawURL, tracker, "", "")
 }
 
 // GetStringExt is the string-result variant of GetExt.
 func (f *Fetcher) GetStringExt(rawURL string, tracker app.TrackerSettings, extraCookie, userAgent string) (string, int, error) {
-	res, err := f.GetExt(rawURL, tracker, extraCookie, userAgent)
+	return f.GetStringExtContext(context.Background(), rawURL, tracker, extraCookie, userAgent)
+}
+
+// GetStringExtContext is the string-result variant of GetExtContext.
+func (f *Fetcher) GetStringExtContext(ctx context.Context, rawURL string, tracker app.TrackerSettings, extraCookie, userAgent string) (string, int, error) {
+	res, err := f.GetExtContext(ctx, rawURL, tracker, extraCookie, userAgent)
 	if err != nil {
 		return "", 0, err
 	}
@@ -625,12 +656,22 @@ func (f *Fetcher) GetStringExt(rawURL string, tracker app.TrackerSettings, extra
 
 // Download fetches raw bytes (for torrent files, etc).
 func (f *Fetcher) Download(rawURL string, tracker app.TrackerSettings) ([]byte, int, error) {
-	return f.DownloadExt(rawURL, tracker, "", "")
+	return f.DownloadContext(context.Background(), rawURL, tracker)
+}
+
+// DownloadContext is Download with a caller context.
+func (f *Fetcher) DownloadContext(ctx context.Context, rawURL string, tracker app.TrackerSettings) ([]byte, int, error) {
+	return f.DownloadExtContext(ctx, rawURL, tracker, "", "")
 }
 
 // DownloadExt is the byte-result variant of GetExt.
 func (f *Fetcher) DownloadExt(rawURL string, tracker app.TrackerSettings, extraCookie, userAgent string) ([]byte, int, error) {
-	res, err := f.GetExt(rawURL, tracker, extraCookie, userAgent)
+	return f.DownloadExtContext(context.Background(), rawURL, tracker, extraCookie, userAgent)
+}
+
+// DownloadExtContext is the byte-result variant of GetExtContext.
+func (f *Fetcher) DownloadExtContext(ctx context.Context, rawURL string, tracker app.TrackerSettings, extraCookie, userAgent string) ([]byte, int, error) {
+	res, err := f.GetExtContext(ctx, rawURL, tracker, extraCookie, userAgent)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -639,6 +680,7 @@ func (f *Fetcher) DownloadExt(rawURL string, tracker app.TrackerSettings, extraC
 
 // FetchOptions configures Fetcher.Do. Empty fields use sensible defaults.
 type FetchOptions struct {
+	Context      context.Context   // parent context for the request (optional)
 	Method       string            // "GET" (default), "POST", etc.
 	Body         []byte            // request body (for POST/PUT)
 	ContentType  string            // Content-Type for the body
@@ -649,6 +691,13 @@ type FetchOptions struct {
 	// 3xx itself. Login flows need it: the session arrives as Set-Cookie on
 	// the 302, and following it throws those headers away.
 	NoRedirect bool
+}
+
+func ensureContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
 }
 
 // Do sends a request honoring opts. Routes through standard HTTP or
@@ -666,6 +715,7 @@ type FetchOptions struct {
 //   - POST in standard mode is a plain net/http POST with the supplied body,
 //     content-type, cookies, UA, and extra headers.
 func (f *Fetcher) Do(rawURL string, tracker app.TrackerSettings, opts FetchOptions) (*FetchResult, error) {
+	ctx := ensureContext(opts.Context)
 	method := strings.ToUpper(strings.TrimSpace(opts.Method))
 	if method == "" {
 		method = http.MethodGet
@@ -695,14 +745,14 @@ func (f *Fetcher) Do(rawURL string, tracker app.TrackerSettings, opts FetchOptio
 	// re-solve on stale cookies or fall back to a browser-rendered body.
 	// Non-GET can't use that path because the browser only navigates.
 	if mode == "flaresolverr" && method == http.MethodGet {
-		return f.fetchViaFlare(rawURL, cookie, opts.ExtraHeaders, profile)
+		return f.fetchViaFlare(ctx, rawURL, cookie, opts.ExtraHeaders, profile)
 	}
 
 	ua := opts.UserAgent
 	if mode == "flaresolverr" {
 		// Non-GET flare path: piggyback on cached cf_clearance, solving on the
 		// origin if needed. The actual request goes via standard HTTP.
-		flareCookie, flareUA := f.GetFlareCookies(rawURL)
+		flareCookie, flareUA := f.GetFlareCookiesContext(ctx, rawURL)
 		if flareCookie != "" {
 			// Login PHPSESSID in `cookie` must win over flare's guest PHPSESSID.
 			// cf_clearance from flare has no name conflict and is still added.
@@ -716,7 +766,7 @@ func (f *Fetcher) Do(rawURL string, tracker app.TrackerSettings, opts FetchOptio
 		ua = defaultUserAgent
 	}
 
-	res, err := f.doHTTP(method, rawURL, cookie, ua, opts.ContentType, opts.Body, opts.ExtraHeaders, profile)
+	res, err := f.doHTTPContext(ctx, method, rawURL, cookie, ua, opts.ContentType, opts.Body, opts.ExtraHeaders, profile)
 	if err != nil {
 		return res, err
 	}
@@ -727,9 +777,9 @@ func (f *Fetcher) Do(rawURL string, tracker app.TrackerSettings, opts FetchOptio
 	if mode != "flaresolverr" && isCloudflareChallenge(res.Body) {
 		markDomainCF(domain)
 		if method == http.MethodGet {
-			return f.fetchViaFlare(rawURL, cookie, opts.ExtraHeaders, profile)
+			return f.fetchViaFlare(ctx, rawURL, cookie, opts.ExtraHeaders, profile)
 		}
-		flareCookie, flareUA := f.GetFlareCookies(rawURL)
+		flareCookie, flareUA := f.GetFlareCookiesContext(ctx, rawURL)
 		if flareCookie != "" {
 			cookie = mergeCookies(flareCookie, cookie)
 		}
@@ -740,7 +790,7 @@ func (f *Fetcher) Do(rawURL string, tracker app.TrackerSettings, opts FetchOptio
 		if strings.TrimSpace(retryUA) == "" {
 			retryUA = defaultUserAgent
 		}
-		return f.doHTTP(method, rawURL, cookie, retryUA, opts.ContentType, opts.Body, opts.ExtraHeaders, profile)
+		return f.doHTTPContext(ctx, method, rawURL, cookie, retryUA, opts.ContentType, opts.Body, opts.ExtraHeaders, profile)
 	}
 	if mode != "flaresolverr" {
 		noteNonCFBlock(domain, rawURL, res.StatusCode)
@@ -755,6 +805,11 @@ func (f *Fetcher) Do(rawURL string, tracker app.TrackerSettings, opts FetchOptio
 // rather than net/http — fhttp is what lets the ClientHello and the HTTP/2
 // header order look like Chrome's.
 func (f *Fetcher) doHTTP(method, rawURL, cookie, userAgent, contentType string, body []byte, extraHeaders map[string]string, profile FetchProfile) (*FetchResult, error) {
+	return f.doHTTPContext(context.Background(), method, rawURL, cookie, userAgent, contentType, body, extraHeaders, profile)
+}
+
+func (f *Fetcher) doHTTPContext(ctx context.Context, method, rawURL, cookie, userAgent, contentType string, body []byte, extraHeaders map[string]string, profile FetchProfile) (*FetchResult, error) {
+	ctx = ensureContext(ctx)
 	if strings.TrimSpace(method) == "" {
 		method = http.MethodGet
 	}
@@ -766,7 +821,7 @@ func (f *Fetcher) doHTTP(method, rawURL, cookie, userAgent, contentType string, 
 	if len(body) > 0 {
 		bodyReader = bytes.NewReader(body)
 	}
-	req, err := fhttp.NewRequest(method, rawURL, bodyReader)
+	req, err := fhttp.NewRequestWithContext(ctx, method, rawURL, bodyReader)
 	if err != nil {
 		return nil, err
 	}
@@ -804,7 +859,7 @@ func (f *Fetcher) doHTTP(method, rawURL, cookie, userAgent, contentType string, 
 		defer rc.Close()
 		respBody = rc
 	}
-	data, err := io.ReadAll(io.LimitReader(respBody, 5<<20))
+	data, err := readLimitedBody(respBody, 5<<20, "response body")
 	if err != nil {
 		return nil, err
 	}
@@ -823,7 +878,8 @@ func (f *Fetcher) doHTTP(method, rawURL, cookie, userAgent, contentType string, 
 //     URLs that automation can't pass)
 //  4. Use the resulting cookies to fetch the actual deep URL
 //  5. Cache cookies for subsequent requests
-func (f *Fetcher) fetchViaFlare(rawURL, cookie string, extraHeaders map[string]string, profile FetchProfile) (*FetchResult, error) {
+func (f *Fetcher) fetchViaFlare(ctx context.Context, rawURL, cookie string, extraHeaders map[string]string, profile FetchProfile) (*FetchResult, error) {
+	ctx = ensureContext(ctx)
 	domain := extractDomain(rawURL)
 	httpCookiesFailed := false
 
@@ -836,7 +892,7 @@ func (f *Fetcher) fetchViaFlare(rawURL, cookie string, extraHeaders map[string]s
 			sessionWasValid = true
 			httpCookiesFailed = true
 		} else {
-			res, err := f.fetchWithCookies(rawURL, cookie, sess, extraHeaders, profile)
+			res, err := f.fetchWithCookiesContext(ctx, rawURL, cookie, sess, extraHeaders, profile)
 			// CF re-challenge returns 200 with challenge HTML — status-only
 			// check is not enough, inspect the body too.
 			if err == nil && res.StatusCode != 403 && !isCloudflareChallenge(res.Body) {
@@ -912,7 +968,7 @@ func (f *Fetcher) fetchViaFlare(rawURL, cookie string, extraHeaders map[string]s
 		// No cached flare session, and the last probe within flareProbeTTL
 		// did NOT see a challenge — probe again. Skips the wasted probe on
 		// still-protected sites where we already know CF is up.
-		if probe, err := f.doHTTP(http.MethodGet, rawURL, cookie, defaultUserAgent, "", nil, extraHeaders, profile); err == nil {
+		if probe, err := f.doHTTPContext(ctx, http.MethodGet, rawURL, cookie, defaultUserAgent, "", nil, extraHeaders, profile); err == nil {
 			if probe.StatusCode != 403 && !isCloudflareChallenge(probe.Body) {
 				// CF appears inactive — skip the Chrome solve, use direct body.
 				clearChallengeSeen(domain)
@@ -929,9 +985,12 @@ func (f *Fetcher) fetchViaFlare(rawURL, cookie string, extraHeaders map[string]s
 	// Solve via flaresolverr-go browser. For non-binary URLs the browser
 	// navigates to rawURL itself, so its rendered Response is the page we
 	// actually want — use it directly when available.
-	sess, direct, err := f.solveFlare(rawURL, domain, cookie, httpCookiesFailed, sessionWasValid)
+	sess, direct, err := f.solveFlare(ctx, rawURL, domain, cookie, httpCookiesFailed, sessionWasValid)
 	if err != nil {
 		log.Printf("flaresolverr: solve failed for %s: %v", domain, err)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		// No doHTTP fallback: fetchmode=flaresolverr means the site is CF-gated,
 		// a plain HTTP request is guaranteed to return 403 + challenge page and
 		// just wastes a request. Return 503 so parsers' retry logic can kick in.
@@ -945,7 +1004,7 @@ func (f *Fetcher) fetchViaFlare(rawURL, cookie string, extraHeaders map[string]s
 	// Retry via cookies. If that still returns challenge, fall back to the
 	// browser-rendered body (even if direct == nil above, because e.g. the
 	// binary-download redirect stripped it).
-	res, err := f.fetchWithCookies(rawURL, cookie, sess, extraHeaders, profile)
+	res, err := f.fetchWithCookiesContext(ctx, rawURL, cookie, sess, extraHeaders, profile)
 	if err == nil && res.StatusCode != 403 && !isCloudflareChallenge(res.Body) {
 		return res, nil
 	}
@@ -1045,6 +1104,10 @@ func LooksLikeCFChallenge(body []byte) bool {
 // Pass the UA that was used by the browser during solve so CF sees a consistent
 // (cookie, UA) pair. Mismatch invalidates cf_clearance and triggers a re-challenge.
 func (f *Fetcher) fetchWithCookies(rawURL, cookie string, sess *flareSession, extraHeaders map[string]string, profile FetchProfile) (*FetchResult, error) {
+	return f.fetchWithCookiesContext(context.Background(), rawURL, cookie, sess, extraHeaders, profile)
+}
+
+func (f *Fetcher) fetchWithCookiesContext(ctx context.Context, rawURL, cookie string, sess *flareSession, extraHeaders map[string]string, profile FetchProfile) (*FetchResult, error) {
 	// Caller's cookie carries the login PHPSESSID and must win over the
 	// browser's guest session captured during solve — but only for *auth*
 	// cookies. For CF-managed ones the live session is the authority, so they
@@ -1064,7 +1127,7 @@ func (f *Fetcher) fetchWithCookies(rawURL, cookie string, sess *flareSession, ex
 	if ua == "" {
 		ua = defaultUserAgent
 	}
-	res, err := f.doHTTP(http.MethodGet, rawURL, merged, ua, "", nil, extraHeaders, profile)
+	res, err := f.doHTTPContext(ctx, http.MethodGet, rawURL, merged, ua, "", nil, extraHeaders, profile)
 
 	// The session's clearance is not always the replayable one. Each browser
 	// render refreshes the cached session with the browser's current cookies,
@@ -1249,6 +1312,33 @@ func (f *Fetcher) clearFlareSession(domain string) {
 	deleteFlareSession(domain)
 }
 
+// callFlareV1 is the single guarded path to the external solver: it treats a
+// transport error, a nil envelope, a non-ok status and a missing solution the
+// same way at every call site instead of letting a nil response panic one of
+// them.
+func callFlareV1(ctx context.Context, svc *byparrClient, req *V1Request) (*V1Response, error) {
+	if svc == nil {
+		return nil, errors.New("flaresolverr: client is not initialised")
+	}
+	resp, err := svc.V1(ctx, req)
+	if err != nil {
+		if resp != nil && strings.TrimSpace(resp.Message) != "" {
+			return nil, fmt.Errorf("flaresolverr: %w: %s", err, resp.Message)
+		}
+		return nil, fmt.Errorf("flaresolverr: %w", err)
+	}
+	if resp == nil {
+		return nil, errors.New("flaresolverr: empty response")
+	}
+	if resp.Status != "ok" {
+		return nil, fmt.Errorf("flaresolverr status=%s message=%s", resp.Status, resp.Message)
+	}
+	if resp.Solution == nil {
+		return nil, errors.New("flaresolverr: no solution returned")
+	}
+	return resp, nil
+}
+
 // solveFlare calls the shared flaresolverr-go service to solve CF challenge.
 // Returns cookies cached for future requests on this domain, and — when the
 // browser was pointed at rawURL itself (not redirected to the origin for a
@@ -1275,7 +1365,8 @@ func (f *Fetcher) clearFlareSession(domain string) {
 // sites whose cookies we can never replay from Go: every page then went
 // through the browser paying the full cold-solve wait, which is what made
 // rutracker take 11–17 s per page and eventually stall the browser outright.
-func (f *Fetcher) solveFlare(rawURL, domain, cookie string, forceRender, haveClearance bool) (*flareSession, *FetchResult, error) {
+func (f *Fetcher) solveFlare(parent context.Context, rawURL, domain, cookie string, forceRender, haveClearance bool) (*flareSession, *FetchResult, error) {
+	parent = ensureContext(parent)
 	if flareShutdown.Load() {
 		return nil, nil, fmt.Errorf("flaresolverr: service is shutting down")
 	}
@@ -1342,7 +1433,9 @@ func (f *Fetcher) solveFlare(rawURL, domain, cookie string, forceRender, haveCle
 
 	// MaxTimeout caps the service's solve time; the outer ctx must exceed it,
 	// or the client would abandon a solve the service is still working on.
-	ctx, cancel := context.WithTimeout(context.Background(), flareSolveTimeout())
+	// Deriving from the parent keeps caller cancellation and process shutdown
+	// working while still bounding the solve on its own.
+	ctx, cancel := context.WithTimeout(parent, flareSolveTimeout())
 	defer cancel()
 
 	// If the URL that triggered us is a binary attachment (.torrent, /download.php
@@ -1367,7 +1460,7 @@ func (f *Fetcher) solveFlare(rawURL, domain, cookie string, forceRender, haveCle
 		log.Printf("flaresolverr: handing %s session to the browser [%s]", domain, cookieNameList(send))
 	}
 
-	resp, _ := svc.V1(ctx, &V1Request{
+	resp, err := callFlareV1(ctx, svc, &V1Request{
 		Cmd:           "request.get",
 		URL:           solveURL,
 		MaxTimeout:    flareMaxTimeout(),
@@ -1375,14 +1468,9 @@ func (f *Fetcher) solveFlare(rawURL, domain, cookie string, forceRender, haveCle
 		Session:       browserID,
 		Cookies:       send,
 	})
-
-	if resp.Status != "ok" {
+	if err != nil {
 		markFlareFailure(domain)
-		return nil, nil, fmt.Errorf("flaresolverr status=%s message=%s", resp.Status, resp.Message)
-	}
-	if resp.Solution == nil {
-		markFlareFailure(domain)
-		return nil, nil, fmt.Errorf("flaresolverr: no solution returned")
+		return nil, nil, err
 	}
 	clearFlareFailure(domain)
 
@@ -1547,7 +1635,7 @@ func (f *Fetcher) PostViaBrowser(ctx context.Context, rawURL, postData, cookie s
 	solveCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 
-	resp, _ := svc.V1(solveCtx, &V1Request{
+	resp, err := callFlareV1(solveCtx, svc, &V1Request{
 		Cmd:           "request.post",
 		URL:           rawURL,
 		PostData:      postData,
@@ -1556,14 +1644,9 @@ func (f *Fetcher) PostViaBrowser(ctx context.Context, rawURL, postData, cookie s
 		Session:       flareSharedSessionID,
 		Cookies:       cookiesForBrowser(domain, cookie),
 	})
-
-	if resp.Status != "ok" {
+	if err != nil {
 		markFlareFailure(domain)
-		return "", "", fmt.Errorf("flaresolverr status=%s message=%s", resp.Status, resp.Message)
-	}
-	if resp.Solution == nil {
-		markFlareFailure(domain)
-		return "", "", fmt.Errorf("flaresolverr: no solution returned")
+		return "", "", err
 	}
 
 	parts := make([]string, 0, len(resp.Solution.Cookies))
@@ -1619,21 +1702,16 @@ func (f *Fetcher) SolveForLogin(ctx context.Context, rawURL string) (cookies, us
 	solveCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 
-	resp, _ := svc.V1(solveCtx, &V1Request{
+	resp, err := callFlareV1(solveCtx, svc, &V1Request{
 		Cmd:           "request.get",
 		URL:           rawURL,
 		MaxTimeout:    flareMaxTimeout(),
 		WaitInSeconds: 12,
 		Session:       browserID,
 	})
-
-	if resp.Status != "ok" {
+	if err != nil {
 		markFlareFailure(domain)
-		return "", "", "", "", fmt.Errorf("flaresolverr status=%s message=%s", resp.Status, resp.Message)
-	}
-	if resp.Solution == nil {
-		markFlareFailure(domain)
-		return "", "", "", "", fmt.Errorf("flaresolverr: no solution returned")
+		return "", "", "", "", err
 	}
 
 	parts := make([]string, 0, len(resp.Solution.Cookies))
@@ -1714,7 +1792,7 @@ func (f *Fetcher) LoginViaFlare(ctx context.Context, rawURL, postData string) (c
 	postCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 
-	resp, _ := svc.V1(postCtx, &V1Request{
+	resp, err := callFlareV1(postCtx, svc, &V1Request{
 		Cmd:           "request.post",
 		URL:           rawURL,
 		PostData:      postData,
@@ -1722,14 +1800,9 @@ func (f *Fetcher) LoginViaFlare(ctx context.Context, rawURL, postData string) (c
 		WaitInSeconds: 3,
 		Session:       browserID,
 	})
-
-	if resp.Status != "ok" {
+	if err != nil {
 		markFlareFailure(domain)
-		return "", "", "", fmt.Errorf("flaresolverr status=%s message=%s", resp.Status, resp.Message)
-	}
-	if resp.Solution == nil {
-		markFlareFailure(domain)
-		return "", "", "", fmt.Errorf("flaresolverr: no solution returned")
+		return "", "", "", err
 	}
 
 	cookieParts := make([]string, 0, len(resp.Solution.Cookies))
@@ -1758,7 +1831,7 @@ func (f *Fetcher) LoginViaFlare(ctx context.Context, rawURL, postData string) (c
 		}
 		log.Printf("flaresolverr: post returned 0 cookies, probing %s for auth jar", origin)
 		probeCtx, cancel2 := context.WithTimeout(ctx, 90*time.Second)
-		resp2, _ := svc.V1(probeCtx, &V1Request{
+		resp2, probeErr := callFlareV1(probeCtx, svc, &V1Request{
 			Cmd:           "request.get",
 			URL:           origin,
 			MaxTimeout:    flareMaxTimeout() / 2,
@@ -1766,7 +1839,9 @@ func (f *Fetcher) LoginViaFlare(ctx context.Context, rawURL, postData string) (c
 			Session:       browserID,
 		})
 		cancel2()
-		if resp2.Status == "ok" && resp2.Solution != nil {
+		if probeErr != nil {
+			log.Printf("flaresolverr: post follow-up probe %s failed: %v", domain, probeErr)
+		} else {
 			parts2 := make([]string, 0, len(resp2.Solution.Cookies))
 			for _, c := range resp2.Solution.Cookies {
 				parts2 = append(parts2, c.Name+"="+c.Value)

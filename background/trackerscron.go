@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"jacorange/internal/atomicfile"
 	"jacorange/storage"
 )
 
@@ -93,7 +94,7 @@ func RunTrackersCronOnce(ctx context.Context, db storage.Store, dataDir string) 
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dataDir, "trackers.txt"), []byte(strings.Join(list, "\n")), 0o644)
+	return atomicfile.Write(filepath.Join(dataDir, "trackers.txt"), []byte(strings.Join(list, "\n")), 0o644)
 }
 
 func checkTrackerWith(ctx context.Context, client *http.Client, tracker string) bool {

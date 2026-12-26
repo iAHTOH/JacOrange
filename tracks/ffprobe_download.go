@@ -24,6 +24,20 @@ import (
 
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ulikunitz/xz"
+
+	"jacorange/internal/atomicfile"
+)
+
+// Hard limits for the download path. The static builds are large but bounded:
+// refusing an oversized archive, binary, signature or sidecar keeps a
+// compromised/misconfigured upstream from filling memory or disk.
+const (
+	maxFFprobeArchiveBytes   = 128 << 20
+	maxFFprobeBinaryBytes    = 128 << 20
+	maxFFprobeSignatureBytes = 64 << 10
+	maxFFprobeSidecarBytes   = 4096
+	maxFFprobeInfoBytes      = 64 << 10
+	maxFFprobeArchiveEntries = 10000
 )
 
 // evermeetSigningKey is the GPG public key used by evermeet.cx to sign their
@@ -218,11 +232,11 @@ func downloadFFprobe(art ffprobeArtifact, dest string) error {
 	case art.PGPSigURL != "":
 		// Fetch the archive without on-the-fly hashing — we need the bytes
 		// for OpenPGP detached-signature verification.
-		buf, err = fetchURL(ctx, art.URL)
+		buf, err = fetchURLWithLimit(ctx, art.URL, maxFFprobeArchiveBytes)
 		if err != nil {
 			return err
 		}
-		sig, err := fetchURL(ctx, art.PGPSigURL)
+		sig, err := fetchURLWithLimit(ctx, art.PGPSigURL, maxFFprobeSignatureBytes)
 		if err != nil {
 			return fmt.Errorf("fetch signature from %s: %w", art.PGPSigURL, err)
 		}
@@ -292,7 +306,7 @@ func resolveEvermeetLatest(ctx context.Context) (evermeetReleaseInfo, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return evermeetReleaseInfo{}, fmt.Errorf("status %d from %s", resp.StatusCode, infoURL)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	body, err := readFFprobeLimited(resp.Body, maxFFprobeInfoBytes, "evermeet info")
 	if err != nil {
 		return evermeetReleaseInfo{}, err
 	}
@@ -343,8 +357,13 @@ func verifyPGPSignature(archive, sig []byte) error {
 	return nil
 }
 
-// fetchURL downloads the URL into memory.
+// fetchURL downloads the URL into memory with the default archive limit.
 func fetchURL(ctx context.Context, url string) ([]byte, error) {
+	return fetchURLWithLimit(ctx, url, maxFFprobeArchiveBytes)
+}
+
+// fetchURLWithLimit downloads the URL into memory with a hard size limit.
+func fetchURLWithLimit(ctx context.Context, url string, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, err
@@ -357,7 +376,21 @@ func fetchURL(ctx context.Context, url string) ([]byte, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("status %d from %s", resp.StatusCode, url)
 	}
-	return io.ReadAll(resp.Body)
+	if resp.ContentLength > limit {
+		return nil, fmt.Errorf("%s: content length %d exceeds the %d-byte limit", url, resp.ContentLength, limit)
+	}
+	return readFFprobeLimited(resp.Body, limit, url)
+}
+
+func readFFprobeLimited(r io.Reader, limit int64, what string) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("%s exceeds the %d-byte limit", what, limit)
+	}
+	return b, nil
 }
 
 // fetchSidecarHex downloads a checksum sidecar and pulls the first hex digest
@@ -376,7 +409,7 @@ func fetchSidecarHex(ctx context.Context, url string) (string, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("status %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	body, err := readFFprobeLimited(resp.Body, maxFFprobeSidecarBytes, "checksum sidecar")
 	if err != nil {
 		return "", err
 	}
@@ -418,7 +451,10 @@ func fetchAndHash(ctx context.Context, url, kind string) ([]byte, string, error)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, "", fmt.Errorf("status %d from %s", resp.StatusCode, url)
 	}
-	buf, err := io.ReadAll(io.TeeReader(resp.Body, h))
+	if resp.ContentLength > maxFFprobeArchiveBytes {
+		return nil, "", fmt.Errorf("%s: content length %d exceeds the %d-byte limit", url, resp.ContentLength, maxFFprobeArchiveBytes)
+	}
+	buf, err := readFFprobeLimited(io.TeeReader(resp.Body, h), maxFFprobeArchiveBytes, url)
 	if err != nil {
 		return nil, "", fmt.Errorf("read body: %w", err)
 	}
@@ -435,6 +471,7 @@ func extractFromTarXZ(archive []byte, binName, dest string) error {
 		return fmt.Errorf("xz: %w", err)
 	}
 	tr := tar.NewReader(xr)
+	entries := 0
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -443,13 +480,20 @@ func extractFromTarXZ(archive []byte, binName, dest string) error {
 		if err != nil {
 			return fmt.Errorf("tar: %w", err)
 		}
+		entries++
+		if entries > maxFFprobeArchiveEntries {
+			return fmt.Errorf("tar archive has more than %d entries", maxFFprobeArchiveEntries)
+		}
 		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
 		if path.Base(hdr.Name) != binName {
 			continue
 		}
-		return writeStreamTo(dest, tr)
+		if hdr.Size < 0 || hdr.Size > maxFFprobeBinaryBytes {
+			return fmt.Errorf("%s: declared size %d exceeds the %d-byte limit", hdr.Name, hdr.Size, maxFFprobeBinaryBytes)
+		}
+		return writeStreamToLimit(dest, tr, maxFFprobeBinaryBytes)
 	}
 }
 
@@ -460,6 +504,9 @@ func extractFromZip(archive []byte, binName, dest string) error {
 	if err != nil {
 		return fmt.Errorf("zip: %w", err)
 	}
+	if len(zr.File) > maxFFprobeArchiveEntries {
+		return fmt.Errorf("zip archive has more than %d entries", maxFFprobeArchiveEntries)
+	}
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
@@ -467,23 +514,31 @@ func extractFromZip(archive []byte, binName, dest string) error {
 		if path.Base(f.Name) != binName {
 			continue
 		}
+		if f.UncompressedSize64 > maxFFprobeBinaryBytes {
+			return fmt.Errorf("%s: uncompressed size %d exceeds the %d-byte limit", f.Name, f.UncompressedSize64, maxFFprobeBinaryBytes)
+		}
 		rc, err := f.Open()
 		if err != nil {
 			return err
 		}
-		defer rc.Close()
-		return writeStreamTo(dest, rc)
+		werr := writeStreamToLimit(dest, rc, maxFFprobeBinaryBytes)
+		_ = rc.Close()
+		return werr
 	}
 	return fmt.Errorf("file %q not found in archive", binName)
 }
 
+// writeStreamTo writes at most the default binary limit.
 func writeStreamTo(dest string, src io.Reader) error {
-	out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	return writeStreamToLimit(dest, src, maxFFprobeBinaryBytes)
+}
+
+func writeStreamToLimit(dest string, src io.Reader, limit int64) error {
+	data, err := readFFprobeLimited(src, limit, "extracted ffprobe")
 	if err != nil {
 		return err
 	}
-	defer out.Close()
-	if _, err := io.Copy(out, src); err != nil {
+	if err := atomicfile.Write(dest, data, 0o644); err != nil {
 		return err
 	}
 	return nil
