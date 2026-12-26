@@ -368,3 +368,55 @@ func TestPGDBPeers(t *testing.T) {
 		t.Fatalf("peers after delete = %d", len(left))
 	}
 }
+
+func TestPGDBPeersExcludeExpired(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	if _, err := db.pool.Exec(ctx, `DELETE FROM p2p_peers`); err != nil {
+		t.Fatalf("clean peers: %v", err)
+	}
+	now := time.Now().UTC()
+	valid := p2p.Peer{Addr: "1.2.3.4:9117", Name: "valid", Seq: 2,
+		LastSeen: now, ValidUntil: now.Add(time.Hour), Active: true, TrustLevel: 1}
+	expired := p2p.Peer{Addr: "5.6.7.8:9117", Name: "expired", Seq: 2,
+		LastSeen: now, ValidUntil: now.Add(-time.Hour), Active: true, TrustLevel: 1}
+	copy(valid.PublicKey[:], []byte("11111111111111111111111111111111"))
+	copy(expired.PublicKey[:], []byte("22222222222222222222222222222222"))
+	if err := db.UpsertPeer(valid); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertPeer(expired); err != nil {
+		t.Fatal(err)
+	}
+	peers, err := db.Peers(10)
+	if err != nil {
+		t.Fatalf("Peers: %v", err)
+	}
+	if len(peers) != 1 || peers[0].Name != "valid" {
+		t.Fatalf("Peers = %+v, want only the valid peer", peers)
+	}
+}
+
+func TestPGDBUpsertRecordsBatch(t *testing.T) {
+	db := newTestDB(t)
+	rec1 := sampleP2PRecord(t)
+	rec2 := sampleP2PRecord(t)
+	h2 := decodeBtih(t, "FEDCBA9876543210FEDCBA9876543210FEDCBA98")
+	rec2.Btih = h2
+	rec2.Title = "Другой"
+	rec2.Magnet = ""
+	res, err := db.UpsertRecords([]p2p.Record{rec1, rec2})
+	if err != nil {
+		t.Fatalf("UpsertRecords batch: %v", err)
+	}
+	if res.Inserted != 2 {
+		t.Fatalf("inserted = %d, want 2", res.Inserted)
+	}
+	var rows int
+	if err := db.pool.QueryRow(context.Background(), `SELECT count(*) FROM torrents`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 2 {
+		t.Fatalf("rows = %d, want 2", rows)
+	}
+}

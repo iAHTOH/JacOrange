@@ -22,6 +22,7 @@ import (
 	"jacorange/app"
 	"jacorange/core"
 	"jacorange/internal/atomicfile"
+	"jacorange/internal/convert"
 	"jacorange/storage"
 )
 
@@ -890,18 +891,7 @@ func fileTime(t storage.TorrentDetails) time.Time {
 	return time.Now()
 }
 
-func asString(v any) string {
-	switch x := v.(type) {
-	case string:
-		return x
-	case fmt.Stringer:
-		return x.String()
-	case nil:
-		return ""
-	default:
-		return fmt.Sprint(v)
-	}
-}
+func asString(v any) string { return convert.String(v) }
 
 func isDisabled(list []string, name string) bool {
 	for _, v := range list {

@@ -2,12 +2,13 @@ package pgdb
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 	"time"
 
 	"jacorange/core"
 	"jacorange/storage"
+
+	"jacorange/internal/convert"
 )
 
 // rowColumns is the SELECT/INSERT column order used everywhere in this
@@ -32,27 +33,29 @@ INSERT INTO torrents (` + rowColumns + `)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,
         coalesce($23::bigint, nextval('torrents_seq_id_seq')))
 ON CONFLICT (url) DO UPDATE SET
-	id             = EXCLUDED.id,
-	tracker        = EXCLUDED.tracker,
-	title          = EXCLUDED.title,
-	original_title = EXCLUDED.original_title,
-	relased        = EXCLUDED.relased,
-	size           = EXCLUDED.size,
-	create_time    = GREATEST(torrents.create_time, EXCLUDED.create_time),
-	update_time    = GREATEST(torrents.update_time, EXCLUDED.update_time),
-	sid            = EXCLUDED.sid,
-	pir            = EXCLUDED.pir,
-	magnet         = EXCLUDED.magnet,
-	videotype      = EXCLUDED.videotype,
-	quality        = EXCLUDED.quality,
-	voices         = EXCLUDED.voices,
-	seasons        = EXCLUDED.seasons,
-	kp_id          = EXCLUDED.kp_id,
-	imdb_id        = EXCLUDED.imdb_id,
-	types          = EXCLUDED.types,
-	raw_meta       = EXCLUDED.raw_meta,
-	bucket_key     = EXCLUDED.bucket_key,
-	btih           = EXCLUDED.btih,
+	id             = CASE WHEN torrents.id IS DISTINCT FROM EXCLUDED.id THEN EXCLUDED.id ELSE torrents.id END,
+	tracker        = CASE WHEN torrents.tracker IS DISTINCT FROM EXCLUDED.tracker THEN EXCLUDED.tracker ELSE torrents.tracker END,
+	title          = CASE WHEN torrents.title IS DISTINCT FROM EXCLUDED.title THEN EXCLUDED.title ELSE torrents.title END,
+	original_title = CASE WHEN torrents.original_title IS DISTINCT FROM EXCLUDED.original_title THEN EXCLUDED.original_title ELSE torrents.original_title END,
+	relased        = CASE WHEN torrents.relased IS DISTINCT FROM EXCLUDED.relased THEN EXCLUDED.relased ELSE torrents.relased END,
+	size           = CASE WHEN torrents.size IS DISTINCT FROM EXCLUDED.size THEN EXCLUDED.size ELSE torrents.size END,
+	create_time    = CASE WHEN GREATEST(torrents.create_time, EXCLUDED.create_time) IS DISTINCT FROM torrents.create_time
+	                      THEN GREATEST(torrents.create_time, EXCLUDED.create_time) ELSE torrents.create_time END,
+	update_time    = CASE WHEN GREATEST(torrents.update_time, EXCLUDED.update_time) IS DISTINCT FROM torrents.update_time
+	                      THEN GREATEST(torrents.update_time, EXCLUDED.update_time) ELSE torrents.update_time END,
+	sid            = CASE WHEN torrents.sid IS DISTINCT FROM EXCLUDED.sid THEN EXCLUDED.sid ELSE torrents.sid END,
+	pir            = CASE WHEN torrents.pir IS DISTINCT FROM EXCLUDED.pir THEN EXCLUDED.pir ELSE torrents.pir END,
+	magnet         = CASE WHEN torrents.magnet IS DISTINCT FROM EXCLUDED.magnet THEN EXCLUDED.magnet ELSE torrents.magnet END,
+	videotype      = CASE WHEN torrents.videotype IS DISTINCT FROM EXCLUDED.videotype THEN EXCLUDED.videotype ELSE torrents.videotype END,
+	quality        = CASE WHEN torrents.quality IS DISTINCT FROM EXCLUDED.quality THEN EXCLUDED.quality ELSE torrents.quality END,
+	voices         = CASE WHEN torrents.voices IS DISTINCT FROM EXCLUDED.voices THEN EXCLUDED.voices ELSE torrents.voices END,
+	seasons        = CASE WHEN torrents.seasons IS DISTINCT FROM EXCLUDED.seasons THEN EXCLUDED.seasons ELSE torrents.seasons END,
+	kp_id          = CASE WHEN torrents.kp_id IS DISTINCT FROM EXCLUDED.kp_id THEN EXCLUDED.kp_id ELSE torrents.kp_id END,
+	imdb_id        = CASE WHEN torrents.imdb_id IS DISTINCT FROM EXCLUDED.imdb_id THEN EXCLUDED.imdb_id ELSE torrents.imdb_id END,
+	types          = CASE WHEN torrents.types IS DISTINCT FROM EXCLUDED.types THEN EXCLUDED.types ELSE torrents.types END,
+	raw_meta       = CASE WHEN torrents.raw_meta IS DISTINCT FROM EXCLUDED.raw_meta THEN EXCLUDED.raw_meta ELSE torrents.raw_meta END,
+	bucket_key     = CASE WHEN torrents.bucket_key IS DISTINCT FROM EXCLUDED.bucket_key THEN EXCLUDED.bucket_key ELSE torrents.bucket_key END,
+	btih           = CASE WHEN torrents.btih IS DISTINCT FROM EXCLUDED.btih THEN EXCLUDED.btih ELSE torrents.btih END,
 	seq_id         = CASE WHEN (torrents.tracker, torrents.bucket_key, torrents.title,
 	                            torrents.original_title, torrents.relased, torrents.size,
 	                            torrents.magnet, torrents.videotype, torrents.quality,
@@ -339,154 +342,17 @@ func bucketKeyParts(key string) (string, string) {
 // []any). These helpers accept both so the conversion never depends on where
 // the record came from.
 
-func asString(v any) string {
-	switch x := v.(type) {
-	case string:
-		return strings.TrimSpace(x)
-	case nil:
-		return ""
-	case float64:
-		if x == float64(int64(x)) {
-			return fmt.Sprintf("%d", int64(x))
-		}
-		return fmt.Sprintf("%v", x)
-	case int:
-		return fmt.Sprintf("%d", x)
-	case int64:
-		return fmt.Sprintf("%d", x)
-	case bool:
-		if x {
-			return "true"
-		}
-		return "false"
-	default:
-		return ""
-	}
-}
+func asString(v any) string { return convert.StringTrim(v) }
 
-func asInt(v any) int {
-	switch x := v.(type) {
-	case int:
-		return x
-	case int32:
-		return int(x)
-	case int64:
-		return int(x)
-	case float64:
-		return int(x)
-	case json.Number:
-		n, _ := x.Int64()
-		return int(n)
-	case string:
-		return atoi(x)
-	default:
-		return 0
-	}
-}
+func asInt(v any) int { return convert.Int(v) }
 
-func asInt64(v any) int64 {
-	switch x := v.(type) {
-	case int:
-		return int64(x)
-	case int32:
-		return int64(x)
-	case int64:
-		return x
-	case float64:
-		return int64(x)
-	case json.Number:
-		n, _ := x.Int64()
-		return n
-	case string:
-		return int64(atoi(x))
-	default:
-		return 0
-	}
-}
+func asInt64(v any) int64 { return convert.Int64(v) }
 
-func atoi(s string) int {
-	s = strings.TrimSpace(s)
-	n := 0
-	neg := false
-	for i, c := range s {
-		if i == 0 && (c == '-' || c == '+') {
-			neg = c == '-'
-			continue
-		}
-		if c < '0' || c > '9' {
-			break
-		}
-		n = n*10 + int(c-'0')
-	}
-	if neg {
-		return -n
-	}
-	return n
-}
+func atoi(s string) int { return convert.Atoi(s) }
 
-func asStringSlice(v any) []string {
-	switch x := v.(type) {
-	case []string:
-		return x
-	case []any:
-		out := make([]string, 0, len(x))
-		for _, it := range x {
-			if s, ok := it.(string); ok {
-				if s = strings.TrimSpace(s); s != "" {
-					out = append(out, s)
-				}
-			}
-		}
-		return out
-	case string:
-		if strings.TrimSpace(x) == "" {
-			return nil
-		}
-		parts := strings.Split(x, ",")
-		out := make([]string, 0, len(parts))
-		for _, p := range parts {
-			if p = strings.TrimSpace(p); p != "" {
-				out = append(out, p)
-			}
-		}
-		return out
-	default:
-		return nil
-	}
-}
+func asStringSlice(v any) []string { return convert.StringSlice(v) }
 
-func asIntSlice(v any) []int {
-	switch x := v.(type) {
-	case []int:
-		return x
-	case []int32:
-		out := make([]int, 0, len(x))
-		for _, it := range x {
-			out = append(out, int(it))
-		}
-		return out
-	case []any:
-		out := make([]int, 0, len(x))
-		for _, it := range x {
-			out = append(out, asInt(it))
-		}
-		return out
-	case string:
-		if strings.TrimSpace(x) == "" {
-			return nil
-		}
-		parts := strings.Split(x, ",")
-		out := make([]int, 0, len(parts))
-		for _, p := range parts {
-			if p = strings.TrimSpace(p); p != "" {
-				out = append(out, atoi(p))
-			}
-		}
-		return out
-	default:
-		return nil
-	}
-}
+func asIntSlice(v any) []int { return convert.IntSlice(v) }
 
 // parseTimeValue reads a timestamp out of a record field. Records store times
 // as RFC3339 strings.

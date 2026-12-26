@@ -21,6 +21,7 @@ import (
 	"jacorange/app"
 	"jacorange/core"
 	"jacorange/internal/atomicfile"
+	"jacorange/internal/convert"
 	"jacorange/storage"
 )
 
@@ -700,18 +701,7 @@ func htmlDecode(s string) string {
 	return strings.NewReplacer("&amp;", "&", "&quot;", "\"", "&#39;", "'", "&lt;", "<", "&gt;", ">", "&nbsp;", " ").Replace(s)
 }
 
-func asString(v any) string {
-	if v == nil {
-		return ""
-	}
-	if s, ok := v.(string); ok {
-		return s
-	}
-	if v == nil {
-		return ""
-	}
-	return fmt.Sprint(v)
-}
+func asString(v any) string { return convert.String(v) }
 
 func (p *Parser) config() *app.Config {
 	if c := p.liveConfig.Load(); c != nil {

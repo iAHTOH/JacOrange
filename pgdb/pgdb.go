@@ -54,16 +54,24 @@ type DB struct {
 	// the table from growing.
 	keyShards [256]sync.Mutex
 
-	// master cache: bucket key → TorrentInfo, rebuilt lazily after a write.
-	masterMu    sync.RWMutex
-	master      map[string]storage.TorrentInfo
-	masterAt    time.Time
-	masterDirty bool
-
-	// ordered cache: same rows sorted by FileTime (sync cursor order).
-	orderedMu    sync.RWMutex
+	// index cache: bucket key → TorrentInfo plus the same rows sorted by
+	// FileTime (sync cursor order). One lock guards both caches and their
+	// generation counter so an invalidation racing a slow query can never be
+	// overwritten by the older snapshot.
+	indexMu      sync.Mutex
+	master       map[string]storage.TorrentInfo
+	masterAt     time.Time
+	masterDirty  bool
+	masterGen    uint64
+	masterLoader func() (map[string]storage.TorrentInfo, error) // test seam; nil = queryMaster
 	orderedCache []storage.MasterEntry
-	orderedDirty bool
+	orderedAt    time.Time
+	orderedGen   uint64
+
+	// migration state: any pg_trgm/GIN/ANALYZE failure is recorded instead of
+	// being swallowed, and surfaces through health/diagnostics.
+	migrationMu sync.RWMutex
+	migration   MigrationStatus
 
 	// peerHint returns the live P2P node's external address, or "" when the
 	// node is off. Set once at startup by main; nil is a valid "no node".
@@ -98,6 +106,16 @@ func Open(cfg app.Config, dataDir string) (*DB, error) {
 	if cfg.Postgres.MaxConns > 0 {
 		poolCfg.MaxConns = int32(cfg.Postgres.MaxConns)
 	}
+	// Keep one warm connection so the first request after an idle spell does
+	// not pay a TCP+TLS/auth handshake, and recycle connections on a bounded
+	// schedule so a PG failover or credential rotation is picked up.
+	poolCfg.MinConns = 1
+	if poolCfg.MaxConns < poolCfg.MinConns {
+		poolCfg.MinConns = poolCfg.MaxConns
+	}
+	poolCfg.MaxConnLifetime = time.Hour
+	poolCfg.MaxConnIdleTime = 30 * time.Minute
+	poolCfg.HealthCheckPeriod = time.Minute
 	pool, err := pgxpool.NewWithConfig(context.Background(), poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("pgdb: create PostgreSQL pool: %w", err)

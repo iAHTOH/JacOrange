@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"jacorange/internal/atomicfile"
+	"jacorange/internal/convert"
 	"jacorange/storage"
 )
 
@@ -132,13 +133,4 @@ func badTrackerURL(tracker string) bool {
 	return tracker == "" || strings.Contains(tracker, "[") || !strings.Contains(strings.ReplaceAll(tracker, "://", ""), ":") || strings.Contains(tracker, " ") || strings.Contains(tracker, "torrentsmd.eu") || nestedAnnounceRe.MatchString(tracker)
 }
 
-func asString(v any) string {
-	switch t := v.(type) {
-	case string:
-		return t
-	case nil:
-		return ""
-	default:
-		return fmt.Sprint(v)
-	}
-}
+func asString(v any) string { return convert.String(v) }

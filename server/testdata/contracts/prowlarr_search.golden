@@ -1,0 +1,86 @@
+[
+  {
+    "age": "<normalized>",
+    "ageHours": "<normalized>",
+    "ageMinutes": "<normalized>",
+    "categories": [
+      {
+        "id": 2000,
+        "name": "Movies",
+        "subCategories": []
+      }
+    ],
+    "commentUrl": "https://rutor.example/t/1",
+    "downloadUrl": "magnet:?xt=urn:btih:1111111111111111111111111111111111111111&dn=Matrix",
+    "ffprobe": null,
+    "guid": "1111111111111111111111111111111111111111",
+    "indexer": "rutor",
+    "indexerId": 1,
+    "info": {
+      "name": "Matrix",
+      "originalname": "Matrix",
+      "quality": 1080,
+      "relased": 1999,
+      "seasons": null,
+      "sizeName": "2 GB",
+      "types": [
+        "movie"
+      ],
+      "videotype": "sdr",
+      "voices": null
+    },
+    "infoHash": "1111111111111111111111111111111111111111",
+    "infoUrl": "https://rutor.example/t/1",
+    "languages": null,
+    "leechers": 3,
+    "magnetUrl": "magnet:?xt=urn:btih:1111111111111111111111111111111111111111&dn=Matrix",
+    "protocol": "torrent",
+    "publishDate": "2026-03-04T05:06:07Z",
+    "seeders": 10,
+    "size": 2147483648,
+    "sortTitle": "Matrix (1999) 1080p BDRip",
+    "title": "Matrix (1999) 1080p BDRip"
+  },
+  {
+    "age": "<normalized>",
+    "ageHours": "<normalized>",
+    "ageMinutes": "<normalized>",
+    "categories": [
+      {
+        "id": 2000,
+        "name": "Movies",
+        "subCategories": []
+      }
+    ],
+    "commentUrl": "https://kinozal.example/t/2",
+    "downloadUrl": "magnet:?xt=urn:btih:2222222222222222222222222222222222222222&dn=Matrix",
+    "ffprobe": null,
+    "guid": "2222222222222222222222222222222222222222",
+    "indexer": "kinozal",
+    "indexerId": 1,
+    "info": {
+      "name": "Matrix",
+      "originalname": "Matrix",
+      "quality": 720,
+      "relased": 1999,
+      "seasons": null,
+      "sizeName": "1 GB",
+      "types": [
+        "movie"
+      ],
+      "videotype": "hdr",
+      "voices": null
+    },
+    "infoHash": "2222222222222222222222222222222222222222",
+    "infoUrl": "https://kinozal.example/t/2",
+    "languages": null,
+    "leechers": 1,
+    "magnetUrl": "magnet:?xt=urn:btih:2222222222222222222222222222222222222222&dn=Matrix",
+    "protocol": "torrent",
+    "publishDate": "2026-03-03T05:06:07Z",
+    "seeders": 5,
+    "size": 1073741824,
+    "sortTitle": "Matrix (1999) 720p HDR",
+    "title": "Matrix (1999) 720p HDR"
+  }
+]

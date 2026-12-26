@@ -21,6 +21,7 @@ import (
 	"jacorange/app"
 	"jacorange/core"
 	"jacorange/internal/atomicfile"
+	"jacorange/internal/convert"
 	"jacorange/storage"
 )
 
@@ -772,33 +773,9 @@ func atoi(s string) int {
 	return n
 }
 
-func asString(v any) string {
-	switch x := v.(type) {
-	case string:
-		return x
-	case nil:
-		return ""
-	default:
-		return fmt.Sprint(v)
-	}
-}
+func asString(v any) string { return convert.String(v) }
 
-func asInt(v any) int {
-	switch x := v.(type) {
-	case int:
-		return x
-	case int64:
-		return int(x)
-	case float64:
-		return int(x)
-	case string:
-		n, _ := strconv.Atoi(strings.TrimSpace(x))
-		return n
-	default:
-		n, _ := strconv.Atoi(strings.TrimSpace(fmt.Sprint(v)))
-		return n
-	}
-}
+func asInt(v any) int { return convert.Int(v) }
 
 // quickSearchURL is rutor's search page for a title. The path form
 // /search/<query> is the one the site's own search box submits.

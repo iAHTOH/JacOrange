@@ -2,19 +2,18 @@ package tracks
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math/rand"
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"jacorange/app"
+	"jacorange/internal/convert"
 	"jacorange/storage"
 )
 
@@ -345,33 +344,9 @@ func (m *Manager) RunLoop(ctx context.Context, typetask int) {
 	}
 }
 
-func toString(v any) string {
-	switch s := v.(type) {
-	case string:
-		return s
-	case nil:
-		return ""
-	default:
-		return fmt.Sprint(v)
-	}
-}
+func toString(v any) string { return convert.String(v) }
 
-func toInt(v any) int {
-	switch n := v.(type) {
-	case int:
-		return n
-	case float64:
-		return int(n)
-	case json.Number:
-		i, _ := n.Int64()
-		return int(i)
-	case string:
-		i, _ := strconv.Atoi(strings.TrimSpace(n))
-		return i
-	default:
-		return 0
-	}
-}
+func toInt(v any) int { return convert.Int(v) }
 
 func toStringSlice(v any) []string {
 	switch arr := v.(type) {
@@ -388,16 +363,4 @@ func toStringSlice(v any) []string {
 	}
 }
 
-func toTime(v any) time.Time {
-	switch t := v.(type) {
-	case time.Time:
-		return t
-	case string:
-		for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05.9999999Z07:00", "2006-01-02T15:04:05Z07:00", "2006-01-02T15:04:05"} {
-			if tt, err := time.Parse(layout, t); err == nil {
-				return tt
-			}
-		}
-	}
-	return time.Time{}
-}
+func toTime(v any) time.Time { return convert.Time(v) }

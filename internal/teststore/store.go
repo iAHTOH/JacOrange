@@ -13,6 +13,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
+	"jacorange/internal/convert"
 	"jacorange/search"
 	"jacorange/storage"
 )
@@ -114,6 +115,23 @@ func (s *Store) OpenRead(key string) (map[string]storage.TorrentDetails, error) 
 		return nil, os.ErrNotExist
 	}
 	return deepCopyBucket(b), nil
+}
+
+func (s *Store) OpenReadMany(ctx context.Context, keys []string) (map[string]map[string]storage.TorrentDetails, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	out := make(map[string]map[string]storage.TorrentDetails, len(keys))
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, key := range keys {
+		b, ok := s.buckets[key]
+		if !ok || len(b) == 0 {
+			continue
+		}
+		out[key] = deepCopyBucket(b)
+	}
+	return out, nil
 }
 
 func (s *Store) OpenReadNoCache(key string) (map[string]storage.TorrentDetails, error) {
@@ -335,19 +353,35 @@ func (s *Store) RemoveKeyFromMasterDb(key string) {
 }
 
 func (s *Store) Search(query, title, titleOriginal string, year, isSerial int) ([]storage.TorrentDetails, error) {
-	return search.SearchWith(s, query, title, titleOriginal, year, isSerial)
+	return s.SearchContext(context.Background(), query, title, titleOriginal, year, isSerial)
+}
+
+func (s *Store) SearchContext(ctx context.Context, query, title, titleOriginal string, year, isSerial int) ([]storage.TorrentDetails, error) {
+	return search.SearchWithContext(ctx, s, query, title, titleOriginal, year, isSerial)
 }
 
 func (s *Store) JackettSearch(p storage.SearchParams) (storage.JackettResult, error) {
-	return search.JackettSearchWith(s, p)
+	return s.JackettSearchContext(context.Background(), p)
+}
+
+func (s *Store) JackettSearchContext(ctx context.Context, p storage.SearchParams) (storage.JackettResult, error) {
+	return search.JackettSearchWithContext(ctx, s, p)
 }
 
 func (s *Store) TorrentsSearch(p storage.TorrentsParams) ([]storage.TorrentDetails, error) {
-	return search.TorrentsSearchWith(s, p)
+	return s.TorrentsSearchContext(context.Background(), p)
+}
+
+func (s *Store) TorrentsSearchContext(ctx context.Context, p storage.TorrentsParams) ([]storage.TorrentDetails, error) {
+	return search.TorrentsSearchWithContext(ctx, s, p)
 }
 
 func (s *Store) Qualitys(name, originalname, typ string, page, take int) (map[string]map[int]storage.QualityRowJSON, error) {
-	return search.QualitysWith(s, name, originalname, typ, page, take)
+	return s.QualitysContext(context.Background(), name, originalname, typ, page, take)
+}
+
+func (s *Store) QualitysContext(ctx context.Context, name, originalname, typ string, page, take int) (map[string]map[int]storage.QualityRowJSON, error) {
+	return search.QualitysWithContext(ctx, s, name, originalname, typ, page, take)
 }
 
 func magnetMatches(stored, target string) bool {
@@ -528,13 +562,4 @@ func (s *Store) StorageStats(ctx context.Context) (storage.StorageStats, error) 
 	}, nil
 }
 
-func asString(v any) string {
-	switch x := v.(type) {
-	case string:
-		return x
-	case nil:
-		return ""
-	default:
-		return fmt.Sprint(x)
-	}
-}
+func asString(v any) string { return convert.String(v) }

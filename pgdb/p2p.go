@@ -115,12 +115,19 @@ func (db *DB) FreshInfoHashes(limit int) ([][20]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	rows, err := db.pool.Query(ctx, `
-		SELECT btih
-		  FROM torrents
-		 WHERE btih IS NOT NULL
-		 GROUP BY btih
-		HAVING NOT bool_or(`+isPrivateExpr+`)
-		 ORDER BY max(seq_id) DESC
+		WITH latest AS (
+			SELECT DISTINCT ON (btih) btih, seq_id
+			  FROM torrents
+			 WHERE btih IS NOT NULL
+			 ORDER BY btih, seq_id DESC
+		)
+		SELECT l.btih
+		  FROM latest l
+		 WHERE NOT EXISTS (
+		       SELECT 1 FROM torrents p
+		        WHERE p.btih = l.btih AND `+isPrivateExpr+`
+		 )
+		 ORDER BY l.seq_id DESC
 		 LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
@@ -207,6 +214,7 @@ func (db *DB) Peers(limit int) ([]p2p.Peer, error) {
 	rows, err := db.pool.Query(ctx, `
 		SELECT public_key, addr, name, seq, last_seen, valid_until, active, trust_level
 		  FROM p2p_peers
+		 WHERE valid_until > now()
 		 ORDER BY last_seen DESC
 		 LIMIT $1`, limit)
 	if err != nil {
@@ -321,12 +329,13 @@ func (db *DB) UpsertRecords(recs []p2p.Record) (p2p.UpsertResult, error) {
 		queued++
 	}
 
+	existingByHash, err := rowsByBtihMany(ctx, tx, order)
+	if err != nil {
+		return res, err
+	}
 	for _, hash := range order {
 		rec := byHash[hash]
-		existing, err := rowsByBtih(ctx, tx, rec.Btih)
-		if err != nil {
-			return res, err
-		}
+		existing := existingByHash[hash]
 		if len(existing) == 0 {
 			queue(rowFromRecord(rec, now))
 			res.Inserted++
@@ -365,6 +374,38 @@ func (db *DB) UpsertRecords(recs []p2p.Record) (p2p.UpsertResult, error) {
 	}
 	db.invalidateMaster()
 	return res, nil
+}
+
+// rowsByBtihMany loads every posting of the given info-hashes in one query,
+// avoiding an N+1 round trip when a batch arrives from the spider/federation.
+func rowsByBtihMany(ctx context.Context, tx pgx.Tx, hashes [][20]byte) (map[[20]byte][]row, error) {
+	out := make(map[[20]byte][]row, len(hashes))
+	if len(hashes) == 0 {
+		return out, nil
+	}
+	rows, err := tx.Query(ctx,
+		`SELECT `+rowColumns+` FROM torrents WHERE btih = ANY($1) ORDER BY update_time NULLS LAST, url`,
+		hashBytes(hashes))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		r, err := scanRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		if len(r.Btih) != 20 {
+			continue
+		}
+		var key [20]byte
+		copy(key[:], r.Btih)
+		out[key] = append(out[key], r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // rowsByBtih loads every posting of one torrent.

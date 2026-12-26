@@ -16,6 +16,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
+	"jacorange/internal/convert"
 	"jacorange/storage"
 )
 
@@ -433,16 +434,7 @@ func firstNonEmpty(values ...string) string {
 	}
 	return ""
 }
-func asString(v any) string {
-	switch t := v.(type) {
-	case nil:
-		return ""
-	case string:
-		return t
-	default:
-		return fmt.Sprintf("%v", v)
-	}
-}
+func asString(v any) string { return convert.String(v) }
 func isDisabled(list []string, tracker string) bool {
 	for _, v := range list {
 		if strings.EqualFold(strings.TrimSpace(v), strings.TrimSpace(tracker)) {

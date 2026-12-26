@@ -1,11 +1,8 @@
 package server
 
 import (
-	"crypto/md5"
-	"encoding/hex"
 	"net/http"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -206,33 +203,15 @@ func prowlarrIsSerial(q map[string][]string) int {
 }
 
 func (s *Server) prowlarrRelease(src storage.TorrentDetails, rqnum, enrich bool) map[string]any {
-	t := s.enrichTorrentWithTracks(cloneMap(src))
+	rel := s.buildReleaseModel(src, rqnum, enrich)
+	t := rel.Torrent
 
-	title := asString(t["title"])
-	if title == "" {
-		title = "Unknown"
-	}
-	display := title
-	if enrich {
-		if voices := stringsFrom(t["voices"]); len(voices) > 0 {
-			display = title + " | [" + strings.Join(voices, " ") + "].rus"
-		}
-	}
-
-	magnet := asString(t["magnet"])
-	details := asString(normalizeDetailURL(t["url"]))
-	infoHash := infoHashFromMagnet(magnet)
-	guid := infoHash
-	if guid == "" {
-		sum := md5.Sum([]byte(display))
-		guid = hex.EncodeToString(sum[:])
-	}
-
-	published := recordTime(t, "createTime")
-	if published.IsZero() || published.Year() < 2000 {
-		published = time.Now()
-	}
-	published = published.UTC()
+	display := rel.Display
+	magnet := rel.Magnet
+	details := rel.Details
+	infoHash := rel.InfoHash
+	guid := rel.GUID
+	published := rel.Published
 	age := time.Since(published)
 	if age < 0 {
 		age = 0
@@ -250,7 +229,7 @@ func (s *Server) prowlarrRelease(src storage.TorrentDetails, rqnum, enrich bool)
 		download = details
 	}
 
-	indexer := asString(t["trackerName"])
+	indexer := rel.Tracker
 	if indexer == "" {
 		indexer = prowlarrIndexerName
 	}
@@ -260,7 +239,7 @@ func (s *Server) prowlarrRelease(src storage.TorrentDetails, rqnum, enrich bool)
 		"age":         int(age.Hours() / 24),
 		"ageHours":    age.Hours(),
 		"ageMinutes":  age.Minutes(),
-		"size":        int64(parseSize(t)),
+		"size":        rel.Size,
 		"indexerId":   prowlarrIndexerID,
 		"indexer":     indexer,
 		"title":       display,
@@ -270,11 +249,11 @@ func (s *Server) prowlarrRelease(src storage.TorrentDetails, rqnum, enrich bool)
 		"magnetUrl":   magnetURL,
 		"infoUrl":     infoURL,
 		"commentUrl":  infoURL,
-		"categories":  prowlarrCategories(t),
+		"categories":  prowlarrCategories(rel),
 		"protocol":    "torrent",
 		"infoHash":    emptyToNil(infoHash),
-		"seeders":     asInt(t["sid"]),
-		"leechers":    asInt(t["pir"]),
+		"seeders":     rel.Seeders,
+		"leechers":    rel.Leechers,
 		// The same three extensions the Jackett JSON endpoint carries, so a
 		// client that already reads those does not lose them by moving here.
 		"ffprobe":   nullableField(rqnum, t["ffprobe"]),
@@ -297,9 +276,8 @@ func (s *Server) prowlarrRelease(src storage.TorrentDetails, rqnum, enrich bool)
 	return row
 }
 
-func prowlarrCategories(t storage.TorrentDetails) []map[string]any {
-	ids, desc := categories(t)
-	sort.Ints(ids)
+func prowlarrCategories(rel releaseModel) []map[string]any {
+	ids, desc := rel.Categories, rel.CategoryDesc
 	out := make([]map[string]any, 0, len(ids)+1)
 	for _, id := range ids {
 		name := prowlarrCategoryNames[id]

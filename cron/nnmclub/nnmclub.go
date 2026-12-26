@@ -23,6 +23,7 @@ import (
 	"jacorange/app"
 	"jacorange/core"
 	"jacorange/internal/atomicfile"
+	"jacorange/internal/convert"
 	"jacorange/storage"
 )
 
@@ -1153,16 +1154,7 @@ func isDisabled(list []string, tracker string) bool {
 	}
 	return false
 }
-func asString(v any) string {
-	switch x := v.(type) {
-	case string:
-		return x
-	case nil:
-		return ""
-	default:
-		return fmt.Sprint(v)
-	}
-}
+func asString(v any) string { return convert.String(v) }
 func boolToInt(b bool) int {
 	if b {
 		return 1
@@ -1232,22 +1224,7 @@ func filterCloudflareCookies(cookies string) string {
 	return strings.Join(out, "; ")
 }
 
-func asInt(v any) int {
-	switch x := v.(type) {
-	case int:
-		return x
-	case int64:
-		return int(x)
-	case float64:
-		return int(x)
-	case string:
-		n, _ := strconv.Atoi(strings.TrimSpace(x))
-		return n
-	default:
-		n, _ := strconv.Atoi(strings.TrimSpace(fmt.Sprint(v)))
-		return n
-	}
-}
+func asInt(v any) int { return convert.Int(v) }
 
 // On-demand search (tracker.php?nm=), as opposed to the portal listing the
 // sweep walks. The two pages share neither the row markup nor the row fields:

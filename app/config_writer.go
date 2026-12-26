@@ -143,31 +143,13 @@ func MarshalYAML(cfg Config) string {
 	addKV(auth, "password_hash", scalarNode(cfg.Auth.PasswordHash))
 	addKV(root, "auth", auth)
 
-	// Trackers (same order as types.go)
-	addTrackerNode(root, "Rutor", cfg.Rutor)
-	addTrackerNode(root, "Megapeer", cfg.Megapeer)
-	addTrackerNode(root, "TorrentBy", cfg.TorrentBy)
-	addTrackerNode(root, "Kinozal", cfg.Kinozal)
-	addTrackerNode(root, "NNMClub", cfg.NNMClub)
-	addTrackerNode(root, "Bitru", cfg.Bitru)
-	addTrackerNode(root, "Toloka", cfg.Toloka)
-	addTrackerNode(root, "Mazepa", cfg.Mazepa)
-	addTrackerNode(root, "Rutracker", cfg.Rutracker)
-	addTrackerNode(root, "Selezen", cfg.Selezen)
-	addTrackerNode(root, "Lostfilm", cfg.Lostfilm)
-	addTrackerNode(root, "Animelayer", cfg.Animelayer)
-	addTrackerNode(root, "Anidub", cfg.Anidub)
-	addTrackerNode(root, "Aniliberty", cfg.Aniliberty)
-	addTrackerNode(root, "Knaben", cfg.Knaben)
-	addTrackerNode(root, "Anistar", cfg.Anistar)
-	addTrackerNode(root, "Anifilm", cfg.Anifilm)
-	addTrackerNode(root, "Leproduction", cfg.Leproduction)
-	addTrackerNode(root, "Korsars", cfg.Korsars)
-	addTrackerNode(root, "Ultradox", cfg.Ultradox)
-	addTrackerNode(root, "Viruseproject", cfg.Viruseproject)
-	addTrackerNode(root, "Anibelka", cfg.Anibelka)
-	addTrackerNode(root, "SubsPlease", cfg.SubsPlease)
-	addTrackerNode(root, "Rudub", cfg.Rudub)
+	// Trackers from the declarative parser registry.
+	for _, def := range ParserDefs() {
+		if def.SharedConfig {
+			continue
+		}
+		addTrackerNode(root, def.Section, *def.Config(&cfg))
+	}
 
 	// Proxies
 	proxies := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}

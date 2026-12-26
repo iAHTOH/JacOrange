@@ -1,41 +1,12 @@
 package search
 
 import (
-	"encoding/json"
-	"fmt"
-	"strconv"
-	"strings"
+	"jacorange/internal/convert"
 )
 
-func asString(v any) string {
-	switch s := v.(type) {
-	case string:
-		return s
-	case nil:
-		return ""
-	default:
-		return fmt.Sprint(v)
-	}
-}
+func asString(v any) string { return convert.String(v) }
 
-func asInt(v any) int {
-	switch n := v.(type) {
-	case float64:
-		return int(n)
-	case int:
-		return n
-	case json.Number:
-		i, _ := n.Int64()
-		return int(i)
-	case string:
-		// strconv.Atoi avoids the heap escape of &i that Sscanf forces,
-		// and runs ~10× faster on string→int conversion.
-		i, _ := strconv.Atoi(strings.TrimSpace(n))
-		return i
-	default:
-		return 0
-	}
-}
+func asInt(v any) int { return convert.Int(v) }
 
 func asStringSlice(v any) []string {
 	if arr, ok := v.([]any); ok {

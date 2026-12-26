@@ -15,6 +15,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
+	"jacorange/internal/convert"
 	"jacorange/storage"
 )
 
@@ -540,15 +541,7 @@ func (p *Parser) download(ctx context.Context, urlv, referer string) ([]byte, er
 	return data, nil
 }
 
-func asString(v any) string {
-	if v == nil {
-		return ""
-	}
-	if s, ok := v.(string); ok {
-		return s
-	}
-	return fmt.Sprint(v)
-}
+func asString(v any) string { return convert.String(v) }
 
 func fileTime(t storage.TorrentDetails) time.Time {
 	for _, key := range []string{"updateTime", "createTime"} {

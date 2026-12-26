@@ -28,6 +28,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
+	"jacorange/internal/convert"
 	"jacorange/storage"
 )
 
@@ -754,16 +755,7 @@ func atoiOr(s string, def int) int {
 	return n
 }
 
-func asString(v any) string {
-	switch x := v.(type) {
-	case nil:
-		return ""
-	case string:
-		return x
-	default:
-		return fmt.Sprint(x)
-	}
-}
+func asString(v any) string { return convert.String(v) }
 
 func fileTime(t storage.TorrentDetails) time.Time {
 	if v := asString(t["updateTime"]); v != "" {

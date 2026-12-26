@@ -27,12 +27,17 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
 # ffprobe is deliberately not installed: the `tracks` subsystem shells out to
 # it, and `tracks` is off by default. If you enable tracks, add ffmpeg back
 # here (or mount a static ffprobe into /usr/local/bin).
+#
+# Base images: official Docker Library images pinned by minor version
+# (golang:1.26-bookworm / debian:bookworm-slim). The runtime image runs as an
+# unprivileged user, installs only ca-certificates, tini, tzdata and wget for
+# the healthcheck, and drops apt lists in the same layer.
 FROM debian:bookworm-slim
 ARG SOURCE_REVISION=unknown
 LABEL org.opencontainers.image.revision=$SOURCE_REVISION
 ENV TZ=Europe/Moscow HOME=/data
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    ca-certificates tini tzdata \
+    ca-certificates tini tzdata wget \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 1000 jacorange \
     && useradd -u 1000 -g jacorange -d /data -s /usr/sbin/nologin jacorange \
@@ -42,5 +47,7 @@ USER jacorange
 WORKDIR /data
 VOLUME ["/data"]
 EXPOSE 9117
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD wget -q -O /dev/null http://127.0.0.1:9117/health || exit 1
 ENTRYPOINT ["/usr/bin/tini", "-g", "--"]
 CMD ["/usr/local/bin/jacorange"]

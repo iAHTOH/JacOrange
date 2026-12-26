@@ -16,6 +16,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
+	"jacorange/internal/convert"
 	"jacorange/storage"
 )
 
@@ -467,33 +468,9 @@ func fileTime(t storage.TorrentDetails) time.Time {
 	return time.Time{}
 }
 
-func asString(v any) string {
-	switch t := v.(type) {
-	case nil:
-		return ""
-	case string:
-		return t
-	default:
-		return fmt.Sprintf("%v", v)
-	}
-}
+func asString(v any) string { return convert.String(v) }
 
-func asInt(v any) int {
-	switch t := v.(type) {
-	case int:
-		return t
-	case int64:
-		return int(t)
-	case float64:
-		return int(t)
-	case string:
-		n, _ := strconv.Atoi(strings.TrimSpace(t))
-		return n
-	default:
-		n, _ := strconv.Atoi(strings.TrimSpace(asString(v)))
-		return n
-	}
-}
+func asInt(v any) int { return convert.Int(v) }
 
 func firstNonEmpty(values ...string) string {
 	for _, v := range values {

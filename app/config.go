@@ -431,58 +431,17 @@ func TrackerSettingsByName(cfg *Config, name string) (*TrackerSettings, bool) {
 }
 
 func trackerByName(cfg *Config, name string) *TrackerSettings {
-	switch name {
-	case "Rutor":
-		return &cfg.Rutor
-	case "Megapeer":
-		return &cfg.Megapeer
-	case "TorrentBy":
-		return &cfg.TorrentBy
-	case "Kinozal":
-		return &cfg.Kinozal
-	case "NNMClub":
-		return &cfg.NNMClub
-	case "Bitru":
-		return &cfg.Bitru
-	case "Toloka":
-		return &cfg.Toloka
-	case "Mazepa":
-		return &cfg.Mazepa
-	case "Rutracker":
-		return &cfg.Rutracker
-	case "Selezen":
-		return &cfg.Selezen
-	case "Lostfilm":
-		return &cfg.Lostfilm
-	case "Animelayer":
-		return &cfg.Animelayer
-	case "Anidub":
-		return &cfg.Anidub
-	case "Anilibria", "Aniliberty":
-		return &cfg.Aniliberty
-	case "Knaben":
-		return &cfg.Knaben
-	case "Anistar":
-		return &cfg.Anistar
-	case "Anifilm":
-		return &cfg.Anifilm
-	case "Leproduction":
-		return &cfg.Leproduction
-	case "Korsars":
-		return &cfg.Korsars
-	case "Ultradox":
-		return &cfg.Ultradox
-	case "Viruseproject":
-		return &cfg.Viruseproject
-	case "Anibelka":
-		return &cfg.Anibelka
-	case "SubsPlease":
-		return &cfg.SubsPlease
-	case "Rudub":
-		return &cfg.Rudub
-	default:
-		return nil
+	for _, def := range ParserDefs() {
+		if def.Section == name {
+			return def.Config(cfg)
+		}
+		for _, alias := range def.Aliases {
+			if alias == name {
+				return def.Config(cfg)
+			}
+		}
 	}
+	return nil
 }
 
 func splitKV(s string) (string, string) {

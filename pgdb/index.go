@@ -17,13 +17,17 @@ import (
 // save would turn the GROUP BY below into a hot spot.
 const masterRefreshInterval = 2 * time.Second
 
+// masterCacheTTL bounds how long a clean index may be reused without asking
+// PostgreSQL again. Writes invalidate it immediately (after the throttle), and
+// the TTL only protects against changes made by another process or a change
+// this process never observed.
+const masterCacheTTL = 30 * time.Second
+
 func (db *DB) invalidateMaster() {
-	db.masterMu.Lock()
+	db.indexMu.Lock()
 	db.masterDirty = true
-	db.masterMu.Unlock()
-	db.orderedMu.Lock()
-	db.orderedDirty = true
-	db.orderedMu.Unlock()
+	db.masterGen++
+	db.indexMu.Unlock()
 }
 
 // queryMaster builds the bucket index straight from the table: one entry per
@@ -56,38 +60,82 @@ func (db *DB) queryMaster() (map[string]storage.TorrentInfo, error) {
 		}
 		out[key] = ti
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
-// masterEntries returns the bucket index, refreshing it when a write happened
-// since the last build (at most once per masterRefreshInterval). The returned
-// map is shared and must be treated as read-only.
-func (db *DB) masterEntries() map[string]storage.TorrentInfo {
-	db.masterMu.RLock()
-	if db.master != nil && (!db.masterDirty || time.Since(db.masterAt) < masterRefreshInterval) {
-		m := db.master
-		db.masterMu.RUnlock()
-		return m
+// masterCacheFresh reports whether the cached map may be returned without a
+// database round trip. Caller holds indexMu. Clean entries live for the TTL;
+// dirty entries are refreshed after the short write throttle.
+func (db *DB) masterCacheFresh(now time.Time) bool {
+	if db.master == nil {
+		return false
 	}
-	db.masterMu.RUnlock()
+	age := now.Sub(db.masterAt)
+	if db.masterDirty {
+		return age < masterRefreshInterval
+	}
+	return age < masterCacheTTL
+}
 
-	db.masterMu.Lock()
-	defer db.masterMu.Unlock()
-	if db.master != nil && (!db.masterDirty || time.Since(db.masterAt) < masterRefreshInterval) {
-		return db.master
-	}
-	m, err := db.queryMaster()
-	if err != nil {
-		log.Printf("pgdb: master index refresh failed: %v", err)
-		if db.master == nil {
-			db.master = map[string]storage.TorrentInfo{}
+// masterSnapshot returns the bucket index together with the generation that
+// produced it. The query runs outside indexMu so a long GROUP BY does not
+// block writers; if an invalidation bumps the generation while it runs, the
+// stale result is discarded and the query is repeated.
+func (db *DB) masterSnapshot(force bool) (map[string]storage.TorrentInfo, uint64) {
+	for {
+		now := time.Now()
+		db.indexMu.Lock()
+		if !force && db.masterCacheFresh(now) {
+			m, gen := db.master, db.masterGen
+			db.indexMu.Unlock()
+			return m, gen
 		}
-		return db.master
+		if force && db.master != nil && !db.masterDirty && now.Sub(db.masterAt) < masterCacheTTL {
+			m, gen := db.master, db.masterGen
+			db.indexMu.Unlock()
+			return m, gen
+		}
+		gen := db.masterGen
+		loader := db.masterLoader
+		db.indexMu.Unlock()
+
+		if loader == nil {
+			loader = db.queryMaster
+		}
+		m, err := loader()
+
+		db.indexMu.Lock()
+		if db.masterGen != gen {
+			db.indexMu.Unlock()
+			continue
+		}
+		if err != nil {
+			log.Printf("pgdb: master index refresh failed: %v", err)
+			if db.master == nil {
+				db.master = map[string]storage.TorrentInfo{}
+				db.masterAt = now
+			}
+			m2, g2 := db.master, db.masterGen
+			db.indexMu.Unlock()
+			return m2, g2
+		}
+		db.master = m
+		db.masterAt = time.Now()
+		db.masterDirty = false
+		m2, g2 := db.master, db.masterGen
+		db.indexMu.Unlock()
+		return m2, g2
 	}
-	db.master = m
-	db.masterAt = time.Now()
-	db.masterDirty = false
-	return db.master
+}
+
+// masterEntries returns the bucket index, refreshing it when it is stale.
+// The returned map is shared and must be treated as read-only.
+func (db *DB) masterEntries() map[string]storage.TorrentInfo {
+	m, _ := db.masterSnapshot(false)
+	return m
 }
 
 // MasterEntries returns the bucket index (key → newest update time).
@@ -107,28 +155,42 @@ func (db *DB) UnorderedMasterEntries() []storage.MasterEntry {
 
 // OrderedMasterEntries lists the buckets by FileTime, then key — the order the
 // sync cursor walks them in. Cached, since the page endpoints ask for it on
-// every request.
+// every request. The cache carries the master generation it was built from;
+// an invalidation during the sort discards the result instead of publishing a
+// stale ordering over a newer index.
 func (db *DB) OrderedMasterEntries() []storage.MasterEntry {
-	db.orderedMu.RLock()
-	if db.orderedCache != nil && !db.orderedDirty {
+	now := time.Now()
+	db.indexMu.Lock()
+	if db.orderedCache != nil && db.orderedGen == db.masterGen && now.Sub(db.orderedAt) < masterCacheTTL {
 		c := db.orderedCache
-		db.orderedMu.RUnlock()
+		db.indexMu.Unlock()
 		return c
 	}
-	db.orderedMu.RUnlock()
+	db.indexMu.Unlock()
 
-	out := db.UnorderedMasterEntries()
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Value.FileTime != out[j].Value.FileTime {
-			return out[i].Value.FileTime < out[j].Value.FileTime
+	for {
+		m, gen := db.masterSnapshot(true)
+		out := make([]storage.MasterEntry, 0, len(m))
+		for key, ti := range m {
+			out = append(out, storage.MasterEntry{Key: key, Value: ti})
 		}
-		return out[i].Key < out[j].Key
-	})
-	db.orderedMu.Lock()
-	db.orderedCache = out
-	db.orderedDirty = false
-	db.orderedMu.Unlock()
-	return out
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].Value.FileTime != out[j].Value.FileTime {
+				return out[i].Value.FileTime < out[j].Value.FileTime
+			}
+			return out[i].Key < out[j].Key
+		})
+		db.indexMu.Lock()
+		if db.masterGen != gen {
+			db.indexMu.Unlock()
+			continue
+		}
+		db.orderedCache = out
+		db.orderedAt = time.Now()
+		db.orderedGen = gen
+		db.indexMu.Unlock()
+		return out
+	}
 }
 
 // FastDB maps every search alias to the bucket keys that carry it — the
@@ -147,6 +209,7 @@ func (db *DB) FastDB() map[string][]string {
 	for rows.Next() {
 		var key string
 		if err := rows.Scan(&key); err != nil {
+			log.Printf("pgdb: FastDB scan: %v", err)
 			continue
 		}
 		sn, so := bucketKeyParts(key)
@@ -161,6 +224,9 @@ func (db *DB) FastDB() map[string][]string {
 			seen[sig] = struct{}{}
 			out[alias] = append(out[alias], key)
 		}
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("pgdb: FastDB rows: %v", err)
 	}
 	for _, keys := range out {
 		sort.Strings(keys)
@@ -184,20 +250,28 @@ func (db *DB) LastUpdateDB() string {
 // table. There is nothing to walk on disk — this is the equivalent of the file
 // in-memory index rebuild.
 func (db *DB) RebuildIndexes() error {
-	m, err := db.queryMaster()
-	if err != nil {
-		return err
+	for {
+		db.indexMu.Lock()
+		gen := db.masterGen
+		db.indexMu.Unlock()
+		m, err := db.queryMaster()
+		if err != nil {
+			return err
+		}
+		db.indexMu.Lock()
+		if db.masterGen != gen {
+			db.indexMu.Unlock()
+			continue
+		}
+		db.master = m
+		db.masterAt = time.Now()
+		db.masterDirty = false
+		db.orderedCache = nil
+		db.orderedAt = time.Time{}
+		db.orderedGen = gen
+		db.indexMu.Unlock()
+		return nil
 	}
-	db.masterMu.Lock()
-	db.master = m
-	db.masterAt = time.Now()
-	db.masterDirty = false
-	db.masterMu.Unlock()
-	db.orderedMu.Lock()
-	db.orderedDirty = true
-	db.orderedCache = nil
-	db.orderedMu.Unlock()
-	return nil
 }
 
 // MatchingKeys returns the bucket keys whose alias matches one of terms —
@@ -240,12 +314,16 @@ func (db *DB) MatchingKeys(terms []string, partial bool, limit int) map[string]s
 		for rows.Next() {
 			var key string
 			if err := rows.Scan(&key); err != nil {
+				log.Printf("pgdb: MatchingKeys scan: %v", err)
 				continue
 			}
 			if limit > 0 && len(out) >= limit {
 				return
 			}
 			out[key] = struct{}{}
+		}
+		if err := rows.Err(); err != nil {
+			log.Printf("pgdb: MatchingKeys rows: %v", err)
 		}
 	}
 

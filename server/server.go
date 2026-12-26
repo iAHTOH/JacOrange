@@ -54,6 +54,7 @@ import (
 	selfupdater "github.com/iAHTOH/go-selfupdater"
 
 	"jacorange/core"
+	"jacorange/internal/convert"
 	"jacorange/internal/p2p"
 	searchpkg "jacorange/search"
 	"jacorange/storage"
@@ -96,6 +97,7 @@ type Server struct {
 	// Config is the initial immutable snapshot for struct-literal tests; live
 	// updates go through liveConfig (atomic.Pointer), never by mutating Config.
 	Config              app.Config
+	parserInstances     map[string]any
 	liveConfig          atomic.Pointer[app.Config]
 	configWriteMu       sync.Mutex
 	updateMu            sync.Mutex
@@ -261,7 +263,21 @@ func New(cfg app.Config, db storage.Store, tracksDB *tracks.DB, wwwroot string) 
 		tracksDB = tracks.New("Data")
 		_ = tracksDB.Load()
 	}
-	s := &Server{Config: cfg, DB: db, WWWRoot: wwwroot, Version: buildVersion(), KnabenParser: knaben.New(cfg, db), AnidubParser: anidub.New(cfg, db), AnilibertyParser: aniliberty.New(cfg, db), AnimelayerParser: animelayer.New(cfg, db), AnistarParser: anistar.New(cfg, db, "Data"), AnifilmParser: anifilm.New(cfg, db, "Data"), BitruParser: bitru.New(cfg, db, "Data"), BitruAPIParser: bitruapi.New(cfg, db, "Data"), RutorParser: rutor.New(cfg, db, "Data"), MegapeerParser: megapeer.New(cfg, db), TorrentByParser: torrentby.New(cfg, db, "Data"), NNMClubParser: nnmclub.New(cfg, db, "Data"), LostfilmParser: lostfilm.New(cfg, db), RutrackerParser: rutracker.New(cfg, db, "Data"), KinozalParser: kinozal.New(cfg, db, "Data"), TolokaParser: toloka.New(cfg, db, "Data"), SelezenParser: selezen.New(cfg, db, "Data"), LeproductionParser: leproduction.New(cfg, db, "Data"), MazepaParser: mazepa.New(cfg, db, "Data"), KorsarsParser: korsars.New(cfg, db, "Data"), UltradoxParser: ultradox.New(cfg, db, "Data"), ViruseprojectParser: viruseproject.New(cfg, db, "Data"), AnibelkaParser: anibelka.New(cfg, db, "Data"), SubsPleaseParser: subsplease.New(cfg, db, "Data"), RudubParser: rudub.New(cfg, db, "Data"), TracksDB: tracksDB, Runs: newRunStore(db.DataDirPath()), cache: newSearchCache(5*time.Minute, 10000)}
+	s := &Server{
+		Config:          cfg,
+		DB:              db,
+		WWWRoot:         wwwroot,
+		Version:         buildVersion(),
+		TracksDB:        tracksDB,
+		Runs:            newRunStore(db.DataDirPath()),
+		cache:           newSearchCache(5*time.Minute, 10000),
+		parserInstances: make(map[string]any, len(parserRuntimeDefs)),
+	}
+	for _, def := range parserRuntimeDefs {
+		p := def.New(cfg, db, "Data")
+		def.Bind(s, p)
+		s.parserInstances[def.Def.Name] = p
+	}
 	s.initUpdater()
 	return s
 }
@@ -287,34 +303,14 @@ func (s *Server) UpdateConfig(cfg app.Config) {
 	// а prerelease и github_token вшиты в апдейтер — пересобираем при смене.
 	s.syncUpdater(cfg.Update)
 
-	s.KnabenParser.UpdateConfig(cfg)
-	s.AnidubParser.UpdateConfig(cfg)
-	s.AnilibertyParser.UpdateConfig(cfg)
-	s.AnimelayerParser.UpdateConfig(cfg)
-	s.AnistarParser.UpdateConfig(cfg)
-	s.AnifilmParser.UpdateConfig(cfg)
-	s.BitruParser.UpdateConfig(cfg)
-	s.BitruAPIParser.UpdateConfig(cfg)
-	s.RutorParser.UpdateConfig(cfg)
-	s.MegapeerParser.UpdateConfig(cfg)
-	s.TorrentByParser.UpdateConfig(cfg)
-	s.NNMClubParser.UpdateConfig(cfg)
-	s.LostfilmParser.UpdateConfig(cfg)
-	s.RutrackerParser.UpdateConfig(cfg)
-	s.KinozalParser.UpdateConfig(cfg)
-	s.TolokaParser.UpdateConfig(cfg)
-	s.SelezenParser.UpdateConfig(cfg)
-	s.LeproductionParser.UpdateConfig(cfg)
-	s.MazepaParser.UpdateConfig(cfg)
-	s.KorsarsParser.UpdateConfig(cfg)
-	s.UltradoxParser.UpdateConfig(cfg)
-	s.ViruseprojectParser.UpdateConfig(cfg)
-	s.SubsPleaseParser.UpdateConfig(cfg)
-	s.RudubParser.UpdateConfig(cfg)
-	s.AnibelkaParser.UpdateConfig(cfg)
+	for _, p := range s.parserInstances {
+		if u, ok := p.(interface{ UpdateConfig(app.Config) }); ok {
+			u.UpdateConfig(cfg)
+		}
+	}
 
 	s.cache.Invalidate()
-	log.Printf("config: updated server, db and all 22 parsers")
+	log.Printf("config: updated server, db and all %d parsers", len(s.parserInstances))
 }
 
 func (s *Server) Handler() http.Handler {
@@ -406,76 +402,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
 	mux.HandleFunc("/debug/memstats", handleMemStats)
 	mux.HandleFunc("/debug/freeosmem", handleFreeOSMem)
-	mux.HandleFunc("/cron/knaben/parse", s.handleCronKnabenParse)
 	mux.HandleFunc("/stats/parsers", s.handleStatsParsers)
 	mux.HandleFunc("/stats/refresh", s.handleStatsRefresh)
 	mux.HandleFunc("/cron/quicksearch", s.handleCronQuickSearch)
-	mux.HandleFunc("/cron/anidub/parse", s.handleCronAnidubParse)
-	mux.HandleFunc("/cron/aniliberty/parse", s.handleCronAnilibertyParse)
-	mux.HandleFunc("/cron/animelayer/parse", s.handleCronAnimelayerParse)
-	mux.HandleFunc("/cron/bitruapi/parse", s.handleCronBitruAPIParse)
-	mux.HandleFunc("/cron/bitruapi/parsefromdate", s.handleCronBitruAPIParseFromDate)
-	mux.HandleFunc("/cron/bitru/parse", s.handleCronBitruParse)
-	mux.HandleFunc("/cron/bitru/updatetasksparse", s.handleCronBitruUpdateTasksParse)
-	mux.HandleFunc("/cron/bitru/parsealltask", s.handleCronBitruParseAllTask)
-	mux.HandleFunc("/cron/bitru/parselatest", s.handleCronBitruParseLatest)
-	mux.HandleFunc("/cron/rutor/parse", s.handleCronRutorParse)
-	mux.HandleFunc("/cron/rutor/updatetasksparse", s.handleCronRutorUpdateTasksParse)
-	mux.HandleFunc("/cron/rutor/parsealltask", s.handleCronRutorParseAllTask)
-	mux.HandleFunc("/cron/rutor/parselatest", s.handleCronRutorParseLatest)
-	mux.HandleFunc("/cron/megapeer/parse", s.handleCronMegapeerParse)
-	mux.HandleFunc("/cron/torrentby/parse", s.handleCronTorrentByParse)
-	mux.HandleFunc("/cron/torrentby/updatetasksparse", s.handleCronTorrentByUpdateTasksParse)
-	mux.HandleFunc("/cron/torrentby/parsealltask", s.handleCronTorrentByParseAllTask)
-	mux.HandleFunc("/cron/torrentby/parselatest", s.handleCronTorrentByParseLatest)
-	mux.HandleFunc("/cron/nnmclub/parse", s.handleCronNNMClubParse)
-	mux.HandleFunc("/cron/nnmclub/updatetasksparse", s.handleCronNNMClubUpdateTasksParse)
-	mux.HandleFunc("/cron/nnmclub/parsealltask", s.handleCronNNMClubParseAllTask)
-	mux.HandleFunc("/cron/nnmclub/parselatest", s.handleCronNNMClubParseLatest)
-	mux.HandleFunc("/cron/rutracker/parse", s.handleCronRutrackerParse)
-	mux.HandleFunc("/cron/rutracker/updatetasksparse", s.handleCronRutrackerUpdateTasksParse)
-	mux.HandleFunc("/cron/rutracker/parsealltask", s.handleCronRutrackerParseAllTask)
-	mux.HandleFunc("/cron/rutracker/parselatest", s.handleCronRutrackerParseLatest)
-	mux.HandleFunc("/cron/korsars/parse", s.handleCronKorsarsParse)
-	mux.HandleFunc("/cron/korsars/updatetasksparse", s.handleCronKorsarsUpdateTasksParse)
-	mux.HandleFunc("/cron/korsars/parsealltask", s.handleCronKorsarsParseAllTask)
-	mux.HandleFunc("/cron/korsars/parselatest", s.handleCronKorsarsParseLatest)
-	mux.HandleFunc("/cron/ultradox/parse", s.handleCronUltradoxParse)
-	mux.HandleFunc("/cron/ultradox/updatetasksparse", s.handleCronUltradoxUpdateTasksParse)
-	mux.HandleFunc("/cron/ultradox/parsealltask", s.handleCronUltradoxParseAllTask)
-	mux.HandleFunc("/cron/ultradox/parselatest", s.handleCronUltradoxParseLatest)
-	mux.HandleFunc("/cron/lostfilm/parse", s.handleCronLostfilmParse)
-	mux.HandleFunc("/cron/lostfilm/parsepages", s.handleCronLostfilmParsePages)
-	mux.HandleFunc("/cron/lostfilm/parseseasonpacks", s.handleCronLostfilmParseSeasonPacks)
-	mux.HandleFunc("/cron/lostfilm/verifypage", s.handleCronLostfilmVerifyPage)
-	mux.HandleFunc("/cron/lostfilm/stats", s.handleCronLostfilmStats)
-	mux.HandleFunc("/cron/kinozal/parse", s.handleCronKinozalParse)
-	mux.HandleFunc("/cron/kinozal/updatetasksparse", s.handleCronKinozalUpdateTasksParse)
-	mux.HandleFunc("/cron/kinozal/parsealltask", s.handleCronKinozalParseAllTask)
-	mux.HandleFunc("/cron/kinozal/parselatest", s.handleCronKinozalParseLatest)
-	mux.HandleFunc("/cron/toloka/parse", s.handleCronTolokaParse)
-	mux.HandleFunc("/cron/toloka/updatetasksparse", s.handleCronTolokaUpdateTasksParse)
-	mux.HandleFunc("/cron/toloka/parsealltask", s.handleCronTolokaParseAllTask)
-	mux.HandleFunc("/cron/toloka/parselatest", s.handleCronTolokaParseLatest)
-	mux.HandleFunc("/cron/selezen/parse", s.handleCronSelezenParse)
-	mux.HandleFunc("/cron/selezen/updatetasksparse", s.handleCronSelezenUpdateTasksParse)
-	mux.HandleFunc("/cron/selezen/parsealltask", s.handleCronSelezenParseAllTask)
-	mux.HandleFunc("/cron/selezen/parselatest", s.handleCronSelezenParseLatest)
-	mux.HandleFunc("/cron/anistar/parse", s.handleCronAnistarParse)
-	mux.HandleFunc("/cron/anifilm/parse", s.handleCronAnifilmParse)
-	mux.HandleFunc("/cron/leproduction/parse", s.handleCronLeproductionParse)
-	mux.HandleFunc("/cron/mazepa/parse", s.handleCronMazepaParse)
-	mux.HandleFunc("/cron/mazepa/updatetasksparse", s.handleCronMazepaUpdateTasksParse)
-	mux.HandleFunc("/cron/mazepa/parsealltask", s.handleCronMazepaParseAllTask)
-	mux.HandleFunc("/cron/mazepa/parselatest", s.handleCronMazepaParseLatest)
-	mux.HandleFunc("/cron/viruseproject/parse", s.handleCronViruseprojectParse)
-	mux.HandleFunc("/cron/anibelka/parse", s.handleCronAnibelkaParse)
-	mux.HandleFunc("/cron/anibelka/updatetasksparse", s.handleCronAnibelkaUpdateTasksParse)
-	mux.HandleFunc("/cron/anibelka/parsealltask", s.handleCronAnibelkaParseAllTask)
-	mux.HandleFunc("/cron/anibelka/parselatest", s.handleCronAnibelkaParseLatest)
-	mux.HandleFunc("/cron/subsplease/parse", s.handleCronSubsPleaseParse)
-	mux.HandleFunc("/cron/subsplease/parseshows", s.handleCronSubsPleaseParseShows)
-	mux.HandleFunc("/cron/rudub/parse", s.handleCronRudubParse)
+	s.registerParserRoutes(mux)
 	return s.middleware(s.recordCronRuns(mux))
 }
 
@@ -592,6 +522,12 @@ func (s *Server) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	if d, ok := s.DB.(interface{ DiagnosticWarnings() []string }); ok {
+		if warnings := d.DiagnosticWarnings(); len(warnings) > 0 {
+			writeCanonicalJSON(w, http.StatusOK, map[string]any{"status": "OK", "warnings": warnings})
+			return
+		}
+	}
 	writeCanonicalJSON(w, http.StatusOK, map[string]string{"status": "OK"})
 }
 func (s *Server) handleVersion(w http.ResponseWriter, _ *http.Request) {
@@ -710,7 +646,7 @@ func (s *Server) handleTorrents(w http.ResponseWriter, r *http.Request) {
 		Quality:   atoi(firstQueryURL(q, "quality")),
 		Season:    atoi(firstQueryURL(q, "season")),
 	}
-	items, err := s.DB.TorrentsSearch(params)
+	items, err := s.torrentsSearch(r.Context(), params)
 	if err == nil && len(items) == 0 {
 		// Same fallbacks as the other two search paths (searchfallback.go),
 		// except this endpoint can filter by season *and* by year — so both
@@ -727,7 +663,7 @@ func (s *Server) handleTorrents(w http.ResponseWriter, r *http.Request) {
 			if retryParams.Relased == 0 {
 				retryParams.Relased = fb.Year
 			}
-			if retry, retryErr := s.DB.TorrentsSearch(retryParams); retryErr == nil && len(retry) > 0 {
+			if retry, retryErr := s.torrentsSearch(r.Context(), retryParams); retryErr == nil && len(retry) > 0 {
 				items = retry
 				break
 			}
@@ -745,7 +681,7 @@ func (s *Server) handleTorrents(w http.ResponseWriter, r *http.Request) {
 	// Russian trackers are asked for the Russian one first.
 	if err == nil && !searchpkg.RowsRelevant(items, params.Relased, search, altname) &&
 		s.liveSearchQueries(r.Context(), []string{search, altname}) {
-		if live, liveErr := s.DB.TorrentsSearch(params); liveErr == nil && len(live) > 0 {
+		if live, liveErr := s.torrentsSearch(r.Context(), params); liveErr == nil && len(live) > 0 {
 			items = live
 		} else if liveErr == nil {
 			// The strict re-read drops the rows a tracker just handed over:
@@ -754,7 +690,7 @@ func (s *Server) handleTorrents(w http.ResponseWriter, r *http.Request) {
 			if params.Relased > 0 {
 				soft := params
 				soft.Relased = 0
-				if live, softErr := s.DB.TorrentsSearch(soft); softErr == nil && len(live) > 0 {
+				if live, softErr := s.torrentsSearch(r.Context(), soft); softErr == nil && len(live) > 0 {
 					items = live
 				}
 			}
@@ -769,7 +705,7 @@ func (s *Server) handleTorrents(w http.ResponseWriter, r *http.Request) {
 				if retryParams.Relased == 0 {
 					retryParams.Relased = fb.Year
 				}
-				if retry, retryErr := s.DB.TorrentsSearch(retryParams); retryErr == nil && len(retry) > 0 {
+				if retry, retryErr := s.torrentsSearch(r.Context(), retryParams); retryErr == nil && len(retry) > 0 {
 					items = retry
 					break
 				}
@@ -816,7 +752,7 @@ func (s *Server) handleQualitys(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	page := parseOptionalInt(q, "page", 1)
 	take := parseOptionalInt(q, "take", 1000)
-	items, err := s.DB.Qualitys(firstQueryURL(q, "name"), firstQueryURL(q, "originalname", "originalName"), firstQueryURL(q, "type"), page, take)
+	items, err := s.qualitysSearch(r.Context(), firstQueryURL(q, "name"), firstQueryURL(q, "originalname", "originalName"), firstQueryURL(q, "type"), page, take)
 	if err != nil {
 		writeCanonicalJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -2417,24 +2353,8 @@ func emptyToNil(v any) any {
 	}
 	return v
 }
-func asString(v any) string {
-	if s, ok := v.(string); ok {
-		return s
-	}
-	return ""
-}
-func asInt(v any) int {
-	switch n := v.(type) {
-	case float64:
-		return int(n)
-	case json.Number:
-		i, _ := n.Int64()
-		return int(i)
-	case int:
-		return n
-	}
-	return 0
-}
+func asString(v any) string { return convert.String(v) }
+func asInt(v any) int       { return convert.Int(v) }
 
 func (s *Server) handleCronLostfilmParse(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {

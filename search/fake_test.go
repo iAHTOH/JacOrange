@@ -1,6 +1,7 @@
 package search
 
 import (
+	"context"
 	"os"
 	"strings"
 
@@ -11,10 +12,11 @@ import (
 // fakeSource — минимальный BucketSource для unit-тестов поиска: держит
 // готовые bucket-ы в памяти и честно реализует поиск ключей по алиасам.
 type fakeSource struct {
-	cfg     app.Config
-	buckets map[string]map[string]storage.TorrentDetails
-	master  map[string]storage.TorrentInfo
-	reads   map[string]int
+	cfg        app.Config
+	buckets    map[string]map[string]storage.TorrentDetails
+	master     map[string]storage.TorrentInfo
+	reads      map[string]int
+	batchCalls int
 }
 
 func newFakeSource(cfg app.Config) *fakeSource {
@@ -40,6 +42,21 @@ func (f *fakeSource) OpenRead(key string) (map[string]storage.TorrentDetails, er
 		return nil, os.ErrNotExist
 	}
 	return b, nil
+}
+
+func (f *fakeSource) OpenReadMany(ctx context.Context, keys []string) (map[string]map[string]storage.TorrentDetails, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	f.batchCalls++
+	out := map[string]map[string]storage.TorrentDetails{}
+	for _, key := range keys {
+		f.reads[key]++
+		if b, ok := f.buckets[key]; ok {
+			out[key] = b
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeSource) MasterEntries() map[string]storage.TorrentInfo {

@@ -20,7 +20,11 @@ var _ storage.StatsSource = (*DB)(nil)
 // tracker are two sequential scans — so the caller is expected to cache the
 // result; handleStatsDB does, for a minute.
 func (db *DB) StorageStats(ctx context.Context) (storage.StorageStats, error) {
-	out := storage.StorageStats{Backend: "postgresql", CollectedAt: time.Now().UTC().Format(time.RFC3339)}
+	out := storage.StorageStats{
+		Backend:     "postgresql",
+		CollectedAt: time.Now().UTC().Format(time.RFC3339),
+		Warnings:    db.DiagnosticWarnings(),
+	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 

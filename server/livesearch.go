@@ -115,6 +115,40 @@ func (s *Server) liveSearcher(name string) quickSearcher {
 // liveSearchEnabled reports whether a miss in the local index should be taken
 // to the trackers. Nil-safe on the state so a hand-built Server in a test does
 // not need it.
+
+type jackettSearchContextDB interface {
+	JackettSearchContext(context.Context, storage.SearchParams) (storage.JackettResult, error)
+}
+
+func (s *Server) jackettSearch(ctx context.Context, p storage.SearchParams) (storage.JackettResult, error) {
+	if db, ok := s.DB.(jackettSearchContextDB); ok {
+		return db.JackettSearchContext(ctx, p)
+	}
+	return s.DB.JackettSearch(p)
+}
+
+type torrentsSearchContextDB interface {
+	TorrentsSearchContext(context.Context, storage.TorrentsParams) ([]storage.TorrentDetails, error)
+}
+
+func (s *Server) torrentsSearch(ctx context.Context, p storage.TorrentsParams) ([]storage.TorrentDetails, error) {
+	if db, ok := s.DB.(torrentsSearchContextDB); ok {
+		return db.TorrentsSearchContext(ctx, p)
+	}
+	return s.DB.TorrentsSearch(p)
+}
+
+type qualitysContextDB interface {
+	QualitysContext(context.Context, string, string, string, int, int) (map[string]map[int]storage.QualityRowJSON, error)
+}
+
+func (s *Server) qualitysSearch(ctx context.Context, name, originalname, typ string, page, take int) (map[string]map[int]storage.QualityRowJSON, error) {
+	if db, ok := s.DB.(qualitysContextDB); ok {
+		return db.QualitysContext(ctx, name, originalname, typ, page, take)
+	}
+	return s.DB.Qualitys(name, originalname, typ, page, take)
+}
+
 func (s *Server) liveSearchEnabled() bool {
 	return s.GetConfig().LiveSearch.Enable
 }
@@ -421,7 +455,7 @@ func (s *Server) handleCronQuickSearch(w http.ResponseWriter, r *http.Request) {
 // the strict re-read is retried once without the year, because rows a tracker
 // has just handed over often carry relased=0.
 func (s *Server) jackettSearchWithLive(ctx context.Context, params storage.SearchParams) (storage.JackettResult, error) {
-	res, err := s.DB.JackettSearch(params)
+	res, err := s.jackettSearch(ctx, params)
 	if err != nil {
 		return res, err
 	}
@@ -432,7 +466,7 @@ func (s *Server) jackettSearchWithLive(ctx context.Context, params storage.Searc
 			if retryParams.Year == 0 {
 				retryParams.Year = fb.Year
 			}
-			if retry, retryErr := s.DB.JackettSearch(retryParams); retryErr == nil && len(retry.Results) > 0 {
+			if retry, retryErr := s.jackettSearch(ctx, retryParams); retryErr == nil && len(retry.Results) > 0 {
 				res = retry
 				return true
 			}
@@ -448,7 +482,7 @@ func (s *Server) jackettSearchWithLive(ctx context.Context, params storage.Searc
 	if !s.liveSearchQueries(ctx, []string{params.Title, params.Query, params.TitleOriginal}) {
 		return res, nil
 	}
-	if live, liveErr := s.DB.JackettSearch(params); liveErr == nil && len(live.Results) > 0 {
+	if live, liveErr := s.jackettSearch(ctx, params); liveErr == nil && len(live.Results) > 0 {
 		return live, nil
 	}
 	// The strict re-read drops the fresh rows (relased=0) the trackers just
@@ -456,7 +490,7 @@ func (s *Server) jackettSearchWithLive(ctx context.Context, params storage.Searc
 	if params.Year > 0 {
 		soft := params
 		soft.Year = 0
-		if live, liveErr := s.DB.JackettSearch(soft); liveErr == nil && len(live.Results) > 0 {
+		if live, liveErr := s.jackettSearch(ctx, soft); liveErr == nil && len(live.Results) > 0 {
 			return live, nil
 		}
 	}

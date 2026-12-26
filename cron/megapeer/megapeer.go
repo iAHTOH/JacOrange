@@ -18,6 +18,7 @@ import (
 	"jacorange/app"
 	"jacorange/core"
 	"jacorange/internal/atomicfile"
+	"jacorange/internal/convert"
 	"jacorange/storage"
 )
 
@@ -558,16 +559,7 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func asString(v any) string {
-	switch x := v.(type) {
-	case string:
-		return x
-	case nil:
-		return ""
-	default:
-		return fmt.Sprint(v)
-	}
-}
+func asString(v any) string { return convert.String(v) }
 
 func atoi(s string) int {
 	n, _ := strconv.Atoi(strings.TrimSpace(s))

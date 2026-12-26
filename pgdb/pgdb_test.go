@@ -359,3 +359,38 @@ func TestPGDBCrossTrackerDedupInSearch(t *testing.T) {
 		t.Fatalf("magnet = %q", magnet)
 	}
 }
+
+func TestPGDBOpenReadMany(t *testing.T) {
+	db := newTestDB(t)
+	key1, bucket1 := sampleTorrents()
+	if err := db.SaveBucket(key1, bucket1, time.Now().UTC()); err != nil {
+		t.Fatalf("SaveBucket key1: %v", err)
+	}
+	key2 := "бета:beta"
+	bucket2 := map[string]storage.TorrentDetails{
+		"https://tracker.example/2": {
+			"trackerName": "rutor", "url": "https://tracker.example/2",
+			"title": "Бета", "name": "Бета", "originalname": "Beta",
+			"magnet": "magnet:?xt=urn:btih:FEDCBA9876543210FEDCBA9876543210FEDCBA98",
+			"types":  []string{"movie"},
+		},
+	}
+	if err := db.SaveBucket(key2, bucket2, time.Now().UTC()); err != nil {
+		t.Fatalf("SaveBucket key2: %v", err)
+	}
+	got, err := db.OpenReadMany(context.Background(), []string{key1, key2, "missing:missing"})
+	if err != nil {
+		t.Fatalf("OpenReadMany: %v", err)
+	}
+	if len(got) != 2 || len(got[key1]) != 1 || len(got[key2]) != 1 {
+		t.Fatalf("OpenReadMany result = %+v", got)
+	}
+	if _, exists := got["missing:missing"]; exists {
+		t.Fatal("missing key should be omitted")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := db.OpenReadMany(ctx, []string{key1}); err == nil {
+		t.Fatal("cancelled context should fail OpenReadMany")
+	}
+}

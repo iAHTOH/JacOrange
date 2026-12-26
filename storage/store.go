@@ -23,6 +23,9 @@ type Store interface {
 	// KeyDb builds the bucket key (also the dedup grouping) for a title.
 	KeyDb(name, original string) string
 	OpenRead(key string) (map[string]TorrentDetails, error)
+	// OpenReadMany loads several buckets in one round trip. Keys with no rows
+	// are omitted; the caller treats a missing key as an empty bucket.
+	OpenReadMany(ctx context.Context, keys []string) (map[string]map[string]TorrentDetails, error)
 	OpenReadOrEmpty(key string) (map[string]TorrentDetails, error)
 	OpenReadNoCache(key string) (map[string]TorrentDetails, error)
 	OpenReadOrEmptyLocked(key string) (map[string]TorrentDetails, func(), error)
@@ -68,6 +71,7 @@ type Store interface {
 type BucketSource interface {
 	GetConfig() app.Config
 	OpenRead(key string) (map[string]TorrentDetails, error)
+	OpenReadMany(ctx context.Context, keys []string) (map[string]map[string]TorrentDetails, error)
 	MasterEntries() map[string]TorrentInfo
 	// MatchingKeys returns the bucket keys whose alias (a ":"-separated part of
 	// the key, i.e. SearchName(name) / SearchName(originalname)) matches one of

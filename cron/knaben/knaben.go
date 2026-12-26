@@ -18,6 +18,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
+	"jacorange/internal/convert"
 	"jacorange/storage"
 )
 
@@ -509,15 +510,7 @@ func formatSize(bytes int64) string {
 func htmlDecode(s string) string {
 	return strings.NewReplacer("&amp;", "&", "&quot;", "\"", "&#39;", "'", "&lt;", "<", "&gt;", ">").Replace(s)
 }
-func asString(v any) string {
-	if v == nil {
-		return ""
-	}
-	if s, ok := v.(string); ok {
-		return s
-	}
-	return fmt.Sprint(v)
-}
+func asString(v any) string { return convert.String(v) }
 func (p *Parser) apiDelay() time.Duration {
 	ms := p.config().Knaben.ParseDelay
 	if ms < minAPIDelayMs {

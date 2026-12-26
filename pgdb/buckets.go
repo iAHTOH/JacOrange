@@ -54,6 +54,44 @@ func (db *DB) OpenRead(key string) (map[string]storage.TorrentDetails, error) {
 	return out, nil
 }
 
+// OpenReadMany loads every requested bucket in one query. Missing keys are
+// simply absent from the result; search treats them as empty. The HTTP
+// request's context bounds the query, so a client that disconnects stops a
+// large fan-out instead of leaving it running.
+func (db *DB) OpenReadMany(ctx context.Context, keys []string) (map[string]map[string]storage.TorrentDetails, error) {
+	if len(keys) == 0 {
+		return map[string]map[string]storage.TorrentDetails{}, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	rows, err := db.pool.Query(ctx,
+		`SELECT `+rowColumns+` FROM torrents WHERE bucket_key = ANY($1) ORDER BY update_time NULLS LAST, url`, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]map[string]storage.TorrentDetails{}
+	for rows.Next() {
+		r, err := scanRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		if r.URL == "" || r.BucketKey == "" {
+			continue
+		}
+		bucket := out[r.BucketKey]
+		if bucket == nil {
+			bucket = map[string]storage.TorrentDetails{}
+			out[r.BucketKey] = bucket
+		}
+		bucket[r.URL] = r.toMap()
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // OpenReadNoCache is identical to OpenRead: PostgreSQL is the source of truth,
 // there is no second-level cache to bypass.
 func (db *DB) OpenReadNoCache(key string) (map[string]storage.TorrentDetails, error) {

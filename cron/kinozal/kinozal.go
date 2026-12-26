@@ -23,6 +23,7 @@ import (
 	"jacorange/app"
 	"jacorange/core"
 	"jacorange/internal/atomicfile"
+	"jacorange/internal/convert"
 	"jacorange/storage"
 )
 
@@ -1454,42 +1455,8 @@ func isDisabled(list []string, name string) bool {
 	}
 	return false
 }
-func asString(v any) string {
-	switch x := v.(type) {
-	case string:
-		return x
-	case fmt.Stringer:
-		return x.String()
-	case nil:
-		return ""
-	default:
-		if v == nil {
-			return ""
-		}
-		return fmt.Sprint(v)
-	}
-}
-func asInt(v any) int {
-	switch x := v.(type) {
-	case int:
-		return x
-	case int32:
-		return int(x)
-	case int64:
-		return int(x)
-	case float64:
-		return int(x)
-	case json.Number:
-		i, _ := x.Int64()
-		return int(i)
-	case string:
-		i, _ := strconv.Atoi(strings.TrimSpace(x))
-		return i
-	default:
-		i, _ := strconv.Atoi(strings.TrimSpace(fmt.Sprint(v)))
-		return i
-	}
-}
+func asString(v any) string { return convert.String(v) }
+func asInt(v any) int       { return convert.Int(v) }
 
 // liveSearchRows caps one on-demand search. Each row costs a details-page
 // fetch for its magnet, and those are resolved concurrently below — a handful

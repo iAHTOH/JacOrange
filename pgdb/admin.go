@@ -74,9 +74,16 @@ func (db *DB) FindCorrupt(sampleSize int) map[string]any {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	var errs []string
+	recordErr := func(err error) {
+		if err != nil {
+			errs = append(errs, err.Error())
+			log.Printf("pgdb: FindCorrupt: %v", err)
+		}
+	}
 
 	var total int
-	_ = db.pool.QueryRow(ctx, `SELECT count(*) FROM torrents`).Scan(&total)
+	recordErr(db.pool.QueryRow(ctx, `SELECT count(*) FROM torrents`).Scan(&total))
 
 	type section struct {
 		count  int
@@ -96,23 +103,26 @@ func (db *DB) FindCorrupt(sampleSize int) map[string]any {
 	}
 	for name, cond := range where {
 		q := `SELECT count(*) FROM torrents t WHERE ` + cond
-		_ = db.pool.QueryRow(ctx, q).Scan(&sections[name].count)
+		recordErr(db.pool.QueryRow(ctx, q).Scan(&sections[name].count))
 
 		sampleQ := `SELECT ` + bucketKeyExpr + `, ` + primaryURLExpr + `, t.title
 		              FROM torrents t
 		             WHERE ` + cond + ` LIMIT $1`
 		rows, err := db.pool.Query(ctx, sampleQ, sampleSize)
 		if err != nil {
+			recordErr(err)
 			continue
 		}
 		for rows.Next() {
 			var key, url, title string
 			if err := rows.Scan(&key, &url, &title); err != nil {
+				recordErr(err)
 				continue
 			}
 			sections[name].sample = append(sections[name].sample,
 				map[string]any{"fdbKey": key, "url": url, "title": title})
 		}
+		recordErr(rows.Err())
 		rows.Close()
 	}
 	corrupt := map[string]any{
@@ -125,8 +135,11 @@ func (db *DB) FindCorrupt(sampleSize int) map[string]any {
 		}
 		corrupt[name] = map[string]any{"count": b.count, "sample": sample}
 	}
+	if len(errs) > 0 {
+		corrupt["errors"] = errs
+	}
 	return map[string]any{
-		"ok":            true,
+		"ok":            len(errs) == 0,
 		"totalFdbKeys":  len(db.masterEntries()),
 		"totalTorrents": total,
 		"corrupt":       corrupt,
@@ -167,6 +180,10 @@ func (db *DB) FindDuplicateKeys(tracker string, excludeNumeric bool) map[string]
 		}
 		keys = append(keys, map[string]any{"key": key, "count": count})
 	}
+	if err := rows.Err(); err != nil {
+		log.Printf("pgdb: FindDuplicateKeys: %v", err)
+		return map[string]any{"ok": false, "error": err.Error(), "count": len(keys), "keys": keys}
+	}
 	return map[string]any{"ok": true, "count": len(keys), "keys": keys}
 }
 
@@ -179,13 +196,20 @@ func (db *DB) FindEmptySearchFields(sampleSize int) map[string]any {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	var errs []string
+	recordErr := func(err error) {
+		if err != nil {
+			errs = append(errs, err.Error())
+			log.Printf("pgdb: FindEmptySearchFields: %v", err)
+		}
+	}
 
 	var total int
-	_ = db.pool.QueryRow(ctx, `SELECT count(*) FROM torrents`).Scan(&total)
+	recordErr(db.pool.QueryRow(ctx, `SELECT count(*) FROM torrents`).Scan(&total))
 
 	count := func(q string) int {
 		var n int
-		_ = db.pool.QueryRow(ctx, q).Scan(&n)
+		recordErr(db.pool.QueryRow(ctx, q).Scan(&n))
 		return n
 	}
 	const snExpr = `coalesce(btrim(split_part(t.bucket_key, ':', 1)), '')`
@@ -201,29 +225,39 @@ func (db *DB) FindEmptySearchFields(sampleSize int) map[string]any {
 		       WHERE ` + cond + ` LIMIT $1`
 		rows, err := db.pool.Query(ctx, q, sampleSize)
 		if err != nil {
+			recordErr(err)
 			return out
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var key, url, title, name, original string
 			if err := rows.Scan(&key, &url, &title, &name, &original); err != nil {
+				recordErr(err)
 				continue
 			}
 			out = append(out, map[string]any{
 				"fdbKey": key, "url": url, "title": title, "name": name, "originalname": original,
 			})
 		}
+		recordErr(rows.Err())
 		return out
 	}
-	return map[string]any{
-		"ok":            true,
+	snSample := sample(snExpr + ` = ''`)
+	soSample := sample(soExpr + ` = ''`)
+	bothSample := sample(snExpr + ` = '' AND ` + soExpr + ` = ''`)
+	result := map[string]any{
+		"ok":            len(errs) == 0,
 		"totalFdbKeys":  len(db.masterEntries()),
 		"totalTorrents": total,
 		"emptySearchFields": map[string]any{
-			"emptySn":   map[string]any{"count": emptySn, "sample": sample(snExpr + ` = ''`)},
-			"emptySo":   map[string]any{"count": emptySo, "sample": sample(soExpr + ` = ''`)},
-			"emptyBoth": map[string]any{"count": emptyBoth, "sample": sample(snExpr + ` = '' AND ` + soExpr + ` = ''`)},
+			"emptySn":   map[string]any{"count": emptySn, "sample": snSample},
+			"emptySo":   map[string]any{"count": emptySo, "sample": soSample},
+			"emptyBoth": map[string]any{"count": emptyBoth, "sample": bothSample},
 			"total":     emptySn + emptySo + emptyBoth,
 		},
 	}
+	if len(errs) > 0 {
+		result["errors"] = errs
+	}
+	return result
 }

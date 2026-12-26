@@ -2,6 +2,7 @@ package pgdb
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"strings"
 	"time"
@@ -73,17 +74,54 @@ CREATE INDEX IF NOT EXISTS torrents_tracker_idx ON torrents (tracker);
 CREATE INDEX IF NOT EXISTS torrents_update_time_idx ON torrents (update_time);
 CREATE INDEX IF NOT EXISTS torrents_bucket_key_idx ON torrents (bucket_key);
 CREATE INDEX IF NOT EXISTS torrents_btih_idx ON torrents (btih);
+CREATE INDEX IF NOT EXISTS torrents_btih_seq_id_idx ON torrents (btih, seq_id DESC);
 CREATE INDEX IF NOT EXISTS torrents_seq_id_idx ON torrents (seq_id);
-CREATE INDEX IF NOT EXISTS p2p_peers_valid_until_idx ON p2p_peers (valid_until)`
+CREATE INDEX IF NOT EXISTS p2p_peers_valid_until_idx ON p2p_peers (valid_until);
+CREATE INDEX IF NOT EXISTS p2p_peers_last_seen_idx ON p2p_peers (last_seen DESC)`
 
-// trgmIdxSQL holds the fuzzy-search indexes the brief asks for: pg_trgm GIN
+// trgmIndexes are the fuzzy-search indexes the brief asks for: pg_trgm GIN
 // over title and original_title. bucket_key gets one as well — MatchingKeys
 // asks it with LIKE patterns, and that is the query a client actually waits
 // on.
-const trgmIdxSQL = `
-CREATE INDEX IF NOT EXISTS torrents_title_trgm_idx ON torrents USING gin (title gin_trgm_ops);
-CREATE INDEX IF NOT EXISTS torrents_original_title_trgm_idx ON torrents USING gin (original_title gin_trgm_ops);
-CREATE INDEX IF NOT EXISTS torrents_bucket_key_trgm_idx ON torrents USING gin (bucket_key gin_trgm_ops)`
+var trgmIndexes = []struct {
+	Name string
+	SQL  string
+}{
+	{"torrents_title_trgm_idx", `CREATE INDEX IF NOT EXISTS torrents_title_trgm_idx ON torrents USING gin (title gin_trgm_ops)`},
+	{"torrents_original_title_trgm_idx", `CREATE INDEX IF NOT EXISTS torrents_original_title_trgm_idx ON torrents USING gin (original_title gin_trgm_ops)`},
+	{"torrents_bucket_key_trgm_idx", `CREATE INDEX IF NOT EXISTS torrents_bucket_key_trgm_idx ON torrents USING gin (bucket_key gin_trgm_ops)`},
+}
+
+// MigrationStatus records the optional parts of migration that can degrade
+// instead of aborting startup (missing pg_trgm privilege, a GIN index failure,
+// a failed ANALYZE). It is surfaced through /stats/db and /health so a
+// degraded search setup is visible instead of merely logged once.
+type MigrationStatus struct {
+	CompletedAt     time.Time       `json:"completedAt"`
+	PGTrgmAvailable bool            `json:"pgTrgmAvailable"`
+	GINIndexes      map[string]bool `json:"ginIndexes,omitempty"`
+	Warnings        []string        `json:"warnings,omitempty"`
+}
+
+// MigrationDiagnostics returns a copy of the last migration status.
+func (db *DB) MigrationDiagnostics() MigrationStatus {
+	db.migrationMu.RLock()
+	defer db.migrationMu.RUnlock()
+	out := db.migration
+	out.Warnings = append([]string(nil), db.migration.Warnings...)
+	if db.migration.GINIndexes != nil {
+		out.GINIndexes = make(map[string]bool, len(db.migration.GINIndexes))
+		for k, v := range db.migration.GINIndexes {
+			out.GINIndexes[k] = v
+		}
+	}
+	return out
+}
+
+// DiagnosticWarnings lists non-fatal migration/mode degradations.
+func (db *DB) DiagnosticWarnings() []string {
+	return db.MigrationDiagnostics().Warnings
+}
 
 // ddlTimeout bounds the schema part of migrate: creating tables and indexes is
 // fast, and a slow one means the database is in trouble.
@@ -99,10 +137,27 @@ const legacyTimeout = 30 * time.Minute
 // (jacorange_torrents + jacorange_torrent_sources) is converted into the flat
 // table first, then the old tables are dropped.
 func (db *DB) migrate(ctx context.Context) error {
-	trgm := true
+	status := MigrationStatus{
+		CompletedAt: time.Now().UTC(),
+		GINIndexes:  make(map[string]bool, len(trgmIndexes)),
+	}
+	defer func() {
+		status.CompletedAt = time.Now().UTC()
+		db.migrationMu.Lock()
+		db.migration = status
+		db.migrationMu.Unlock()
+	}()
+	warnf := func(format string, args ...any) {
+		msg := fmt.Sprintf(format, args...)
+		status.Warnings = append(status.Warnings, msg)
+		log.Printf("pgdb: error: %s", msg)
+	}
+
 	if _, err := db.pool.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS pg_trgm`); err != nil {
-		trgm = false
-		log.Printf("pgdb: warning: could not enable pg_trgm (%v) — fuzzy (GIN) indexes will be skipped", err)
+		status.PGTrgmAvailable = false
+		warnf("could not enable pg_trgm (%v) — fuzzy GIN indexes are unavailable", err)
+	} else {
+		status.PGTrgmAvailable = true
 	}
 
 	// The peer table is renamed before the schema is applied: CREATE TABLE IF
@@ -134,15 +189,26 @@ func (db *DB) migrate(ctx context.Context) error {
 	defer cancel()
 	for _, stmt := range splitStatements(btreeIdxSQL) {
 		if _, err := db.pool.Exec(ddlCtx, stmt); err != nil {
-			return err
+			return fmt.Errorf("pgdb: create index: %w", err)
 		}
 	}
-	if trgm {
-		for _, stmt := range splitStatements(trgmIdxSQL) {
-			if _, err := db.pool.Exec(ddlCtx, stmt); err != nil {
-				log.Printf("pgdb: warning: %v", err)
-			}
+	for _, idx := range trgmIndexes {
+		if !status.PGTrgmAvailable {
+			status.GINIndexes[idx.Name] = false
+			continue
 		}
+		if _, err := db.pool.Exec(ddlCtx, idx.SQL); err != nil {
+			status.GINIndexes[idx.Name] = false
+			warnf("could not create %s (%v) — fuzzy search falls back to sequential scan", idx.Name, err)
+			continue
+		}
+		status.GINIndexes[idx.Name] = true
+	}
+	if _, err := db.pool.Exec(ddlCtx, `ANALYZE torrents`); err != nil {
+		warnf("ANALYZE torrents failed (%v)", err)
+	}
+	if _, err := db.pool.Exec(ddlCtx, `ANALYZE p2p_peers`); err != nil {
+		warnf("ANALYZE p2p_peers failed (%v)", err)
 	}
 	return nil
 }
@@ -161,9 +227,35 @@ func (db *DB) renameLegacyPeers(ctx context.Context) error {
 		return nil
 	}
 	if current {
-		// Both exist: the new table is the live one, the old is a leftover.
-		_, err := db.pool.Exec(ctx, `DROP TABLE jacorange_p2p_peers`)
-		return err
+		// Both exist: the new table is the live one, but copy any peer the
+		// legacy table still holds before dropping it, and verify nothing was
+		// left behind instead of silently discarding rows.
+		tx, err := db.pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO p2p_peers (public_key, addr, name, seq, last_seen, valid_until, active, trust_level)
+			SELECT public_key, addr, name, seq, last_seen, valid_until, active, trust_level
+			  FROM jacorange_p2p_peers
+			ON CONFLICT (public_key) DO NOTHING`); err != nil {
+			return fmt.Errorf("pgdb: migrate legacy peers: %w", err)
+		}
+		var missing int
+		if err := tx.QueryRow(ctx, `
+			SELECT count(*) FROM jacorange_p2p_peers l
+			 WHERE NOT EXISTS (SELECT 1 FROM p2p_peers n WHERE n.public_key = l.public_key)`).
+			Scan(&missing); err != nil {
+			return fmt.Errorf("pgdb: verify legacy peers: %w", err)
+		}
+		if missing > 0 {
+			return fmt.Errorf("pgdb: refusing to drop jacorange_p2p_peers: %d peer(s) not migrated", missing)
+		}
+		if _, err := tx.Exec(ctx, `DROP TABLE jacorange_p2p_peers`); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
 	}
 	if _, err := db.pool.Exec(ctx, `ALTER TABLE jacorange_p2p_peers RENAME TO p2p_peers`); err != nil {
 		return err
@@ -261,6 +353,29 @@ func (db *DB) convertLegacySchema(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, q); err != nil {
 			return err
 		}
+	}
+	// Verify every legacy posting/release actually has a destination row
+	// before dropping the source tables. A partial migration must abort and
+	// roll back rather than delete data that never landed.
+	var missing int
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*) FROM (
+			SELECT s.topic_url AS url
+			  FROM jacorange_torrent_sources s
+			  JOIN jacorange_torrents t ON t.btih = s.btih
+			 WHERE s.topic_url <> ''
+			UNION
+			SELECT 'magnet:?xt=urn:btih:' || encode(t.btih, 'hex')
+			  FROM jacorange_torrents t
+			 WHERE NOT EXISTS (
+			       SELECT 1 FROM jacorange_torrent_sources s
+			        WHERE s.btih = t.btih AND s.topic_url <> '')
+		) src
+		WHERE NOT EXISTS (SELECT 1 FROM torrents d WHERE d.url = src.url)`).Scan(&missing); err != nil {
+		return fmt.Errorf("pgdb: verify legacy migration: %w", err)
+	}
+	if missing > 0 {
+		return fmt.Errorf("pgdb: refusing to drop legacy torrent tables: %d row(s) did not migrate", missing)
 	}
 	if _, err := tx.Exec(ctx,
 		`SELECT setval('torrents_seq_id_seq', GREATEST((SELECT coalesce(max(seq_id), 0) FROM torrents), 1))`); err != nil {

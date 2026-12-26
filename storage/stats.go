@@ -21,9 +21,12 @@ type StorageStats struct {
 	Tables   []StorageTable   `json:"tables,omitempty"`
 	Trackers []StorageTracker `json:"trackers,omitempty"`
 
-	Newest      string `json:"newest,omitempty"` // freshest record
-	Oldest      string `json:"oldest,omitempty"`
-	CollectedAt string `json:"collectedAt"`
+	Newest string `json:"newest,omitempty"` // freshest record
+	Oldest string `json:"oldest,omitempty"`
+	// Warnings lists non-fatal backend degradations (for example a missing
+	// pg_trgm extension or a GIN index that could not be created).
+	Warnings    []string `json:"warnings,omitempty"`
+	CollectedAt string   `json:"collectedAt"`
 }
 
 // StorageTable is one relation of the store: how many rows and how much room,

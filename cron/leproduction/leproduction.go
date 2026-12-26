@@ -16,6 +16,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
+	"jacorange/internal/convert"
 	"jacorange/storage"
 )
 
@@ -442,15 +443,7 @@ func (p *Parser) httpGet(ctx context.Context, rawURL, referer string) (string, e
 	return body, err
 }
 
-func asString(v any) string {
-	if v == nil {
-		return ""
-	}
-	if s, ok := v.(string); ok {
-		return s
-	}
-	return fmt.Sprint(v)
-}
+func asString(v any) string { return convert.String(v) }
 
 func (p *Parser) config() *app.Config {
 	if c := p.liveConfig.Load(); c != nil {

@@ -1,8 +1,6 @@
 package server
 
 import (
-	"crypto/md5"
-	"encoding/hex"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -347,53 +345,32 @@ func (s *Server) torznabItems(items []storage.TorrentDetails, rqnum bool, assign
 }
 
 func (s *Server) torznabItem(src storage.TorrentDetails, rqnum bool, assignedCat string, enrich bool) string {
-	t := s.enrichTorrentWithTracks(cloneMap(src))
+	rel := s.buildReleaseModel(src, rqnum, enrich)
+	t := rel.Torrent
 
-	title := asString(t["title"])
-	if title == "" {
-		title = "Unknown"
-	}
-	display := title
-	if enrich {
-		if voices := stringsFrom(t["voices"]); len(voices) > 0 {
-			display = title + " | [" + strings.Join(voices, " ") + "].rus"
-		}
-	}
-
-	magnet := asString(t["magnet"])
-	details := asString(normalizeDetailURL(t["url"]))
-	tracker := asString(t["trackerName"])
+	display := rel.Display
+	magnet := rel.Magnet
+	details := rel.Details
+	tracker := rel.Tracker
 	if tracker == "" {
 		tracker = "JacOrange"
 	}
-
-	seeders := asInt(t["sid"])
-	leechers := asInt(t["pir"])
-	peers := seeders
-	if leechers > 0 {
-		peers = seeders + leechers
-	}
+	seeders := rel.Seeders
+	leechers := rel.Leechers
+	peers := rel.Peers
 
 	cat := assignedCat
 	if cat == "" {
-		if ids, _ := categories(t); len(ids) > 0 {
-			sort.Ints(ids)
-			cat = strconv.Itoa(ids[0])
+		if len(rel.Categories) > 0 {
+			cat = strconv.Itoa(rel.Categories[0])
 		}
 	}
 	if cat == "" {
 		cat = "2000"
 	}
-
-	size := int64(parseSize(t))
-	infohash := infoHashFromMagnet(magnet)
-	guid := infohash
-	if guid == "" {
-		// A stable id matters more than a pretty one: a client that sees a new
-		// guid for a row it already has grabs it again.
-		sum := md5.Sum([]byte(display))
-		guid = hex.EncodeToString(sum[:])
-	}
+	size := rel.Size
+	infohash := rel.InfoHash
+	guid := rel.GUID
 
 	enclosureType := "application/x-bittorrent"
 	if strings.HasPrefix(strings.ToLower(magnet), "magnet:") {
@@ -422,7 +399,7 @@ func (s *Server) torznabItem(src storage.TorrentDetails, rqnum bool, assignedCat
 	attr("uploadvolumefactor", "1")
 	attr("site", tracker)
 	attr("category", cat)
-	for _, lang := range torznabLanguages(title, tracker, stringsFrom(t["languages"])) {
+	for _, lang := range torznabLanguages(rel.Title, tracker, stringsFrom(t["languages"])) {
 		attr("language", lang)
 	}
 	if !rqnum {

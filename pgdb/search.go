@@ -1,6 +1,7 @@
 package pgdb
 
 import (
+	"context"
 	"strings"
 
 	"jacorange/core"
@@ -21,7 +22,11 @@ import (
 
 // Search is the title/year lookup behind the Lampa-facing endpoints.
 func (db *DB) Search(query, title, titleOriginal string, year, isSerial int) ([]storage.TorrentDetails, error) {
-	items, err := search.SearchWith(db, query, title, titleOriginal, year, isSerial)
+	return db.SearchContext(context.Background(), query, title, titleOriginal, year, isSerial)
+}
+
+func (db *DB) SearchContext(ctx context.Context, query, title, titleOriginal string, year, isSerial int) ([]storage.TorrentDetails, error) {
+	items, err := search.SearchWithContext(ctx, db, query, title, titleOriginal, year, isSerial)
 	if err != nil {
 		return items, err
 	}
@@ -30,7 +35,11 @@ func (db *DB) Search(query, title, titleOriginal string, year, isSerial int) ([]
 
 // JackettSearch serves /api/v2.0/indexers/*/results (and Torznab on top).
 func (db *DB) JackettSearch(p storage.SearchParams) (storage.JackettResult, error) {
-	res, err := search.JackettSearchWith(db, p)
+	return db.JackettSearchContext(context.Background(), p)
+}
+
+func (db *DB) JackettSearchContext(ctx context.Context, p storage.SearchParams) (storage.JackettResult, error) {
+	res, err := search.JackettSearchWithContext(ctx, db, p)
 	if err != nil {
 		return res, err
 	}
@@ -40,7 +49,11 @@ func (db *DB) JackettSearch(p storage.SearchParams) (storage.JackettResult, erro
 
 // TorrentsSearch serves the /api/v1.0/torrents listing.
 func (db *DB) TorrentsSearch(p storage.TorrentsParams) ([]storage.TorrentDetails, error) {
-	items, err := search.TorrentsSearchWith(db, p)
+	return db.TorrentsSearchContext(context.Background(), p)
+}
+
+func (db *DB) TorrentsSearchContext(ctx context.Context, p storage.TorrentsParams) ([]storage.TorrentDetails, error) {
+	items, err := search.TorrentsSearchWithContext(ctx, db, p)
 	if err != nil {
 		return items, err
 	}
@@ -49,7 +62,11 @@ func (db *DB) TorrentsSearch(p storage.TorrentsParams) ([]storage.TorrentDetails
 
 // Qualitys feeds the per-title quality table (the Lampa detail page).
 func (db *DB) Qualitys(name, originalname, typ string, page, take int) (map[string]map[int]storage.QualityRowJSON, error) {
-	return search.QualitysWith(db, name, originalname, typ, page, take)
+	return db.QualitysContext(context.Background(), name, originalname, typ, page, take)
+}
+
+func (db *DB) QualitysContext(ctx context.Context, name, originalname, typ string, page, take int) (map[string]map[int]storage.QualityRowJSON, error) {
+	return search.QualitysWithContext(ctx, db, name, originalname, typ, page, take)
 }
 
 // finishSearch turns the per-tracker records a search produced into the items

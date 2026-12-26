@@ -562,7 +562,7 @@ type Config struct {
 }
 
 func DefaultConfig() Config {
-	return Config{
+	cfg := Config{
 		ListenIP:           "any",
 		ListenPort:         9117,
 		Scheduler:          false,
@@ -591,30 +591,13 @@ func DefaultConfig() Config {
 		FlareSolverr:       FlareSolverrSettings{Enable: true, URL: DefaultFlareSolverrURL, MaxTimeout: DefaultFlareSolverrMaxTimeout},
 		Update:             UpdateSettings{Enable: false, CheckInterval: DefaultUpdateCheckInterval.String(), Docker: true},
 		Auth:               AuthSettings{Enable: true, Login: AuthDefaultLogin},
-		Rutor:              TrackerSettings{Host: "https://rutor.is", ReqMinute: 8, ParseDelay: 7000},
-		Megapeer:           TrackerSettings{Host: "https://megapeer.vip", ReqMinute: 8, ParseDelay: 7000},
-		TorrentBy:          TrackerSettings{Host: "https://torrent.by", ReqMinute: 8, ParseDelay: 7000, InsecureSkipVerify: true},
-		Kinozal:            TrackerSettings{Host: "https://kinozal.guru", ReqMinute: 8, ParseDelay: 7000},
-		NNMClub:            TrackerSettings{Host: "https://nnmclub.to", ReqMinute: 8, ParseDelay: 7000},
-		Bitru:              TrackerSettings{Host: "https://bitru.org", ReqMinute: 8, ParseDelay: 7000},
-		Toloka:             TrackerSettings{Host: "https://toloka.to", ReqMinute: 8, ParseDelay: 7000},
-		Mazepa:             TrackerSettings{Host: "https://mazepa.to", ReqMinute: 8, ParseDelay: 7000},
-		Rutracker:          TrackerSettings{Host: "https://rutracker.org", ReqMinute: 8, ParseDelay: 7000},
-		Selezen:            TrackerSettings{Host: "https://use.selezen.club", ReqMinute: 8, ParseDelay: 7000},
-		Lostfilm:           TrackerSettings{Host: "https://www.lostfilm.tv", ReqMinute: 8, ParseDelay: 7000},
-		Animelayer:         TrackerSettings{Host: "https://animelayer.ru", ReqMinute: 8, ParseDelay: 7000},
-		Anidub:             TrackerSettings{Host: "https://tr.anidub.com", ReqMinute: 8, ParseDelay: 7000},
-		Aniliberty:         TrackerSettings{Host: "https://aniliberty.top", ReqMinute: 8, ParseDelay: 7000},
-		Knaben:             TrackerSettings{Host: "https://api.knaben.org", ReqMinute: 8, ParseDelay: 7000},
-		Anistar:            TrackerSettings{Host: "https://anistar.org", ReqMinute: 8, ParseDelay: 7000},
-		Anifilm:            TrackerSettings{Host: "https://anifilm.pro", ReqMinute: 8, ParseDelay: 7000},
-		Leproduction:       TrackerSettings{Host: "https://www.le-production.tv", ReqMinute: 8, ParseDelay: 7000},
-		Korsars:            TrackerSettings{Host: "https://korsars.pro", ReqMinute: 8, ParseDelay: 7000},
-		Ultradox:           TrackerSettings{Host: "https://ultradox.vip", ReqMinute: 8, ParseDelay: 7000},
-		Viruseproject:      TrackerSettings{Host: "https://viruseproject.tv", ReqMinute: 8, ParseDelay: 7000},
-		Anibelka:           TrackerSettings{Host: "https://anibelka.com", ReqMinute: 8, ParseDelay: 7000},
-		SubsPlease:         TrackerSettings{Host: "https://subsplease.org", ReqMinute: 30, ParseDelay: 1000},
-		Rudub:              TrackerSettings{Host: "https://rudub.world", ReqMinute: 8, ParseDelay: 7000},
 		GlobalProxy:        []ProxySettings{{Pattern: `\.onion`, List: []string{"socks5://127.0.0.1:9050"}}},
 	}
+	for _, def := range ParserDefs() {
+		if def.SharedConfig {
+			continue
+		}
+		*def.Config(&cfg) = def.Default
+	}
+	return cfg
 }

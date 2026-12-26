@@ -431,43 +431,17 @@ func isKnownTracker(name string) bool {
 	return false
 }
 
-var trackerNames = []string{
-	"anibelka", "anidub", "anifilm", "aniliberty", "animelayer", "anistar",
-	"bitru", "bitruapi", "kinozal", "knaben", "korsars", "leproduction",
-	"lostfilm", "mazepa", "megapeer", "nnmclub", "rudub", "rutor", "rutracker",
-	"selezen", "subsplease", "toloka", "torrentby", "ultradox", "viruseproject",
-}
+var trackerNames, trackerSections = buildTrackerCatalog()
 
-// trackerSections maps the cron route name to the app.Config section that holds
-// its settings. Explicit rather than reflective so a rename shows up as a
-// compile error. bitruapi deliberately has no section of its own — it reads
-// cfg.Bitru — so both rows edit Bitru's settings on the trackers page.
-var trackerSections = map[string]string{
-	"anibelka":      "Anibelka",
-	"anidub":        "Anidub",
-	"anifilm":       "Anifilm",
-	"aniliberty":    "Aniliberty",
-	"animelayer":    "Animelayer",
-	"anistar":       "Anistar",
-	"bitru":         "Bitru",
-	"bitruapi":      "Bitru",
-	"kinozal":       "Kinozal",
-	"knaben":        "Knaben",
-	"korsars":       "Korsars",
-	"leproduction":  "Leproduction",
-	"lostfilm":      "Lostfilm",
-	"mazepa":        "Mazepa",
-	"megapeer":      "Megapeer",
-	"nnmclub":       "NNMClub",
-	"rudub":         "Rudub",
-	"rutor":         "Rutor",
-	"rutracker":     "Rutracker",
-	"selezen":       "Selezen",
-	"subsplease":    "SubsPlease",
-	"toloka":        "Toloka",
-	"torrentby":     "TorrentBy",
-	"ultradox":      "Ultradox",
-	"viruseproject": "Viruseproject",
+func buildTrackerCatalog() ([]string, map[string]string) {
+	defs := app.ParserDefs()
+	names := make([]string, 0, len(defs))
+	sections := make(map[string]string, len(defs))
+	for _, def := range defs {
+		names = append(names, def.Name)
+		sections[def.Name] = def.Section
+	}
+	return names, sections
 }
 
 // trackerSettings returns the settings of one cron route. The value comes from

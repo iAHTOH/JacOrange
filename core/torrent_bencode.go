@@ -6,22 +6,26 @@ import (
 	"errors"
 	"net/url"
 	"sort"
-	"strconv"
 	"strings"
+
+	"github.com/anacrolix/torrent/bencode"
 )
 
-type bparser struct {
-	b []byte
-	i int
+// torrentMeta mirrors the two fields of a .torrent that matter for a magnet.
+// Info is captured as raw bencode bytes so its SHA-1 is computed over the
+// exact encoded dictionary, byte for byte.
+type torrentMeta struct {
+	Announce     string        `bencode:"announce"`
+	AnnounceList [][]string    `bencode:"announce-list,omitempty,ignore_unmarshal_type_error"`
+	Info         bencode.Bytes `bencode:"info"`
 }
 
 func TorrentBytesToMagnet(data []byte) string {
-	infoRaw, name, announces, err := parseTorrentMeta(data)
-	if err != nil || len(infoRaw) == 0 {
+	magnet, err := TorrentBytesToMagnetErr(data)
+	if err != nil {
 		return ""
 	}
-	h := sha1.Sum(infoRaw)
-	return buildTorrentMagnet(hex.EncodeToString(h[:]), name, announces)
+	return magnet
 }
 
 // TorrentBytesToMagnetErr is like TorrentBytesToMagnet but also returns the error.
@@ -87,198 +91,38 @@ func buildTorrentMagnet(hexHash, name string, announces []string) string {
 }
 
 func parseTorrentMeta(data []byte) ([]byte, string, []string, error) {
-	p := &bparser{b: data}
-	if len(p.b) == 0 || p.peek() != 'd' {
+	if len(data) == 0 || data[0] != 'd' {
 		return nil, "", nil, errors.New("torrent root is not dict")
 	}
-	p.i++
-	var infoRaw []byte
-	var announces []string
-	for p.i < len(p.b) && p.peek() != 'e' {
-		key, err := p.parseBytes()
-		if err != nil {
+	var meta torrentMeta
+	if err := bencode.Unmarshal(data, &meta); err != nil {
+		var trailing bencode.ErrUnusedTrailingBytes
+		if !errors.As(err, &trailing) {
 			return nil, "", nil, err
 		}
-		switch string(key) {
-		case "announce":
-			v, err := p.parseBytes()
-			if err != nil {
-				return nil, "", nil, err
-			}
-			announces = append(announces, string(v))
-		case "announce-list":
-			vals, err := p.parseAnnounceList()
-			if err != nil {
-				return nil, "", nil, err
-			}
-			announces = append(announces, vals...)
-		case "info":
-			start := p.i
-			if err := p.skipValue(); err != nil {
-				return nil, "", nil, err
-			}
-			// Slice directly into the input — caller owns the byte buffer
-			// for the duration of the call, and downstream consumers
-			// (sha1.Sum, torrentNameFromInfo) only read. Skipping the
-			// previous append([]byte(nil), …) saves one alloc per torrent
-			// equal to the size of the info dict (often hundreds of KiB).
-			infoRaw = p.b[start:p.i]
-		default:
-			if err := p.skipValue(); err != nil {
-				return nil, "", nil, err
-			}
-		}
 	}
-	if p.i >= len(p.b) || p.peek() != 'e' {
-		return nil, "", nil, errors.New("unterminated root dict")
+	if len(meta.Info) == 0 {
+		return nil, "", []string{}, nil
 	}
-	p.i++
-	return infoRaw, torrentNameFromInfo(infoRaw), announces, nil
+	announces := make([]string, 0, 1+len(meta.AnnounceList))
+	if meta.Announce != "" {
+		announces = append(announces, meta.Announce)
+	}
+	for _, tier := range meta.AnnounceList {
+		announces = append(announces, tier...)
+	}
+	return []byte(meta.Info), torrentNameFromInfo(meta.Info), announces, nil
 }
 
 func torrentNameFromInfo(infoRaw []byte) string {
 	if len(infoRaw) == 0 {
 		return ""
 	}
-	p := &bparser{b: infoRaw}
-	if p.peek() != 'd' {
+	var info struct {
+		Name string `bencode:"name"`
+	}
+	if err := bencode.Unmarshal(infoRaw, &info); err != nil {
 		return ""
 	}
-	p.i++
-	for p.i < len(p.b) && p.peek() != 'e' {
-		key, err := p.parseBytes()
-		if err != nil {
-			return ""
-		}
-		if string(key) == "name" {
-			v, err := p.parseBytes()
-			if err != nil {
-				return ""
-			}
-			return string(v)
-		}
-		if err := p.skipValue(); err != nil {
-			return ""
-		}
-	}
-	return ""
+	return info.Name
 }
-
-func (p *bparser) parseAnnounceList() ([]string, error) {
-	if p.peek() != 'l' {
-		// Some torrents have announce-list as empty string "0:" or other non-list value — skip gracefully
-		return nil, p.skipValue()
-	}
-	p.i++
-	var out []string
-	for p.i < len(p.b) && p.peek() != 'e' {
-		if p.peek() == 'l' {
-			p.i++
-			for p.i < len(p.b) && p.peek() != 'e' {
-				v, err := p.parseBytes()
-				if err != nil {
-					return nil, err
-				}
-				out = append(out, string(v))
-			}
-			if p.i >= len(p.b) || p.peek() != 'e' {
-				return nil, errors.New("unterminated nested announce-list")
-			}
-			p.i++
-			continue
-		}
-		v, err := p.parseBytes()
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, string(v))
-	}
-	if p.i >= len(p.b) || p.peek() != 'e' {
-		return nil, errors.New("unterminated announce-list")
-	}
-	p.i++
-	return out, nil
-}
-
-func (p *bparser) skipValue() error {
-	if p.i >= len(p.b) {
-		return errors.New("unexpected eof")
-	}
-	switch ch := p.peek(); {
-	case ch >= '0' && ch <= '9':
-		_, err := p.parseBytes()
-		return err
-	case ch == 'i':
-		p.i++
-		for p.i < len(p.b) && p.b[p.i] != 'e' {
-			p.i++
-		}
-		if p.i >= len(p.b) {
-			return errors.New("unterminated int")
-		}
-		p.i++
-		return nil
-	case ch == 'l':
-		p.i++
-		for p.i < len(p.b) && p.peek() != 'e' {
-			if err := p.skipValue(); err != nil {
-				return err
-			}
-		}
-		if p.i >= len(p.b) {
-			return errors.New("unterminated list")
-		}
-		p.i++
-		return nil
-	case ch == 'd':
-		p.i++
-		for p.i < len(p.b) && p.peek() != 'e' {
-			if _, err := p.parseBytes(); err != nil {
-				return err
-			}
-			if err := p.skipValue(); err != nil {
-				return err
-			}
-		}
-		if p.i >= len(p.b) {
-			return errors.New("unterminated dict")
-		}
-		p.i++
-		return nil
-	default:
-		return errors.New("invalid bencode token")
-	}
-}
-
-func (p *bparser) parseBytes() ([]byte, error) {
-	start := p.i
-	for p.i < len(p.b) && p.b[p.i] != ':' {
-		if p.b[p.i] < '0' || p.b[p.i] > '9' {
-			return nil, errors.New("invalid byte string length")
-		}
-		p.i++
-	}
-	if p.i >= len(p.b) || p.b[p.i] != ':' {
-		return nil, errors.New("byte string missing colon")
-	}
-	n, err := strconv.Atoi(string(p.b[start:p.i]))
-	if err != nil || n < 0 {
-		return nil, errors.New("bad byte string length")
-	}
-	p.i++
-	if p.i+n > len(p.b) {
-		return nil, errors.New("byte string overflow")
-	}
-	v := p.b[p.i : p.i+n]
-	p.i += n
-	return v, nil
-}
-
-func (p *bparser) peek() byte {
-	if p.i >= len(p.b) {
-		return 0
-	}
-	return p.b[p.i]
-}
-
-func (p *bparser) eof() bool { return p.i >= len(p.b) }

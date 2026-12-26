@@ -20,6 +20,7 @@ import (
 	"jacorange/app"
 	"jacorange/core"
 	"jacorange/internal/atomicfile"
+	"jacorange/internal/convert"
 	"jacorange/storage"
 )
 
@@ -890,15 +891,7 @@ func firstNonEmpty(values ...string) string {
 	}
 	return ""
 }
-func asString(v any) string {
-	if v == nil {
-		return ""
-	}
-	if s, ok := v.(string); ok {
-		return s
-	}
-	return fmt.Sprint(v)
-}
+func asString(v any) string { return convert.String(v) }
 func isDisabled(list []string, tracker string) bool {
 	for _, v := range list {
 		if strings.EqualFold(strings.TrimSpace(v), tracker) {

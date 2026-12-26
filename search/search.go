@@ -1,6 +1,7 @@
 package search
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -16,6 +17,15 @@ import (
 	"jacorange/storage"
 )
 
+func keyList(keys map[string]struct{}) []string {
+	out := make([]string, 0, len(keys))
+	for k := range keys {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
 type QualityRow struct {
 	Qualitys   map[int]struct{}
 	Types      map[string]struct{}
@@ -25,6 +35,10 @@ type QualityRow struct {
 }
 
 func JackettSearchWith(src storage.BucketSource, p storage.SearchParams) (storage.JackettResult, error) {
+	return JackettSearchWithContext(context.Background(), src, p)
+}
+
+func JackettSearchWithContext(ctx context.Context, src storage.BucketSource, p storage.SearchParams) (storage.JackettResult, error) {
 	torrents := make(map[string]storage.TorrentDetails, 64)
 	rqnum := p.IsSerial == -1 && p.UserAgent == "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/106.0.0.0 Safari/537.36"
 
@@ -62,12 +76,13 @@ func JackettSearchWith(src storage.BucketSource, p storage.SearchParams) (storag
 	if strings.TrimSpace(title) != "" || strings.TrimSpace(titleOriginal) != "" {
 		n := core.SearchName(title)
 		o := core.SearchName(titleOriginal)
-		keys := src.MatchingKeys([]string{n, o}, false, 0)
-		for _, key := range limitKeysMap(src.GetConfig(), keys) {
-			bucket, err := src.OpenRead(key)
-			if err != nil {
-				continue
-			}
+		keys := limitKeysMap(src.GetConfig(), src.MatchingKeys([]string{n, o}, false, 0))
+		buckets, err := src.OpenReadMany(ctx, keys)
+		if err != nil {
+			return storage.JackettResult{Results: []storage.TorrentDetails{}, RqNum: rqnum}, err
+		}
+		for _, key := range keys {
+			bucket := buckets[key]
 			for _, t := range bucket {
 				if len(asStringSlice(t["types"])) == 0 || strings.Contains(asString(t["title"]), " КПК") {
 					continue
@@ -90,17 +105,20 @@ func JackettSearchWith(src storage.BucketSource, p storage.SearchParams) (storag
 	} else if strings.TrimSpace(query) != "" && len(strings.TrimSpace(query)) > 1 {
 		s := core.SearchName(query)
 		if s != "" {
+			var torrentsSearchErr error
 			torrentsSearch := func(exact, exactdb bool) {
 				limit := 0
 				if !exactdb && limitReads(src.GetConfig()) {
 					limit = src.GetConfig().MaxReadFile
 				}
-				keys := src.MatchingKeys([]string{s}, !exactdb, limit)
-				for _, key := range limitKeysMap(src.GetConfig(), keys) {
-					bucket, err := src.OpenRead(key)
-					if err != nil {
-						continue
-					}
+				keys := limitKeysMap(src.GetConfig(), src.MatchingKeys([]string{s}, !exactdb, limit))
+				buckets, err := src.OpenReadMany(ctx, keys)
+				if err != nil {
+					torrentsSearchErr = err
+					return
+				}
+				for _, key := range keys {
+					bucket := buckets[key]
 					for _, t := range bucket {
 						if exact {
 							sn := asString(t["_sn"])
@@ -128,6 +146,9 @@ func JackettSearchWith(src storage.BucketSource, p storage.SearchParams) (storag
 			// Free text is a partial title search even when an exact alias exists.
 			// Card requests above remain exact and year/type constrained.
 			torrentsSearch(false, false)
+			if torrentsSearchErr != nil {
+				return storage.JackettResult{Results: []storage.TorrentDetails{}, RqNum: rqnum}, torrentsSearchErr
+			}
 		}
 	}
 
@@ -162,6 +183,10 @@ func JackettSearchWith(src storage.BucketSource, p storage.SearchParams) (storag
 }
 
 func TorrentsSearchWith(src storage.BucketSource, p storage.TorrentsParams) ([]storage.TorrentDetails, error) {
+	return TorrentsSearchWithContext(context.Background(), src, p)
+}
+
+func TorrentsSearchWithContext(ctx context.Context, src storage.BucketSource, p storage.TorrentsParams) ([]storage.TorrentDetails, error) {
 	search := strings.TrimSpace(p.Search)
 	if search == "" || len(search) == 1 {
 		return []storage.TorrentDetails{}, nil
@@ -204,11 +229,12 @@ func TorrentsSearchWith(src storage.BucketSource, p storage.TorrentsParams) ([]s
 			keys = keys[:src.GetConfig().MaxReadFile]
 		}
 	}
+	buckets, err := src.OpenReadMany(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
 	for _, key := range keys {
-		bucket, err := src.OpenRead(key)
-		if err != nil {
-			continue
-		}
+		bucket := buckets[key]
 		for _, t := range bucket {
 			if len(asStringSlice(t["types"])) == 0 {
 				continue
@@ -241,6 +267,10 @@ func TorrentsSearchWith(src storage.BucketSource, p storage.TorrentsParams) ([]s
 }
 
 func QualitysWith(src storage.BucketSource, name, originalname, typ string, page, take int) (map[string]map[int]storage.QualityRowJSON, error) {
+	return QualitysWithContext(context.Background(), src, name, originalname, typ, page, take)
+}
+
+func QualitysWithContext(ctx context.Context, src storage.BucketSource, name, originalname, typ string, page, take int) (map[string]map[int]storage.QualityRowJSON, error) {
 	_s := core.SearchName(name)
 	_so := core.SearchName(originalname)
 	if _s == "" && _so == "" {
@@ -267,12 +297,13 @@ func QualitysWith(src storage.BucketSource, name, originalname, typ string, page
 	if limitReads(src.GetConfig()) && len(keys) > src.GetConfig().MaxReadFile {
 		keys = keys[:src.GetConfig().MaxReadFile]
 	}
+	buckets, err := src.OpenReadMany(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
 	result := map[string]map[int]*QualityRow{}
 	for _, key := range keys {
-		bucket, err := src.OpenRead(key)
-		if err != nil {
-			continue
-		}
+		bucket := buckets[key]
 		for _, t := range bucket {
 			if !trackerAllowed(src.GetConfig(), asString(t["trackerName"])) || !qualityEligible(t, typ) {
 				continue
@@ -986,6 +1017,10 @@ func cloneTorrent(src storage.TorrentDetails) storage.TorrentDetails {
 }
 
 func SearchWith(src storage.BucketSource, query, title, titleOriginal string, year, isSerial int) ([]storage.TorrentDetails, error) {
+	return SearchWithContext(context.Background(), src, query, title, titleOriginal, year, isSerial)
+}
+
+func SearchWithContext(ctx context.Context, src storage.BucketSource, query, title, titleOriginal string, year, isSerial int) ([]storage.TorrentDetails, error) {
 	torrents := make(map[string]storage.TorrentDetails, 64)
 	add := func(t storage.TorrentDetails) {
 		url := asString(t["url"])
@@ -1004,11 +1039,12 @@ func SearchWith(src storage.BucketSource, query, title, titleOriginal string, ye
 		n := core.SearchName(title)
 		o := core.SearchName(titleOriginal)
 		keys := src.MatchingKeys([]string{n, o}, false, 0)
+		buckets, err := src.OpenReadMany(ctx, keyList(keys))
+		if err != nil {
+			return nil, err
+		}
 		for key := range keys {
-			bucket, err := src.OpenRead(key)
-			if err != nil {
-				continue
-			}
+			bucket := buckets[key]
 			for _, t := range bucket {
 				sn := asString(t["_sn"])
 				if sn == "" {
@@ -1031,11 +1067,12 @@ func SearchWith(src storage.BucketSource, query, title, titleOriginal string, ye
 		if len(keys) == 0 {
 			keys = src.MatchingKeys([]string{s}, true, 0)
 		}
+		buckets, err := src.OpenReadMany(ctx, keyList(keys))
+		if err != nil {
+			return nil, err
+		}
 		for key := range keys {
-			bucket, err := src.OpenRead(key)
-			if err != nil {
-				continue
-			}
+			bucket := buckets[key]
 			for _, t := range bucket {
 				if strings.Contains(asString(t["title"]), " КПК") {
 					continue
