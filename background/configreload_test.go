@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -68,5 +69,49 @@ func TestConfigReloaderFiresOnWrite(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run did not exit after cancel")
+	}
+}
+
+// Concurrent checks must be serialized: one check that read an older file
+// snapshot cannot overwrite the config installed by a newer one.
+func TestConfigReloaderSerializesConcurrentChecks(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "init.yaml")
+	initial := app.DefaultConfig()
+	initial.ListenPort = 9117
+	if err := os.WriteFile(path, []byte(app.MarshalYAML(initial)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cr := NewConfigReloader(path, initial)
+
+	updated := initial
+	updated.ListenPort = 9137
+	if err := os.WriteFile(path, []byte(app.MarshalYAML(updated)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Guarantee a distinct mtime even on coarse filesystems.
+	t2 := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(path, t2, t2)
+	cr.mu.Lock()
+	cr.lastMod = time.Now().Add(-time.Second)
+	cr.mu.Unlock()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cr.check()
+		}()
+	}
+	wg.Wait()
+
+	if got := cr.Current().ListenPort; got != 9137 {
+		t.Fatalf("Current().ListenPort = %d, want 9137", got)
+	}
+	// A second check without touching the file must be a no-op.
+	cr.check()
+	if got := cr.Current().ListenPort; got != 9137 {
+		t.Fatalf("after no-op check port = %d, want 9137", got)
 	}
 }

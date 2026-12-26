@@ -480,7 +480,10 @@ func (s *Server) handleAdminBackupRestore(w http.ResponseWriter, r *http.Request
 	}
 
 	if newCfg != nil {
-		if err := writeFileWithBackup("init.yaml", []byte(app.MarshalYAML(*newCfg))); err != nil {
+		app.ConfigFileMu.Lock()
+		err := writeFileWithBackup("init.yaml", []byte(app.MarshalYAML(*newCfg)))
+		app.ConfigFileMu.Unlock()
+		if err != nil {
 			report.Errors = append(report.Errors, "init.yaml: "+err.Error())
 		} else {
 			report.Restored = append(report.Restored, "init.yaml")
@@ -523,11 +526,14 @@ func (s *Server) handleAdminBackupRestore(w http.ResponseWriter, r *http.Request
 	// Reload through the startup parser so the running process matches the
 	// file, exactly as a save from /settings does.
 	if newCfg != nil {
+		app.ConfigFileMu.Lock()
 		reloaded, err := app.LoadConfig("init.yaml")
+		if err == nil {
+			s.UpdateConfig(reloaded)
+		}
+		app.ConfigFileMu.Unlock()
 		if err != nil {
 			report.Errors = append(report.Errors, "written, but reload failed: "+err.Error())
-		} else {
-			s.UpdateConfig(reloaded)
 		}
 	}
 

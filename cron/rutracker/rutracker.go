@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jacorange/app"
@@ -67,12 +68,13 @@ func (t *Task) MarkToday(loc *time.Location) {
 }
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	DataDir string
-	Fetcher *core.Fetcher
-	loc     *time.Location
-	mu      sync.Mutex
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	DataDir    string
+	Fetcher    *core.Fetcher
+	loc        *time.Location
+	mu         sync.Mutex
 	// One flag for Parse and ParseAllTask, not one each. With a guard apiece
 	// both swept at once — parsealltask is scheduled every few minutes while a
 	// full sweep runs for hours — so two runs drove the same session, the same
@@ -273,12 +275,12 @@ func (p *Parser) loginBlocked() (time.Duration, string, bool) {
 }
 
 func (p *Parser) takeLogin(ctx context.Context) bool {
-	host := strings.TrimRight(p.Config.Rutracker.Host, "/")
-	if host == "" || p.Config.Rutracker.Login.U == "" {
+	host := strings.TrimRight(p.config().Rutracker.Host, "/")
+	if host == "" || p.config().Rutracker.Login.U == "" {
 		log.Println("rutracker: login skipped — no host or login configured")
 		return false
 	}
-	log.Printf("rutracker: attempting login to %s as %s", host, p.Config.Rutracker.Login.U)
+	log.Printf("rutracker: attempting login to %s as %s", host, p.config().Rutracker.Login.U)
 	loginURL := host + "/forum/login.php"
 
 	// /forum/login.php sits behind the same Cloudflare challenge as the rest
@@ -295,8 +297,8 @@ func (p *Parser) takeLogin(ctx context.Context) bool {
 	// used to require the raw client — Set-Cookie off the 302, and not
 	// following that redirect — are now FetchResult.Header and
 	// FetchOptions.NoRedirect.
-	ua := strings.TrimSpace(p.Config.Rutracker.UserAgent)
-	postCookie := strings.TrimSpace(p.Config.Rutracker.Cookie)
+	ua := strings.TrimSpace(p.config().Rutracker.UserAgent)
+	postCookie := strings.TrimSpace(p.config().Rutracker.Cookie)
 	if flareCookie, flareUA := p.Fetcher.GetFlareCookies(loginURL); flareCookie != "" {
 		postCookie = core.MergeCookieStrings(postCookie, flareCookie)
 		if ua == "" {
@@ -317,11 +319,11 @@ func (p *Parser) takeLogin(ctx context.Context) bool {
 	}
 
 	form := url.Values{
-		"login_username": {p.Config.Rutracker.Login.U},
-		"login_password": {p.Config.Rutracker.Login.P},
+		"login_username": {p.config().Rutracker.Login.U},
+		"login_password": {p.config().Rutracker.Login.P},
 		"login":          {"\xc2\xf5\xee\xe4"}, // "Вход" in CP1251
 	}
-	tracker := p.Config.Rutracker
+	tracker := p.config().Rutracker
 	tracker.Cookie = postCookie
 	// Asks for standard mode without relying on it: Do re-promotes any domain
 	// in the CF auto-detect registry, and rutracker.org is in it. Harmless —
@@ -512,7 +514,7 @@ func (p *Parser) ensureLogin(ctx context.Context) error {
 	// reason (deliberately — a config problem must not open a 15-minute
 	// cooldown), so it has to be named here or it falls through to the generic
 	// message and the distinction is lost again.
-	if strings.TrimSpace(p.Config.Rutracker.Host) == "" || strings.TrimSpace(p.Config.Rutracker.Login.U) == "" {
+	if strings.TrimSpace(p.config().Rutracker.Host) == "" || strings.TrimSpace(p.config().Rutracker.Login.U) == "" {
 		return fmt.Errorf("rutracker: login is not configured: %w", core.ErrNotAuthorized)
 	}
 	if remaining, reason, blocked := p.loginBlocked(); blocked {
@@ -539,7 +541,7 @@ func (p *Parser) Parse(ctx context.Context, page int) (ParseResult, error) {
 	p.busy = true
 	p.mu.Unlock()
 	defer func() { p.mu.Lock(); p.busy = false; p.mu.Unlock() }()
-	if isDisabled(p.Config.DisableTrackers, trackerName) {
+	if isDisabled(p.config().DisableTrackers, trackerName) {
 		return ParseResult{Status: "disabled"}, nil
 	}
 	if err := p.ensureLogin(ctx); err != nil {
@@ -751,11 +753,11 @@ func (p *Parser) ParseAllTask(ctx context.Context, force bool) (string, error) {
 			if !force && !core.PendingInCycle(&task, cycle) {
 				continue
 			}
-			if p.Config.Rutracker.ParseDelay > 0 {
+			if p.config().Rutracker.ParseDelay > 0 {
 				select {
 				case <-ctx.Done():
 					return "", ctx.Err()
-				case <-time.After(time.Duration(p.Config.Rutracker.ParseDelay) * time.Millisecond):
+				case <-time.After(time.Duration(p.config().Rutracker.ParseDelay) * time.Millisecond):
 				}
 			}
 			items, err := p.parsePage(ctx, cat, task.Page)
@@ -847,11 +849,11 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 			list = list[:pages]
 		}
 		for _, task := range list {
-			if p.Config.Rutracker.ParseDelay > 0 {
+			if p.config().Rutracker.ParseDelay > 0 {
 				select {
 				case <-ctx.Done():
 					return "", ctx.Err()
-				case <-time.After(time.Duration(p.Config.Rutracker.ParseDelay) * time.Millisecond):
+				case <-time.After(time.Duration(p.config().Rutracker.ParseDelay) * time.Millisecond):
 				}
 			}
 			items, err := p.parsePage(ctx, cat, task.Page)
@@ -962,7 +964,7 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]storage
 		// the retry failed over a session that was in fact fine. Once per
 		// re-login, not per page: bitru's per-page invalidation is the shape
 		// that caused a cold-solve storm.
-		p.Fetcher.InvalidateSession(requestHost(p.Config.Rutracker))
+		p.Fetcher.InvalidateSession(requestHost(p.config().Rutracker))
 		htmlBody, err = p.fetchPage(ctx, cat, page)
 		if err != nil {
 			return nil, err
@@ -977,7 +979,7 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]storage
 		}
 		log.Printf("rutracker: re-login recovered cat=%s page=%d", cat, page)
 	}
-	return parseTopicRows(htmlBody, strings.TrimRight(p.Config.Rutracker.Host, "/"), func(string, string) string { return cat }), nil
+	return parseTopicRows(htmlBody, strings.TrimRight(p.config().Rutracker.Host, "/"), func(string, string) string { return cat }), nil
 }
 
 // parseTopicRows turns a rutracker listing into records. Shared by the forum
@@ -1016,7 +1018,7 @@ func parseTopicRows(htmlBody, host string, catFor func(row, title string) string
 func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDetails, seenURLs map[string]struct{}) (int, int, int, int, int, error) {
 	added, updated, skipped, duplicates, failed := 0, 0, 0, 0, 0
 	skipCached, skipSame, skipEmpty := 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Rutracker.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Rutracker.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	if seenURLs == nil {
@@ -1077,7 +1079,7 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDet
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipSame++
 			skipped++
@@ -1105,10 +1107,10 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDet
 }
 
 func (p *Parser) fetchCategoryRoot(ctx context.Context, cat string) (string, error) {
-	return p.fetch(ctx, fmt.Sprintf("%s/forum/viewforum.php?f=%s", requestHost(p.Config.Rutracker), cat))
+	return p.fetch(ctx, fmt.Sprintf("%s/forum/viewforum.php?f=%s", requestHost(p.config().Rutracker), cat))
 }
 func (p *Parser) fetchPage(ctx context.Context, cat string, page int) (string, error) {
-	url := fmt.Sprintf("%s/forum/viewforum.php?f=%s", requestHost(p.Config.Rutracker), cat)
+	url := fmt.Sprintf("%s/forum/viewforum.php?f=%s", requestHost(p.config().Rutracker), cat)
 	if page > 0 {
 		url += fmt.Sprintf("&start=%d", page*50)
 	}
@@ -1129,7 +1131,7 @@ func (p *Parser) fetch(ctx context.Context, rawURL string) (string, error) {
 	if c := p.getCookie(); c != "" {
 		cookie = c
 	} else {
-		cookie = p.Config.Rutracker.Cookie
+		cookie = p.config().Rutracker.Cookie
 	}
 	isListing := strings.Contains(rawURL, "viewforum.php")
 	delays := []time.Duration{0, 5 * time.Second, 10 * time.Second, 15 * time.Second}
@@ -1151,7 +1153,7 @@ func (p *Parser) fetch(ctx context.Context, rawURL string) (string, error) {
 		}
 		last := attempt == len(delays)-1
 		started := time.Now()
-		data, status, err := p.Fetcher.DownloadExt(rawURL, p.Config.Rutracker, cookie, p.Config.Rutracker.UserAgent)
+		data, status, err := p.Fetcher.DownloadExt(rawURL, p.config().Rutracker, cookie, p.config().Rutracker.UserAgent)
 		elapsed := time.Since(started).Round(time.Millisecond)
 		if err != nil {
 			log.Printf("rutracker: fetch err elapsed=%s attempt=%d url=%s err=%v", elapsed, attempt+1, rawURL, err)
@@ -1754,9 +1756,9 @@ func (p *Parser) fetchQuickPage(ctx context.Context, rawURL string) (string, err
 	}
 	cookie := p.getCookie()
 	if cookie == "" {
-		cookie = p.Config.Rutracker.Cookie
+		cookie = p.config().Rutracker.Cookie
 	}
-	data, status, err := p.Fetcher.DownloadExt(rawURL, p.Config.Rutracker, cookie, p.Config.Rutracker.UserAgent)
+	data, status, err := p.Fetcher.DownloadExt(rawURL, p.config().Rutracker, cookie, p.config().Rutracker.UserAgent)
 	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
 		if p.searchGate.Block(searchHoldOff, "throttled (HTTP "+strconv.Itoa(status)+")") {
 			log.Printf("rutracker: %s answered HTTP %d — no on-demand fetches for %s; "+
@@ -1789,7 +1791,7 @@ func (p *Parser) fetchQuickPage(ctx context.Context, rawURL string) (string, err
 // page, magnets resolved from the topic pages, everything stored through the
 // ordinary save path.
 func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
-	host := requestHost(p.Config.Rutracker)
+	host := requestHost(p.config().Rutracker)
 	if host == "" {
 		return 0, fmt.Errorf("rutracker: host is not configured")
 	}
@@ -1798,7 +1800,7 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	items := parseSearchRows(htmlBody, strings.TrimRight(p.Config.Rutracker.Host, "/"))
+	items := parseSearchRows(htmlBody, strings.TrimRight(p.config().Rutracker.Host, "/"))
 	if len(items) == 0 {
 		log.Printf("rutracker: quicksearch query=%q parsed 0 rows from %d bytes", query, len(htmlBody))
 		return 0, nil
@@ -1932,4 +1934,19 @@ func parseSearchRows(htmlBody, host string) []storage.TorrentDetails {
 		}.ToMap())
 	}
 	return out
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
+	}
 }

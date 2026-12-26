@@ -168,7 +168,7 @@ flaresolverr:
 #                    under a minute is clamped to a minute (GitHub API quota).
 #   prerelease     — also consider alpha/beta/rc releases.
 #   github_token   — optional token: raises the 60 req/h anonymous API limit and
-#                    is required for a private fork. Hidden from SafeConfigJSON.
+#                    is required for a private fork. Never exposed by the public config view.
 #   docker         — allow applying an update inside a container through
 #                    /var/run/docker.sock: a helper container pulls the new
 #                    image and recreates the compose service. Without the

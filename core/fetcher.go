@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -32,7 +33,7 @@ import (
 var (
 	flareSvcMu  sync.Mutex
 	flareSvc    *byparrClient
-	flareSvcCfg app.FlareSolverrSettings
+	flareSvcCfg atomic.Pointer[app.FlareSolverrSettings]
 
 	// flareSolveSem caps total concurrent solves against the external service.
 	flareSolveSem = make(chan struct{}, 2)
@@ -129,12 +130,32 @@ func InitFlareService(cfg app.FlareSolverrSettings) {
 	if cfg.MaxTimeout <= 0 {
 		cfg.MaxTimeout = app.DefaultFlareSolverrMaxTimeout
 	}
-	flareSvcCfg = cfg
+	flareSvcMu.Lock()
+	if flareSvcCfg.Load() != nil && currentFlareConfig() == cfg {
+		flareSvcMu.Unlock()
+		return
+	}
+	stored := cfg
+	flareSvcCfg.Store(&stored)
+	if flareSvc != nil {
+		old := flareSvc
+		flareSvc = nil
+		if old.http != nil {
+			old.http.CloseIdleConnections()
+		}
+	}
+	flareSvcMu.Unlock()
 	if !cfg.Enable {
 		log.Printf("flaresolverr: disabled in config — CF-gated trackers will not be solved")
 		return
 	}
 	log.Printf("flaresolverr: using external service %s (max_timeout=%dms)", normalizeV1Endpoint(cfg.URL), cfg.MaxTimeout)
+}
+func currentFlareConfig() app.FlareSolverrSettings {
+	if p := flareSvcCfg.Load(); p != nil {
+		return *p
+	}
+	return app.FlareSolverrSettings{}
 }
 
 // CloseFlareService stops accepting new solves and waits for the in-flight
@@ -223,10 +244,8 @@ func flareWaitSeconds(haveClearance bool) int {
 // flareMaxTimeout is the maxTimeout sent to the external service. Zero means
 // "not configured", which falls back to the documented default.
 func flareMaxTimeout() int {
-	flareSvcMu.Lock()
-	defer flareSvcMu.Unlock()
-	if flareSvcCfg.MaxTimeout > 0 {
-		return flareSvcCfg.MaxTimeout
+	if cfg := currentFlareConfig(); cfg.MaxTimeout > 0 {
+		return cfg.MaxTimeout
 	}
 	return app.DefaultFlareSolverrMaxTimeout
 }
@@ -418,7 +437,7 @@ func getFlareService() *byparrClient {
 	flareSvcMu.Lock()
 	defer flareSvcMu.Unlock()
 	if flareSvc == nil {
-		flareSvc = newByparrClient(flareSvcCfg)
+		flareSvc = newByparrClient(currentFlareConfig())
 	}
 	return flareSvc
 }
@@ -426,11 +445,11 @@ func getFlareService() *byparrClient {
 // flareServiceEnabled reports whether an external solving service is
 // configured. A disabled service answers every solve with an error rather than
 // silently pretending the page came back.
-func flareServiceEnabled() bool { return flareSvcCfg.Enable }
+func flareServiceEnabled() bool { return currentFlareConfig().Enable }
 
 // Fetcher provides unified HTTP fetching with configurable mode per tracker.
 type Fetcher struct {
-	cfg app.Config
+	cfg atomic.Pointer[app.Config]
 
 	// Cookie cache: domain -> cached session
 	flareMu    sync.RWMutex
@@ -457,15 +476,35 @@ const flareSessionTTL = 60 * time.Minute
 // Previously-solved sessions written to SetFlarePersistDir are rehydrated so
 // quick restarts don't trigger a fresh Chrome solve for every tracker.
 func NewFetcher(cfg app.Config) *Fetcher {
-	return &Fetcher{
-		cfg:        cfg,
+	c := cfg
+	f := &Fetcher{
 		flareCache: loadFlareSessions(flareSessionTTL),
 	}
+	f.cfg.Store(&c)
+	return f
 }
 
-// UpdateConfig updates the fetcher's config (for hot-reload).
+// GetConfig returns a snapshot of the fetcher's current configuration.
+func (f *Fetcher) GetConfig() app.Config {
+	if p := f.cfg.Load(); p != nil {
+		return *p
+	}
+	return app.Config{}
+}
+
+// UpdateConfig updates the fetcher's config for hot-reload. Credential or
+// proxy changes invalidate the TLS-client cache so no stale proxy/password
+// connection pool survives the reload.
 func (f *Fetcher) UpdateConfig(cfg app.Config) {
-	f.cfg = cfg
+	old := f.GetConfig()
+	c := cfg
+	f.cfg.Store(&c)
+	if !reflect.DeepEqual(old.GlobalProxy, cfg.GlobalProxy) {
+		ResetTLSClientCache()
+	}
+	if old.FlareSolverr != cfg.FlareSolverr {
+		InitFlareService(cfg.FlareSolverr)
+	}
 }
 
 // GetFlareCookies returns cached or freshly solved flaresolverr cookies and user-agent for a URL's domain.
@@ -543,7 +582,7 @@ func (f *Fetcher) GetExt(rawURL string, tracker app.TrackerSettings, extraCookie
 	}
 
 	cookie := strings.TrimSpace(tracker.Cookie)
-	profile := profileForURL(rawURL, tracker.UseProxy, tracker.InsecureSkipVerify, f.cfg)
+	profile := profileForURL(rawURL, tracker.UseProxy, tracker.InsecureSkipVerify, f.GetConfig())
 
 	switch mode {
 	case "flaresolverr":
@@ -649,7 +688,7 @@ func (f *Fetcher) Do(rawURL string, tracker app.TrackerSettings, opts FetchOptio
 	}
 
 	cookie := strings.TrimSpace(tracker.Cookie)
-	profile := profileForURL(rawURL, tracker.UseProxy, tracker.InsecureSkipVerify, f.cfg)
+	profile := profileForURL(rawURL, tracker.UseProxy, tracker.InsecureSkipVerify, f.GetConfig())
 	profile.noRedirect = opts.NoRedirect
 
 	// GET in flare mode goes through the full browser-aware path so it can

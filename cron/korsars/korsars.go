@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jacorange/app"
@@ -96,12 +97,13 @@ func (t *Task) MarkToday(loc *time.Location) {
 }
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	DataDir string
-	Fetcher *core.Fetcher
-	loc     *time.Location
-	mu      sync.Mutex
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	DataDir    string
+	Fetcher    *core.Fetcher
+	loc        *time.Location
+	mu         sync.Mutex
 	// One flag for Parse and ParseAllTask, not one each. With a guard apiece
 	// both swept at once — parsealltask is scheduled every few minutes while a
 	// full sweep runs for hours — so two runs drove the same session, the same
@@ -113,7 +115,6 @@ type Parser struct {
 	cookieMu sync.Mutex
 	cookie   string
 	cookieT  time.Time
-	domain   string
 }
 
 type ParseResult struct {
@@ -134,21 +135,15 @@ func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 		Fetcher: core.NewFetcher(cfg),
 		loc:     loc,
 		tasks:   map[string][]Task{},
-		domain:  core.DomainFromHost(cfg.Korsars.Host),
 	}
 	p.gate = core.NewLoginGate(trackerName)
 	_ = p.loadTasks()
-	if saved, savedT := core.DefaultSessionStore().LoadAuth(p.domain); saved != "" && time.Since(savedT) < 24*time.Hour {
+	if saved, savedT := core.DefaultSessionStore().LoadAuth(core.DomainFromHost(cfg.Korsars.Host)); saved != "" && time.Since(savedT) < 24*time.Hour {
 		p.cookie = saved
 		p.cookieT = savedT
 		log.Printf("korsars: loaded saved cookie from disk (age=%s)", time.Since(savedT).Round(time.Second))
 	}
 	return p
-}
-
-func (p *Parser) UpdateConfig(cfg app.Config) {
-	p.Config = cfg
-	p.domain = core.DomainFromHost(cfg.Korsars.Host)
 }
 
 // invalidateCookie drops the in-memory + on-disk auth cookie so the next
@@ -159,8 +154,8 @@ func (p *Parser) invalidateCookie() {
 	p.cookie = ""
 	p.cookieT = time.Time{}
 	p.cookieMu.Unlock()
-	if p.domain != "" {
-		_ = core.DefaultSessionStore().DeleteAuth(p.domain)
+	if domain := core.DomainFromHost(p.config().Korsars.Host); domain != "" {
+		_ = core.DefaultSessionStore().DeleteAuth(domain)
 	}
 }
 
@@ -181,11 +176,11 @@ func (p *Parser) getCookie() string {
 // password must not be retried in a loop, and a transport failure is worth
 // another try. All four entrypoints answered the same flat "login failed".
 func (p *Parser) takeLogin(ctx context.Context) error {
-	host := strings.TrimRight(p.Config.Korsars.Host, "/")
-	if host == "" || strings.TrimSpace(p.Config.Korsars.Login.U) == "" {
+	host := strings.TrimRight(p.config().Korsars.Host, "/")
+	if host == "" || strings.TrimSpace(p.config().Korsars.Login.U) == "" {
 		return fmt.Errorf("korsars: login is not configured: %w", core.ErrNotAuthorized)
 	}
-	log.Printf("korsars: attempting login to %s as %s", host, p.Config.Korsars.Login.U)
+	log.Printf("korsars: attempting login to %s as %s", host, p.config().Korsars.Login.U)
 	loginClient := &http.Client{
 		Timeout: 20 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -193,8 +188,8 @@ func (p *Parser) takeLogin(ctx context.Context) error {
 		},
 	}
 	form := url.Values{
-		"login_username": {p.Config.Korsars.Login.U},
-		"login_password": {p.Config.Korsars.Login.P},
+		"login_username": {p.config().Korsars.Login.U},
+		"login_password": {p.config().Korsars.Login.P},
 		"autologin":      {"1"},
 		"login":          {"Вход"},
 	}
@@ -225,7 +220,7 @@ func (p *Parser) takeLogin(ctx context.Context) error {
 	p.cookie = cookieStr
 	p.cookieT = time.Now()
 	p.cookieMu.Unlock()
-	_ = core.DefaultSessionStore().SaveAuth(p.domain, cookieStr)
+	_ = core.DefaultSessionStore().SaveAuth(core.DomainFromHost(p.config().Korsars.Host), cookieStr)
 	log.Printf("korsars: login OK, got bb_data")
 	return nil
 }
@@ -254,7 +249,7 @@ func (p *Parser) Parse(ctx context.Context, page int) (ParseResult, error) {
 	p.mu.Unlock()
 	defer func() { p.mu.Lock(); p.busy = false; p.mu.Unlock() }()
 
-	if isDisabled(p.Config.DisableTrackers, trackerName) {
+	if isDisabled(p.config().DisableTrackers, trackerName) {
 		return ParseResult{Status: "disabled"}, nil
 	}
 	if err := p.ensureLogin(ctx); err != nil {
@@ -417,11 +412,11 @@ func (p *Parser) ParseAllTask(ctx context.Context, force bool) (string, error) {
 			if !force && !core.PendingInCycle(&task, cycle) {
 				continue
 			}
-			if p.Config.Korsars.ParseDelay > 0 {
+			if p.config().Korsars.ParseDelay > 0 {
 				select {
 				case <-ctx.Done():
 					return "", ctx.Err()
-				case <-time.After(time.Duration(p.Config.Korsars.ParseDelay) * time.Millisecond):
+				case <-time.After(time.Duration(p.config().Korsars.ParseDelay) * time.Millisecond):
 				}
 			}
 			items, err := p.parsePage(ctx, cat, task.Page)
@@ -499,11 +494,11 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 			list = list[:pages]
 		}
 		for _, task := range list {
-			if p.Config.Korsars.ParseDelay > 0 {
+			if p.config().Korsars.ParseDelay > 0 {
 				select {
 				case <-ctx.Done():
 					return "", ctx.Err()
-				case <-time.After(time.Duration(p.Config.Korsars.ParseDelay) * time.Millisecond):
+				case <-time.After(time.Duration(p.config().Korsars.ParseDelay) * time.Millisecond):
 				}
 			}
 			items, err := p.parsePage(ctx, cat, task.Page)
@@ -600,7 +595,7 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]storage
 		}
 		log.Printf("korsars: re-login recovered cat=%s page=%d", cat, page)
 	}
-	host := strings.TrimRight(p.Config.Korsars.Host, "/")
+	host := strings.TrimRight(p.config().Korsars.Host, "/")
 	rows := strings.Split(htmlBody, `id="tt-`)
 	out := make([]storage.TorrentDetails, 0, len(rows))
 	for _, row := range rows[1:] {
@@ -653,7 +648,7 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]storage
 
 func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDetails, seenURLs map[string]struct{}) (int, int, int, int, int, error) {
 	added, updated, skipped, duplicates, failed := 0, 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Korsars.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Korsars.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	if seenURLs == nil {
@@ -706,7 +701,7 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDet
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -730,11 +725,11 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDet
 }
 
 func (p *Parser) fetchCategoryRoot(ctx context.Context, cat string) (string, error) {
-	return p.fetch(ctx, fmt.Sprintf("%s/viewforum.php?f=%s", requestHost(p.Config.Korsars), cat))
+	return p.fetch(ctx, fmt.Sprintf("%s/viewforum.php?f=%s", requestHost(p.config().Korsars), cat))
 }
 
 func (p *Parser) fetchPage(ctx context.Context, cat string, page int) (string, error) {
-	u := fmt.Sprintf("%s/viewforum.php?f=%s", requestHost(p.Config.Korsars), cat)
+	u := fmt.Sprintf("%s/viewforum.php?f=%s", requestHost(p.config().Korsars), cat)
 	if page > 0 {
 		u += fmt.Sprintf("&start=%d", page*50)
 	}
@@ -742,7 +737,7 @@ func (p *Parser) fetchPage(ctx context.Context, cat string, page int) (string, e
 }
 
 func (p *Parser) fetch(ctx context.Context, rawURL string) (string, error) {
-	ts := p.Config.Korsars
+	ts := p.config().Korsars
 	if c := p.getCookie(); c != "" {
 		ts.Cookie = c
 	}
@@ -914,4 +909,19 @@ func isDisabled(list []string, name string) bool {
 		}
 	}
 	return false
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
+	}
 }

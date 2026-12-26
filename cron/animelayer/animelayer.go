@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"path/filepath"
@@ -67,9 +68,10 @@ type ParseResult struct {
 }
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	Fetcher *core.Fetcher
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	Fetcher    *core.Fetcher
 
 	mu               sync.Mutex
 	working          bool
@@ -101,7 +103,7 @@ func (p *Parser) Parse(ctx context.Context, maxpage int) (ParseResult, error) {
 		p.working = false
 		p.mu.Unlock()
 	}()
-	if isDisabled(p.Config.DisableTrackers, trackerName) {
+	if isDisabled(p.config().DisableTrackers, trackerName) {
 		return ParseResult{Status: "disabled"}, nil
 	}
 	if maxpage <= 0 {
@@ -134,11 +136,11 @@ func (p *Parser) Parse(ctx context.Context, maxpage int) (ParseResult, error) {
 		if parsed == 0 {
 			break // no more results
 		}
-		if page < maxpage && p.Config.Animelayer.ParseDelay > 0 {
+		if page < maxpage && p.config().Animelayer.ParseDelay > 0 {
 			select {
 			case <-ctx.Done():
 				return res, ctx.Err()
-			case <-time.After(time.Duration(p.Config.Animelayer.ParseDelay) * time.Millisecond):
+			case <-time.After(time.Duration(p.config().Animelayer.ParseDelay) * time.Millisecond):
 			}
 		}
 	}
@@ -147,7 +149,7 @@ func (p *Parser) Parse(ctx context.Context, maxpage int) (ParseResult, error) {
 }
 
 func (p *Parser) parsePage(ctx context.Context, page int) (int, int, int, int, int, error) {
-	baseHost := ensureHTTPS(firstNonEmpty(strings.TrimSpace(p.Config.Animelayer.Alias), strings.TrimSpace(p.Config.Animelayer.Host)))
+	baseHost := ensureHTTPS(firstNonEmpty(strings.TrimSpace(p.config().Animelayer.Alias), strings.TrimSpace(p.config().Animelayer.Host)))
 	if baseHost == "" {
 		return 0, 0, 0, 0, 0, nil
 	}
@@ -231,7 +233,7 @@ func parseListing(body, baseHost string, page int) []storage.TorrentDetails {
 func (p *Parser) saveTorrents(ctx context.Context, cookie string, torrents []storage.TorrentDetails) (int, int, int, int, int, error) {
 	parsedCount := len(torrents)
 	addedCount, updatedCount, skippedCount, failedCount := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Animelayer.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Animelayer.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	var abortErr error
@@ -292,7 +294,7 @@ func (p *Parser) saveTorrents(ctx context.Context, cookie string, torrents []sto
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, t, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, t, p.config().TracksAttempt)
 		if !result.Changed {
 			skippedCount++
 			continue
@@ -327,7 +329,7 @@ func (p *Parser) invalidateCookie() {
 }
 
 func (p *Parser) ensureCookie(ctx context.Context) (string, error) {
-	if cfg := strings.TrimSpace(p.Config.Animelayer.Cookie); cfg != "" {
+	if cfg := strings.TrimSpace(p.config().Animelayer.Cookie); cfg != "" {
 		return cfg, nil
 	}
 	p.cookieMu.Lock()
@@ -360,8 +362,8 @@ func (p *Parser) ensureCookie(ctx context.Context) (string, error) {
 // loginConfigured reports whether init.yaml supplies something to authenticate
 // with — either a ready-made cookie or a username/password pair.
 func (p *Parser) loginConfigured() bool {
-	return strings.TrimSpace(p.Config.Animelayer.Cookie) != "" ||
-		(strings.TrimSpace(p.Config.Animelayer.Login.U) != "" && strings.TrimSpace(p.Config.Animelayer.Login.P) != "")
+	return strings.TrimSpace(p.config().Animelayer.Cookie) != "" ||
+		(strings.TrimSpace(p.config().Animelayer.Login.U) != "" && strings.TrimSpace(p.config().Animelayer.Login.P) != "")
 }
 
 // authorize resolves a session cookie and proves it is actually logged in
@@ -384,7 +386,7 @@ func (p *Parser) authorize(ctx context.Context) error {
 	if ok {
 		return nil
 	}
-	if strings.TrimSpace(p.Config.Animelayer.Cookie) != "" {
+	if strings.TrimSpace(p.config().Animelayer.Cookie) != "" {
 		// A cookie pinned in init.yaml cannot be refreshed from here.
 		return fmt.Errorf("%w: replace the cookie in init.yaml", errUnauthorized)
 	}
@@ -409,7 +411,7 @@ func (p *Parser) authorize(ctx context.Context) error {
 // validateCookie fetches the catalog and reports whether animelayer treated the
 // request as logged in.
 func (p *Parser) validateCookie(ctx context.Context, cookie string) (bool, error) {
-	baseHost := ensureHTTPS(firstNonEmpty(strings.TrimSpace(p.Config.Animelayer.Alias), strings.TrimSpace(p.Config.Animelayer.Host)))
+	baseHost := ensureHTTPS(firstNonEmpty(strings.TrimSpace(p.config().Animelayer.Alias), strings.TrimSpace(p.config().Animelayer.Host)))
 	if baseHost == "" {
 		return false, fmt.Errorf("animelayer: host is not configured")
 	}
@@ -449,7 +451,7 @@ func (p *Parser) fetchListing(ctx context.Context, rawURL string, page int) (str
 			return cookie, body, nil
 		}
 		lastMarker = anonymousMarker(body)
-		if attempt == 0 && strings.TrimSpace(p.Config.Animelayer.Cookie) == "" {
+		if attempt == 0 && strings.TrimSpace(p.config().Animelayer.Cookie) == "" {
 			log.Printf("animelayer: page %d was served anonymously (%s) — cookie expired, re-logging in", page, lastMarker)
 			p.invalidateCookie()
 			continue
@@ -512,16 +514,16 @@ func rowSizeName(row string) string {
 }
 
 func (p *Parser) takeLogin(ctx context.Context) (string, error) {
-	host := ensureHTTPS(strings.TrimSpace(p.Config.Animelayer.Host))
+	host := ensureHTTPS(strings.TrimSpace(p.config().Animelayer.Host))
 	if host == "" {
 		return "", fmt.Errorf("animelayer: host is not configured")
 	}
-	if strings.TrimSpace(p.Config.Animelayer.Login.U) == "" || strings.TrimSpace(p.Config.Animelayer.Login.P) == "" {
+	if strings.TrimSpace(p.config().Animelayer.Login.U) == "" || strings.TrimSpace(p.config().Animelayer.Login.P) == "" {
 		return "", errNoCredentials
 	}
 	vals := url.Values{}
-	vals.Set("login", p.Config.Animelayer.Login.U)
-	vals.Set("password", p.Config.Animelayer.Login.P)
+	vals.Set("login", p.config().Animelayer.Login.U)
+	vals.Set("password", p.config().Animelayer.Login.P)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(host, "/")+"/auth/login/", strings.NewReader(vals.Encode()))
 	if err != nil {
 		return "", err
@@ -564,7 +566,7 @@ func (p *Parser) takeLogin(ctx context.Context) (string, error) {
 }
 
 func (p *Parser) fetchHTML(ctx context.Context, rawURL, cookie string) (string, error) {
-	ts := p.Config.Animelayer
+	ts := p.config().Animelayer
 	if cookie != "" {
 		ts.Cookie = cookie
 	}
@@ -579,7 +581,7 @@ func (p *Parser) fetchHTML(ctx context.Context, rawURL, cookie string) (string, 
 }
 
 func (p *Parser) downloadTorrent(ctx context.Context, rawURL, referer, cookie string) ([]byte, error) {
-	ts := p.Config.Animelayer
+	ts := p.config().Animelayer
 	if cookie != "" {
 		ts.Cookie = cookie
 	}
@@ -889,4 +891,19 @@ func asString(v any) string {
 		return ""
 	}
 	return fmt.Sprint(v)
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
+	}
 }

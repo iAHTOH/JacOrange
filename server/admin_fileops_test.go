@@ -13,7 +13,9 @@ import (
 // PostgreSQL deployment has file snapshots.
 func TestDevRestoreBucketReportsFileBackendRemoved(t *testing.T) {
 	s := newJobTestServer(t)
-	s.Config.AllowUnauthenticatedLocal = true
+	cfg := s.GetConfig()
+	cfg.AllowUnauthenticatedLocal = true
+	s.UpdateConfig(cfg)
 	req := httptest.NewRequest(http.MethodPost, "/dev/restorebucket?key=a:b", nil)
 	req.RemoteAddr = "127.0.0.1:1234"
 	rec := httptest.NewRecorder()

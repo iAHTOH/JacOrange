@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jacorange/app"
@@ -30,7 +31,10 @@ type Candidate struct {
 }
 
 type Manager struct {
+	// Config is the initial fallback config for tests; runtime reads go through
+	// Store.GetConfig() (updated by the server on hot-reload) or UpdateConfig.
 	Config   app.Config
+	liveCfg  atomic.Pointer[app.Config]
 	Store    storage.Store
 	TracksDB *DB
 	DataDir  string
@@ -50,6 +54,28 @@ func NewManager(cfg app.Config, store storage.Store, tracksDB *DB, dataDir strin
 	}
 }
 
+// currentConfig reads the live config: an explicit UpdateConfig snapshot if
+// one was installed, otherwise the store's config, which Server.UpdateConfig
+// replaces on every hot-reload.
+func (m *Manager) currentConfig() app.Config {
+	if c := m.liveCfg.Load(); c != nil {
+		return *c
+	}
+	if m.Store != nil {
+		return m.Store.GetConfig()
+	}
+	return m.Config
+}
+
+// UpdateConfig applies a new config snapshot to the manager immediately.
+func (m *Manager) UpdateConfig(cfg app.Config) {
+	c := cfg
+	m.liveCfg.Store(&c)
+	if m.Store != nil {
+		m.Store.SetConfig(cfg)
+	}
+}
+
 func (m *Manager) GetRandomDelay() time.Duration {
 	m.rndMu.Lock()
 	defer m.rndMu.Unlock()
@@ -64,7 +90,7 @@ func (m *Manager) Log(message string, typetask *int) {
 	}
 	full := fmt.Sprintf("tracks: [%s]%s %s", timeNow, taskInfo, message)
 	fmt.Println(full)
-	if !m.Config.TracksLog {
+	if !m.currentConfig().TracksLog {
 		return
 	}
 	_ = os.MkdirAll(filepath.Join(m.DataDir, "log"), 0o755)
@@ -168,7 +194,7 @@ func (m *Manager) Add(ctx context.Context, magnet string, currentAttempt int, ty
 			_ = m.Store.UpdateTorrentFfprobeInfo(torrentKey, magnet, newAttempt, nil, nil)
 		}
 	}
-	m.Log(fmt.Sprintf("Анализ треков для %s без результата. Осталось %d попыток.", infohash, m.Config.TracksAttempt-newAttempt), &typetask)
+	m.Log(fmt.Sprintf("Анализ треков для %s без результата. Осталось %d попыток.", infohash, m.currentConfig().TracksAttempt-newAttempt), &typetask)
 	return nil
 }
 
@@ -177,6 +203,7 @@ func (m *Manager) CollectCandidates(typetask int, now time.Time) []Candidate {
 		c          Candidate
 		updateTime time.Time
 	}
+	maxAttempts := m.currentConfig().TracksAttempt
 	tmp := make([]sortable, 0)
 	for _, item := range m.Store.OrderedMasterEntries() {
 		bucket, err := m.Store.OpenRead(item.Key)
@@ -195,7 +222,7 @@ func (m *Manager) CollectCandidates(typetask int, now time.Time) []Candidate {
 			if TheBad(types) || t["ffprobe"] != nil {
 				continue
 			}
-			if toInt(t["ffprobe_tryingdata"]) >= m.Config.TracksAttempt {
+			if toInt(t["ffprobe_tryingdata"]) >= maxAttempts {
 				continue
 			}
 			if typetask == 1 || typetask == 2 || toInt(t["sid"]) > 0 {
@@ -260,7 +287,7 @@ func (m *Manager) ProcessOnce(ctx context.Context, typetask int, now time.Time) 
 	m.Log(fmt.Sprintf("typetask=%d collected %d torrents to process", typetask, len(candidates)), &task)
 	processed := 0
 	for _, c := range candidates {
-		if !m.Config.Tracks {
+		if !m.currentConfig().Tracks {
 			m.Log(fmt.Sprintf("end typetask=%d Tracks off in settings", typetask), &task)
 			break
 		}
@@ -295,9 +322,10 @@ func (m *Manager) RunLoop(ctx context.Context, typetask int) {
 	firstRun := typetask == 1
 	for {
 		if !firstRun {
-			minutes := m.Config.TracksInterval.Task0 + typetask
+			cfg := m.currentConfig()
+			minutes := cfg.TracksInterval.Task0 + typetask
 			if typetask == 1 {
-				minutes = m.Config.TracksInterval.Task1
+				minutes = cfg.TracksInterval.Task1
 			}
 			select {
 			case <-ctx.Done():
@@ -306,10 +334,11 @@ func (m *Manager) RunLoop(ctx context.Context, typetask int) {
 			}
 		}
 		firstRun = false
-		if !m.Config.Tracks {
+		cfg := m.currentConfig()
+		if !cfg.Tracks {
 			continue
 		}
-		if m.Config.TracksMod == 1 && (typetask == 3 || typetask == 4) {
+		if cfg.TracksMod == 1 && (typetask == 3 || typetask == 4) {
 			continue
 		}
 		_, _ = m.ProcessOnce(ctx, typetask, time.Now())

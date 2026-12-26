@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"path/filepath"
@@ -62,13 +63,14 @@ var (
 )
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	DataDir string
-	Fetcher *core.Fetcher
-	Client  *http.Client
-	mu      sync.Mutex
-	working bool
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	DataDir    string
+	Fetcher    *core.Fetcher
+	Client     *http.Client
+	mu         sync.Mutex
+	working    bool
 
 	cookieMu         sync.Mutex
 	dynCookie        string
@@ -113,7 +115,7 @@ func (p *Parser) Parse(ctx context.Context, fullparse bool) (ParseResult, error)
 	p.mu.Unlock()
 	defer func() { p.mu.Lock(); p.working = false; p.mu.Unlock() }()
 
-	host := strings.TrimRight(p.Config.Anifilm.Host, "/")
+	host := strings.TrimRight(p.config().Anifilm.Host, "/")
 	if host == "" {
 		return ParseResult{Status: "config missing"}, nil
 	}
@@ -128,11 +130,11 @@ func (p *Parser) Parse(ctx context.Context, fullparse bool) (ParseResult, error)
 			maxPage = cp.fullMax
 		}
 		for page := 1; page <= maxPage; page++ {
-			if page > 1 && p.Config.Anifilm.ParseDelay > 0 {
+			if page > 1 && p.config().Anifilm.ParseDelay > 0 {
 				select {
 				case <-ctx.Done():
 					return res, ctx.Err()
-				case <-time.After(time.Duration(p.Config.Anifilm.ParseDelay) * time.Millisecond):
+				case <-time.After(time.Duration(p.config().Anifilm.ParseDelay) * time.Millisecond):
 				}
 			}
 
@@ -253,7 +255,7 @@ func (p *Parser) fetchPage(ctx context.Context, host, cat string, types []string
 
 func (p *Parser) saveTorrents(ctx context.Context, host string, torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Anifilm.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Anifilm.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 
@@ -352,7 +354,7 @@ func (p *Parser) saveTorrents(ctx context.Context, host string, torrents []stora
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -381,7 +383,7 @@ func (p *Parser) cookie() string {
 	if p.dynCookie != "" {
 		return p.dynCookie
 	}
-	return strings.TrimSpace(p.Config.Anifilm.Cookie)
+	return strings.TrimSpace(p.config().Anifilm.Cookie)
 }
 
 func (p *Parser) takeLogin(ctx context.Context) error {
@@ -393,11 +395,11 @@ func (p *Parser) takeLogin(ctx context.Context) error {
 	p.lastLoginAttempt = time.Now()
 	p.cookieMu.Unlock()
 
-	host := strings.TrimRight(p.Config.Anifilm.Host, "/")
-	if host == "" || strings.TrimSpace(p.Config.Anifilm.Login.U) == "" {
+	host := strings.TrimRight(p.config().Anifilm.Host, "/")
+	if host == "" || strings.TrimSpace(p.config().Anifilm.Login.U) == "" {
 		return fmt.Errorf("anifilm: no host or login configured")
 	}
-	log.Printf("anifilm: attempting login to %s as %s", host, p.Config.Anifilm.Login.U)
+	log.Printf("anifilm: attempting login to %s as %s", host, p.config().Anifilm.Login.U)
 
 	// /account/login is not CF-protected, so we hit it directly via plain HTTP
 	// without a flare solve. cf_clearance for the domain comes from listing
@@ -454,8 +456,8 @@ func (p *Parser) takeLogin(ctx context.Context) error {
 	// Step 2: POST login as form (Yii expects form POST, not JSON)
 	form := url.Values{}
 	form.Set(csrfName, csrfToken)
-	form.Set("LoginForm[username]", p.Config.Anifilm.Login.U)
-	form.Set("LoginForm[password]", p.Config.Anifilm.Login.P)
+	form.Set("LoginForm[username]", p.config().Anifilm.Login.U)
+	form.Set("LoginForm[password]", p.config().Anifilm.Login.P)
 	form.Set("LoginForm[pass]", "") // honeypot field, must be empty
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, host+"/account/login", strings.NewReader(form.Encode()))
@@ -519,14 +521,14 @@ func (p *Parser) ensureLogin(ctx context.Context) {
 	if p.cookie() != "" {
 		return
 	}
-	if strings.TrimSpace(p.Config.Anifilm.Login.U) == "" {
+	if strings.TrimSpace(p.config().Anifilm.Login.U) == "" {
 		return
 	}
 	_ = p.takeLogin(ctx)
 }
 
 func (p *Parser) trackerSettings() app.TrackerSettings {
-	ts := p.Config.Anifilm
+	ts := p.config().Anifilm
 	if c := p.cookie(); c != "" {
 		ts.Cookie = c
 	}
@@ -542,7 +544,7 @@ func (p *Parser) httpGet(_ context.Context, rawURL, referer string) (string, err
 		return "", err
 	}
 	if status == 403 {
-		if p.Config.Anifilm.Login.U != "" {
+		if p.config().Anifilm.Login.U != "" {
 			p.invalidateCookie()
 		}
 		return "", fmt.Errorf("anifilm: 403 Forbidden (cookie expired?)")
@@ -553,7 +555,7 @@ func (p *Parser) httpGet(_ context.Context, rawURL, referer string) (string, err
 	// `action="/account/login"` check could not fire: verified on the live
 	// listing, zero occurrences of the attribute against one /account/login
 	// link. Upstream's AnifilmSyncService.LooksLikeLoginForm has the same gap.
-	if p.Config.Anifilm.Login.U != "" && loggedOut(body) {
+	if p.config().Anifilm.Login.U != "" && loggedOut(body) {
 		log.Printf("anifilm: %s served to a guest (cookie expired, invalidating)", rawURL)
 		p.invalidateCookie()
 		return "", fmt.Errorf("anifilm: page served to a guest (cookie expired)")
@@ -570,7 +572,7 @@ func (p *Parser) httpDownload(_ context.Context, rawURL, referer string) ([]byte
 		return nil, err
 	}
 	if status == 403 {
-		if p.Config.Anifilm.Login.U != "" {
+		if p.config().Anifilm.Login.U != "" {
 			p.invalidateCookie()
 		}
 		return nil, fmt.Errorf("anifilm: 403 Forbidden (cookie expired?)")
@@ -599,4 +601,19 @@ func asString(v any) string {
 		return s
 	}
 	return fmt.Sprint(v)
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
+	}
 }

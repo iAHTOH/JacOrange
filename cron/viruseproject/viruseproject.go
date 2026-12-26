@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jacorange/app"
@@ -65,12 +66,13 @@ var russianMonths = []struct {
 }
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	DataDir string
-	Fetcher *core.Fetcher
-	mu      sync.Mutex
-	working bool
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	DataDir    string
+	Fetcher    *core.Fetcher
+	mu         sync.Mutex
+	working    bool
 }
 
 type ParseResult struct {
@@ -92,7 +94,7 @@ func (p *Parser) Parse(ctx context.Context, limitPage int) (ParseResult, error) 
 	p.mu.Unlock()
 	defer func() { p.mu.Lock(); p.working = false; p.mu.Unlock() }()
 
-	host := strings.TrimRight(p.Config.Viruseproject.Host, "/")
+	host := strings.TrimRight(p.config().Viruseproject.Host, "/")
 	if host == "" {
 		return ParseResult{Status: "config missing"}, nil
 	}
@@ -119,11 +121,11 @@ func (p *Parser) Parse(ctx context.Context, limitPage int) (ParseResult, error) 
 			if page == 1 {
 				body = firstBody
 			} else {
-				if p.Config.Viruseproject.ParseDelay > 0 {
+				if p.config().Viruseproject.ParseDelay > 0 {
 					select {
 					case <-ctx.Done():
 						return res, ctx.Err()
-					case <-time.After(time.Duration(p.Config.Viruseproject.ParseDelay) * time.Millisecond):
+					case <-time.After(time.Duration(p.config().Viruseproject.ParseDelay) * time.Millisecond):
 					}
 				}
 				pageURL := fmt.Sprintf("%s/releases/%s?start=%d", host, cat, (page-1)*step)
@@ -280,7 +282,7 @@ func (p *Parser) buildRecords(ctx context.Context, postURL, dhtml, host string, 
 
 func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Viruseproject.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Viruseproject.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 
@@ -330,7 +332,7 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDet
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -523,12 +525,12 @@ func hasLatin(s string) bool {
 }
 
 func (p *Parser) httpGet(ctx context.Context, rawURL string) (string, error) {
-	body, _, err := p.Fetcher.GetString(rawURL, p.Config.Viruseproject)
+	body, _, err := p.Fetcher.GetString(rawURL, p.config().Viruseproject)
 	return body, err
 }
 
 func (p *Parser) download(ctx context.Context, urlv, referer string) ([]byte, error) {
-	data, status, err := p.Fetcher.Download(urlv, p.Config.Viruseproject)
+	data, status, err := p.Fetcher.Download(urlv, p.config().Viruseproject)
 	if err != nil {
 		return nil, err
 	}
@@ -562,4 +564,19 @@ func fileTime(t storage.TorrentDetails) time.Time {
 		}
 	}
 	return time.Now().UTC()
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
+	}
 }

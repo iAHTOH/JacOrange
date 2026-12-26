@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jacorange/app"
@@ -77,11 +78,12 @@ var (
 var errNotATorrent = errors.New("rudub: download did not return a torrent")
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	DataDir string
-	Fetcher *core.Fetcher
-	Client  *http.Client
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	DataDir    string
+	Fetcher    *core.Fetcher
+	Client     *http.Client
 
 	mu      sync.Mutex
 	working bool
@@ -135,7 +137,7 @@ func (p *Parser) Parse(ctx context.Context, limitPage int) (ParseResult, error) 
 	p.mu.Unlock()
 	defer func() { p.mu.Lock(); p.working = false; p.mu.Unlock() }()
 
-	host := strings.TrimRight(p.Config.Rudub.Host, "/")
+	host := strings.TrimRight(p.config().Rudub.Host, "/")
 	if host == "" {
 		return ParseResult{Status: "config missing"}, nil
 	}
@@ -232,12 +234,12 @@ func (p *Parser) authorize(ctx context.Context, host string) error {
 }
 
 func (p *Parser) hasCredentials() bool {
-	return strings.TrimSpace(p.Config.Rudub.Cookie) != "" ||
-		strings.TrimSpace(p.Config.Rudub.Login.U) != ""
+	return strings.TrimSpace(p.config().Rudub.Cookie) != "" ||
+		strings.TrimSpace(p.config().Rudub.Login.U) != ""
 }
 
 func (p *Parser) getCookie() string {
-	if c := strings.TrimSpace(p.Config.Rudub.Cookie); c != "" {
+	if c := strings.TrimSpace(p.config().Rudub.Cookie); c != "" {
 		return c
 	}
 	p.mu.Lock()
@@ -253,8 +255,8 @@ func (p *Parser) getCookie() string {
 // empty-cookie-and-nil-error return would make all three look like a run that
 // simply continued unauthenticated.
 func (p *Parser) takeLogin(ctx context.Context, host string) error {
-	u := strings.TrimSpace(p.Config.Rudub.Login.U)
-	pw := p.Config.Rudub.Login.P
+	u := strings.TrimSpace(p.config().Rudub.Login.U)
+	pw := p.config().Rudub.Login.P
 	if u == "" {
 		return fmt.Errorf("rudub: login is not configured: %w", core.ErrNotAuthorized)
 	}
@@ -511,7 +513,7 @@ func parseCardDate(part string) time.Time {
 
 func (p *Parser) saveTorrents(ctx context.Context, host string, cards []card) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Rudub.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Rudub.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(cards))
 	changed := make(map[string]time.Time, len(cards))
 
@@ -594,7 +596,7 @@ func (p *Parser) saveTorrents(ctx context.Context, host string, cards []card) (i
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -670,7 +672,7 @@ func (p *Parser) download(rawURL, referer string) ([]byte, error) {
 // trackerSettings folds the live session into the per-request config so the
 // fetcher sends it, without mutating the parser's own config.
 func (p *Parser) trackerSettings() app.TrackerSettings {
-	t := p.Config.Rudub
+	t := p.config().Rudub
 	if c := p.getCookie(); c != "" {
 		t.Cookie = core.MergeCookieStrings(t.Cookie, c)
 	}
@@ -678,7 +680,7 @@ func (p *Parser) trackerSettings() app.TrackerSettings {
 }
 
 func (p *Parser) delay(ctx context.Context) error {
-	d := p.Config.Rudub.ParseDelay
+	d := p.config().Rudub.ParseDelay
 	if d <= 0 {
 		return nil
 	}
@@ -770,4 +772,19 @@ func fileTime(t storage.TorrentDetails) time.Time {
 		}
 	}
 	return time.Now().UTC()
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
+	}
 }

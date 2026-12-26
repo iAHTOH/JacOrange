@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jacorange/app"
@@ -77,10 +78,11 @@ type ParseResult struct {
 }
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	DataDir string
-	Fetcher *core.Fetcher
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	DataDir    string
+	Fetcher    *core.Fetcher
 
 	mu sync.Mutex
 	// One flag for Parse and ParseAllTask, not one each. With a guard apiece
@@ -109,7 +111,7 @@ func (p *Parser) Parse(ctx context.Context, page int) (ParseResult, error) {
 	p.busy = true
 	p.mu.Unlock()
 	defer func() { p.mu.Lock(); p.busy = false; p.mu.Unlock() }()
-	if isDisabled(p.Config.DisableTrackers, trackerName) {
+	if isDisabled(p.config().DisableTrackers, trackerName) {
 		return ParseResult{Status: "disabled"}, nil
 	}
 	if page <= 0 {
@@ -360,11 +362,11 @@ func (p *Parser) ParseAllTask(ctx context.Context, force bool) (string, error) {
 				skipped++
 				continue
 			}
-			if p.Config.Bitru.ParseDelay > 0 {
+			if p.config().Bitru.ParseDelay > 0 {
 				select {
 				case <-ctx.Done():
 					return "", ctx.Err()
-				case <-time.After(time.Duration(p.Config.Bitru.ParseDelay) * time.Millisecond):
+				case <-time.After(time.Duration(p.config().Bitru.ParseDelay) * time.Millisecond):
 				}
 			}
 			items, err := p.parsePage(ctx, cat, task.Page)
@@ -439,11 +441,11 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 			tasks = tasks[:pages]
 		}
 		for _, task := range tasks {
-			if p.Config.Bitru.ParseDelay > 0 {
+			if p.config().Bitru.ParseDelay > 0 {
 				select {
 				case <-ctx.Done():
 					return "", ctx.Err()
-				case <-time.After(time.Duration(p.Config.Bitru.ParseDelay) * time.Millisecond):
+				case <-time.After(time.Duration(p.config().Bitru.ParseDelay) * time.Millisecond):
 				}
 			}
 			items, err := p.parsePage(ctx, cat, task.Page)
@@ -500,7 +502,7 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]storage
 	if err != nil || htmlBody == "" || !strings.Contains(htmlBody, `id="logo"`) {
 		return nil, err
 	}
-	return parsePageHTML(strings.TrimRight(p.Config.Bitru.Host, "/"), cat, htmlBody, time.Now().UTC()), nil
+	return parsePageHTML(strings.TrimRight(p.config().Bitru.Host, "/"), cat, htmlBody, time.Now().UTC()), nil
 }
 
 func parsePageHTML(host, cat, htmlBody string, now time.Time) []storage.TorrentDetails {
@@ -656,7 +658,7 @@ func parseSizeBytes(v string) int64 {
 
 func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Bitru.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Bitru.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
@@ -684,7 +686,7 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDet
 		if needMagnet {
 			downloadURL := ""
 			if m := downloadIDRe.FindStringSubmatch(urlv); len(m) == 2 {
-				downloadURL = strings.TrimRight(p.Config.Bitru.Host, "/") + "/download.php?id=" + m[1]
+				downloadURL = strings.TrimRight(p.config().Bitru.Host, "/") + "/download.php?id=" + m[1]
 			}
 			if downloadURL == "" {
 				failed++
@@ -706,7 +708,7 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDet
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -747,10 +749,10 @@ func (p *Parser) fetchBrowse(ctx context.Context, cat string, page int) (string,
 	if page <= 0 {
 		page = 1
 	}
-	urlv := strings.TrimRight(p.Config.Bitru.Host, "/") + "/browse.php?tmp=" + cat + "&page=" + strconv.Itoa(page)
+	urlv := strings.TrimRight(p.config().Bitru.Host, "/") + "/browse.php?tmp=" + cat + "&page=" + strconv.Itoa(page)
 	for attempt := 0; attempt < 2; attempt++ {
 		p.rateWait()
-		body, status, err := p.Fetcher.GetString(urlv, p.Config.Bitru)
+		body, status, err := p.Fetcher.GetString(urlv, p.config().Bitru)
 		if err != nil {
 			return "", err
 		}
@@ -814,7 +816,7 @@ func (p *Parser) download(ctx context.Context, rawURL, referer string) ([]byte, 
 		return nil, fmt.Errorf("bitru: Fetcher not initialized")
 	}
 	p.rateWait()
-	data, status, err := p.Fetcher.Download(rawURL, p.Config.Bitru)
+	data, status, err := p.Fetcher.Download(rawURL, p.config().Bitru)
 	if err != nil {
 		return nil, err
 	}
@@ -903,4 +905,19 @@ func isDisabled(list []string, tracker string) bool {
 		}
 	}
 	return false
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
+	}
 }

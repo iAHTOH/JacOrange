@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jacorange/app"
@@ -89,10 +90,11 @@ func (t *Task) MarkToday() {
 }
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	DataDir string
-	Fetcher *core.Fetcher
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	DataDir    string
+	Fetcher    *core.Fetcher
 
 	mu sync.Mutex
 	// One flag for Parse and ParseAllTask, not one each. With a guard apiece
@@ -141,10 +143,10 @@ func (p *Parser) Parse(ctx context.Context, parseFrom, parseTo int) (ParseResult
 		p.mu.Unlock()
 	}()
 
-	if isDisabled(p.Config.DisableTrackers, trackerName) {
+	if isDisabled(p.config().DisableTrackers, trackerName) {
 		return ParseResult{Status: "disabled"}, nil
 	}
-	host := strings.TrimRight(strings.TrimSpace(p.Config.Selezen.Host), "/")
+	host := strings.TrimRight(strings.TrimSpace(p.config().Selezen.Host), "/")
 	if host == "" {
 		return ParseResult{Status: "conf"}, nil
 	}
@@ -171,11 +173,11 @@ func (p *Parser) Parse(ctx context.Context, parseFrom, parseTo int) (ParseResult
 	}
 	res := ParseResult{Status: "ok"}
 	for page := startPage; page <= endPage; page++ {
-		if page > startPage && p.Config.Selezen.ParseDelay > 0 {
+		if page > startPage && p.config().Selezen.ParseDelay > 0 {
 			select {
 			case <-ctx.Done():
 				return res, ctx.Err()
-			case <-time.After(time.Duration(p.Config.Selezen.ParseDelay) * time.Millisecond):
+			case <-time.After(time.Duration(p.config().Selezen.ParseDelay) * time.Millisecond):
 			}
 		}
 		parsed, added, updated, skipped, failed, err := p.parsePage(ctx, page)
@@ -193,7 +195,7 @@ func (p *Parser) Parse(ctx context.Context, parseFrom, parseTo int) (ParseResult
 }
 
 func (p *Parser) parsePage(ctx context.Context, page int) (int, int, int, int, int, error) {
-	host := strings.TrimRight(strings.TrimSpace(p.Config.Selezen.Host), "/")
+	host := strings.TrimRight(strings.TrimSpace(p.config().Selezen.Host), "/")
 	listURL := host + "/relizy-ot-selezen/"
 	if page > 1 {
 		listURL = fmt.Sprintf("%s/relizy-ot-selezen/page/%d/", host, page)
@@ -272,7 +274,7 @@ func parsePageHTML(htmlBody string) []storage.TorrentDetails {
 
 func (p *Parser) saveTorrents(ctx context.Context, cookie string, torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Selezen.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Selezen.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 
@@ -326,7 +328,7 @@ func (p *Parser) saveTorrents(ctx context.Context, cookie string, torrents []sto
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -364,8 +366,8 @@ func (p *Parser) invalidateCookie() {
 // loginConfigured reports whether init.yaml supplies something to authenticate
 // with — either a ready-made cookie or a username/password pair.
 func (p *Parser) loginConfigured() bool {
-	return strings.TrimSpace(p.Config.Selezen.Cookie) != "" ||
-		(strings.TrimSpace(p.Config.Selezen.Login.U) != "" && strings.TrimSpace(p.Config.Selezen.Login.P) != "")
+	return strings.TrimSpace(p.config().Selezen.Cookie) != "" ||
+		(strings.TrimSpace(p.config().Selezen.Login.U) != "" && strings.TrimSpace(p.config().Selezen.Login.P) != "")
 }
 
 // authorize resolves a session cookie before the run starts and reports why it
@@ -389,7 +391,7 @@ func (p *Parser) authorize(ctx context.Context) error {
 // a full set of cards — so the account name in the header is the only reliable
 // signal, which is why this is a positive marker rather than a login-form one.
 func (p *Parser) loggedOut(body string) bool {
-	user := strings.TrimSpace(p.Config.Selezen.Login.U)
+	user := strings.TrimSpace(p.config().Selezen.Login.U)
 	if user == "" {
 		return false
 	}
@@ -422,7 +424,7 @@ func (p *Parser) fetchListing(ctx context.Context, listURL, host string, page in
 		if !p.loggedOut(body) {
 			return cookie, body, nil
 		}
-		if attempt == 0 && strings.TrimSpace(p.Config.Selezen.Cookie) == "" {
+		if attempt == 0 && strings.TrimSpace(p.config().Selezen.Cookie) == "" {
 			log.Printf("selezen: page %d missing the user marker — cookie expired, re-logging in", page)
 			p.invalidateCookie()
 			continue
@@ -439,7 +441,7 @@ func (p *Parser) fetchListing(ctx context.Context, listURL, host string, page in
 }
 
 func (p *Parser) ensureCookie(ctx context.Context) (string, error) {
-	if cfg := strings.TrimSpace(p.Config.Selezen.Cookie); cfg != "" {
+	if cfg := strings.TrimSpace(p.config().Selezen.Cookie); cfg != "" {
 		return cfg, nil
 	}
 	p.cookieMu.Lock()
@@ -471,16 +473,16 @@ func (p *Parser) ensureCookie(ctx context.Context) (string, error) {
 }
 
 func (p *Parser) takeLogin(ctx context.Context) (string, error) {
-	host := strings.TrimRight(strings.TrimSpace(p.Config.Selezen.Host), "/")
+	host := strings.TrimRight(strings.TrimSpace(p.config().Selezen.Host), "/")
 	if host == "" {
 		return "", fmt.Errorf("selezen: host is not configured")
 	}
-	if strings.TrimSpace(p.Config.Selezen.Login.U) == "" || strings.TrimSpace(p.Config.Selezen.Login.P) == "" {
+	if strings.TrimSpace(p.config().Selezen.Login.U) == "" || strings.TrimSpace(p.config().Selezen.Login.P) == "" {
 		return "", errNoCredentials
 	}
 	vals := url.Values{}
-	vals.Set("login_name", p.Config.Selezen.Login.U)
-	vals.Set("login_password", p.Config.Selezen.Login.P)
+	vals.Set("login_name", p.config().Selezen.Login.U)
+	vals.Set("login_password", p.config().Selezen.Login.P)
 	vals.Set("login_not_save", "1")
 	vals.Set("login", "submit")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, host, strings.NewReader(vals.Encode()))
@@ -524,7 +526,7 @@ func (p *Parser) fetchText(ctx context.Context, urlv, cookie, _ string) (string,
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	body, status, err := p.Fetcher.GetStringExt(urlv, p.Config.Selezen, cookie, selezenUA)
+	body, status, err := p.Fetcher.GetStringExt(urlv, p.config().Selezen, cookie, selezenUA)
 	if err != nil {
 		return "", err
 	}
@@ -535,7 +537,7 @@ func (p *Parser) fetchText(ctx context.Context, urlv, cookie, _ string) (string,
 }
 
 func (p *Parser) fetchMagnet(ctx context.Context, cookie, urlv string) (string, error) {
-	host := strings.TrimRight(strings.TrimSpace(p.Config.Selezen.Host), "/")
+	host := strings.TrimRight(strings.TrimSpace(p.config().Selezen.Host), "/")
 	body, err := p.fetchText(ctx, urlv, cookie, host+"/")
 	if err != nil || body == "" {
 		return "", err
@@ -548,7 +550,7 @@ func (p *Parser) UpdateTasksParse(ctx context.Context) ([]Task, error) {
 	if err != nil {
 		return nil, err
 	}
-	host := strings.TrimRight(strings.TrimSpace(p.Config.Selezen.Host), "/")
+	host := strings.TrimRight(strings.TrimSpace(p.config().Selezen.Host), "/")
 	if host == "" {
 		return nil, nil
 	}
@@ -668,11 +670,11 @@ func (p *Parser) ParseAllTask(ctx context.Context, force bool) (string, error) {
 		if !force && !core.PendingInCycle(&task, cycle) {
 			continue
 		}
-		if p.Config.Selezen.ParseDelay > 0 {
+		if p.config().Selezen.ParseDelay > 0 {
 			select {
 			case <-ctx.Done():
 				return "", ctx.Err()
-			case <-time.After(time.Duration(p.Config.Selezen.ParseDelay) * time.Millisecond):
+			case <-time.After(time.Duration(p.config().Selezen.ParseDelay) * time.Millisecond):
 			}
 		}
 		parsed, added, updated, skipped, failed, err := p.parsePage(ctx, task.Page)
@@ -735,11 +737,11 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 	var lines []string
 	processed, fetched, totalAdded, totalUpdated, totalSkipped, totalFailed, errs := 0, 0, 0, 0, 0, 0, 0
 	for _, task := range snapshot {
-		if p.Config.Selezen.ParseDelay > 0 {
+		if p.config().Selezen.ParseDelay > 0 {
 			select {
 			case <-ctx.Done():
 				return "", ctx.Err()
-			case <-time.After(time.Duration(p.Config.Selezen.ParseDelay) * time.Millisecond):
+			case <-time.After(time.Duration(p.config().Selezen.ParseDelay) * time.Millisecond):
 			}
 		}
 		parsed, added, updated, skipped, failed, err := p.parsePage(ctx, task.Page)
@@ -942,5 +944,20 @@ func asInt(v any) int {
 	default:
 		n, _ := strconv.Atoi(strings.TrimSpace(fmt.Sprint(v)))
 		return n
+	}
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
 	}
 }

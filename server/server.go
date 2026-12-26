@@ -48,6 +48,7 @@ import (
 	"jacorange/cron/ultradox"
 	"jacorange/cron/viruseproject"
 	"sync"
+	"sync/atomic"
 
 	selfupdater "github.com/iAHTOH/go-selfupdater"
 
@@ -91,8 +92,12 @@ func buildVersion() VersionInfo {
 }
 
 type Server struct {
+	// Config is the initial immutable snapshot for struct-literal tests; live
+	// updates go through liveConfig (atomic.Pointer), never by mutating Config.
 	Config              app.Config
-	cfgMu               sync.RWMutex
+	liveConfig          atomic.Pointer[app.Config]
+	configWriteMu       sync.Mutex
+	updateMu            sync.Mutex
 	DB                  storage.Store
 	WWWRoot             string
 	Version             VersionInfo
@@ -209,17 +214,18 @@ func New(cfg app.Config, db storage.Store, tracksDB *tracks.DB, wwwroot string) 
 
 // GetConfig returns a thread-safe copy of the current config.
 func (s *Server) GetConfig() app.Config {
-	s.cfgMu.RLock()
-	c := s.Config
-	s.cfgMu.RUnlock()
-	return c
+	if c := s.liveConfig.Load(); c != nil {
+		return *c
+	}
+	return s.Config
 }
 
-// UpdateConfig atomically replaces the config for Server, DB, and all 20 parsers.
+// UpdateConfig atomically replaces the config for Server, DB, and all parsers.
 func (s *Server) UpdateConfig(cfg app.Config) {
-	s.cfgMu.Lock()
-	s.Config = cfg
-	s.cfgMu.Unlock()
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
+	c := cfg
+	s.liveConfig.Store(&c)
 
 	s.DB.SetConfig(cfg)
 
@@ -227,54 +233,31 @@ func (s *Server) UpdateConfig(cfg app.Config) {
 	// а prerelease и github_token вшиты в апдейтер — пересобираем при смене.
 	s.syncUpdater(cfg.Update)
 
-	s.KnabenParser.Config = cfg
-	s.KnabenParser.Fetcher.UpdateConfig(cfg)
-	s.AnidubParser.Config = cfg
-	s.AnidubParser.Fetcher.UpdateConfig(cfg)
-	s.AnilibertyParser.Config = cfg
-	s.AnilibertyParser.Fetcher.UpdateConfig(cfg)
-	s.AnimelayerParser.Config = cfg
-	s.AnimelayerParser.Fetcher.UpdateConfig(cfg)
-	s.AnistarParser.Config = cfg
-	s.AnistarParser.Fetcher.UpdateConfig(cfg)
-	s.AnifilmParser.Config = cfg
-	s.AnifilmParser.Fetcher.UpdateConfig(cfg)
-	s.BitruParser.Config = cfg
-	s.BitruParser.Fetcher.UpdateConfig(cfg)
-	s.BitruAPIParser.Config = cfg
-	s.BitruAPIParser.Fetcher.UpdateConfig(cfg)
-	s.RutorParser.Config = cfg
-	s.RutorParser.Fetcher.UpdateConfig(cfg)
-	s.MegapeerParser.Config = cfg
-	s.MegapeerParser.Fetcher.UpdateConfig(cfg)
-	s.TorrentByParser.Config = cfg
-	s.TorrentByParser.Fetcher.UpdateConfig(cfg)
-	s.NNMClubParser.Config = cfg
-	s.NNMClubParser.Fetcher.UpdateConfig(cfg)
-	s.LostfilmParser.Config = cfg
-	s.LostfilmParser.Fetcher.UpdateConfig(cfg)
-	s.RutrackerParser.Config = cfg
-	s.RutrackerParser.Fetcher.UpdateConfig(cfg)
-	s.KinozalParser.Config = cfg
-	s.KinozalParser.Fetcher.UpdateConfig(cfg)
-	s.TolokaParser.Config = cfg
-	s.TolokaParser.Fetcher.UpdateConfig(cfg)
-	s.SelezenParser.Config = cfg
-	s.SelezenParser.Fetcher.UpdateConfig(cfg)
-	s.LeproductionParser.Config = cfg
-	s.LeproductionParser.Fetcher.UpdateConfig(cfg)
-	s.MazepaParser.Config = cfg
-	s.MazepaParser.Fetcher.UpdateConfig(cfg)
+	s.KnabenParser.UpdateConfig(cfg)
+	s.AnidubParser.UpdateConfig(cfg)
+	s.AnilibertyParser.UpdateConfig(cfg)
+	s.AnimelayerParser.UpdateConfig(cfg)
+	s.AnistarParser.UpdateConfig(cfg)
+	s.AnifilmParser.UpdateConfig(cfg)
+	s.BitruParser.UpdateConfig(cfg)
+	s.BitruAPIParser.UpdateConfig(cfg)
+	s.RutorParser.UpdateConfig(cfg)
+	s.MegapeerParser.UpdateConfig(cfg)
+	s.TorrentByParser.UpdateConfig(cfg)
+	s.NNMClubParser.UpdateConfig(cfg)
+	s.LostfilmParser.UpdateConfig(cfg)
+	s.RutrackerParser.UpdateConfig(cfg)
+	s.KinozalParser.UpdateConfig(cfg)
+	s.TolokaParser.UpdateConfig(cfg)
+	s.SelezenParser.UpdateConfig(cfg)
+	s.LeproductionParser.UpdateConfig(cfg)
+	s.MazepaParser.UpdateConfig(cfg)
 	s.KorsarsParser.UpdateConfig(cfg)
-	s.KorsarsParser.Fetcher.UpdateConfig(cfg)
 	s.UltradoxParser.UpdateConfig(cfg)
-	s.UltradoxParser.Fetcher.UpdateConfig(cfg)
-	s.ViruseprojectParser.Config = cfg
-	s.SubsPleaseParser.Config = cfg
-	s.RudubParser.Config = cfg
-	s.ViruseprojectParser.Fetcher.UpdateConfig(cfg)
-	s.AnibelkaParser.Config = cfg
-	s.AnibelkaParser.Fetcher.UpdateConfig(cfg)
+	s.ViruseprojectParser.UpdateConfig(cfg)
+	s.SubsPleaseParser.UpdateConfig(cfg)
+	s.RudubParser.UpdateConfig(cfg)
+	s.AnibelkaParser.UpdateConfig(cfg)
 
 	s.cache.Invalidate()
 	log.Printf("config: updated server, db and all 22 parsers")

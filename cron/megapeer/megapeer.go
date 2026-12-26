@@ -71,12 +71,13 @@ var (
 var categories = []string{"80", "79", "6", "5", "55", "57", "76"}
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	Fetcher *core.Fetcher
-	mu      sync.Mutex
-	working bool
-	browse  sync.Mutex
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	Fetcher    *core.Fetcher
+	mu         sync.Mutex
+	working    bool
+	browse     sync.Mutex
 }
 
 type ParseResult struct {
@@ -99,13 +100,13 @@ func (p *Parser) Parse(ctx context.Context, maxpage int) (ParseResult, error) {
 	p.mu.Unlock()
 	defer func() { p.mu.Lock(); p.working = false; p.mu.Unlock() }()
 
-	if isDisabled(p.Config.DisableTrackers, trackerName) {
+	if isDisabled(p.config().DisableTrackers, trackerName) {
 		return ParseResult{Status: "disabled"}, nil
 	}
-	if strings.TrimSpace(p.Config.Megapeer.Host) == "" {
+	if strings.TrimSpace(p.config().Megapeer.Host) == "" {
 		return ParseResult{Status: "config missing"}, nil
 	}
-	if strings.TrimSpace(p.Config.Megapeer.Cookie) == "" {
+	if strings.TrimSpace(p.config().Megapeer.Cookie) == "" {
 		log.Printf("megapeer: warning: cookie is empty, CF-protected pages will fail")
 	}
 	if maxpage <= 0 {
@@ -121,7 +122,7 @@ func (p *Parser) Parse(ctx context.Context, maxpage int) (ParseResult, error) {
 			// likely blocked us or session expired. Drop the flare session so
 			// the next pass solves a fresh challenge.
 			log.Printf("megapeer: cat=%s no valid response after retries, invalidating flare session", cat)
-			p.Fetcher.InvalidateSession(strings.TrimRight(p.Config.Megapeer.Host, "/"))
+			p.Fetcher.InvalidateSession(strings.TrimRight(p.config().Megapeer.Host, "/"))
 		} else if catFetched == 0 && hadValidResponse {
 			log.Printf("megapeer: cat=%s returned 0 items but page is valid — parser found no rows (see Data/temp dump)", cat)
 		}
@@ -163,7 +164,7 @@ func (p *Parser) parseCategory(ctx context.Context, cat string, maxpage int, res
 }
 
 func (p *Parser) fetchPage(ctx context.Context, cat string, page int) ([]storage.TorrentDetails, bool, error) {
-	browseURL := strings.TrimRight(requestHost(p.Config.Megapeer), "/") + "/browse.php?cat=" + cat + "&page=" + strconv.Itoa(page)
+	browseURL := strings.TrimRight(requestHost(p.config().Megapeer), "/") + "/browse.php?cat=" + cat + "&page=" + strconv.Itoa(page)
 	body, err := p.getBrowsePage(ctx, browseURL, cat)
 	if err != nil {
 		return nil, false, err
@@ -171,7 +172,7 @@ func (p *Parser) fetchPage(ctx context.Context, cat string, page int) ([]storage
 	if !strings.Contains(body, browsePageValidMarker) {
 		return nil, false, nil
 	}
-	items := parsePageHTML(strings.TrimRight(p.Config.Megapeer.Host, "/"), cat, body)
+	items := parsePageHTML(strings.TrimRight(p.config().Megapeer.Host, "/"), cat, body)
 	if len(items) == 0 {
 		dumpEmptyBody(cat, page, body)
 	}
@@ -207,7 +208,7 @@ func (p *Parser) getBrowsePage(ctx context.Context, rawURL, cat string) (string,
 	p.browse.Lock()
 	defer p.browse.Unlock()
 
-	host := strings.TrimRight(requestHost(p.Config.Megapeer), "/")
+	host := strings.TrimRight(requestHost(p.config().Megapeer), "/")
 	headers := map[string]string{
 		"dnt":                       "1",
 		"pragma":                    "no-cache",
@@ -229,7 +230,7 @@ func (p *Parser) getBrowsePage(ctx context.Context, rawURL, cat string) (string,
 		case <-time.After(delay):
 		}
 
-		result, err := p.Fetcher.Do(rawURL, p.Config.Megapeer, core.FetchOptions{
+		result, err := p.Fetcher.Do(rawURL, p.config().Megapeer, core.FetchOptions{
 			Method:       "GET",
 			ExtraHeaders: headers,
 		})
@@ -323,7 +324,7 @@ func parsePageHTML(host, cat, body string) []storage.TorrentDetails {
 
 func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Megapeer.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Megapeer.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
@@ -368,7 +369,7 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDet
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -401,7 +402,7 @@ func (p *Parser) downloadMagnet(ctx context.Context, torrentURL string) (string,
 		return "", nil
 	}
 
-	data, status, err := p.Fetcher.Download(torrentURL, p.Config.Megapeer)
+	data, status, err := p.Fetcher.Download(torrentURL, p.config().Megapeer)
 	if err != nil {
 		return "", fmt.Errorf("magnet page failed for %s: %w", torrentURL, err)
 	}
@@ -578,4 +579,19 @@ func isDisabled(values []string, tracker string) bool {
 		}
 	}
 	return false
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
+	}
 }

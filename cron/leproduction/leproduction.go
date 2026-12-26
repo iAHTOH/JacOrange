@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"path/filepath"
@@ -53,12 +54,13 @@ var (
 )
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	DataDir string
-	Fetcher *core.Fetcher
-	mu      sync.Mutex
-	working bool
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	DataDir    string
+	Fetcher    *core.Fetcher
+	mu         sync.Mutex
+	working    bool
 }
 
 type ParseResult struct {
@@ -80,7 +82,7 @@ func (p *Parser) Parse(ctx context.Context, limitPage int) (ParseResult, error) 
 	p.mu.Unlock()
 	defer func() { p.mu.Lock(); p.working = false; p.mu.Unlock() }()
 
-	host := strings.TrimRight(p.Config.Leproduction.Host, "/")
+	host := strings.TrimRight(p.config().Leproduction.Host, "/")
 	if host == "" {
 		return ParseResult{Status: "config missing"}, nil
 	}
@@ -92,11 +94,11 @@ func (p *Parser) Parse(ctx context.Context, limitPage int) (ParseResult, error) 
 			totalPages = p.detectLastPage(ctx, host, cat)
 		}
 		for page := 1; page <= totalPages; page++ {
-			if page > 1 && p.Config.Leproduction.ParseDelay > 0 {
+			if page > 1 && p.config().Leproduction.ParseDelay > 0 {
 				select {
 				case <-ctx.Done():
 					return res, ctx.Err()
-				case <-time.After(time.Duration(p.Config.Leproduction.ParseDelay) * time.Millisecond):
+				case <-time.After(time.Duration(p.config().Leproduction.ParseDelay) * time.Millisecond):
 				}
 			}
 			pageURL := fmt.Sprintf("%s/%s/", host, cat)
@@ -291,7 +293,7 @@ func (p *Parser) parsePage(ctx context.Context, pageURL, host, cat string, types
 
 func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDetails, host string) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Leproduction.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Leproduction.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 
@@ -340,7 +342,7 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDet
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -436,7 +438,7 @@ func takeAround(text, needle string, radius int) string {
 }
 
 func (p *Parser) httpGet(ctx context.Context, rawURL, referer string) (string, error) {
-	body, _, err := p.Fetcher.GetString(rawURL, p.Config.Leproduction)
+	body, _, err := p.Fetcher.GetString(rawURL, p.config().Leproduction)
 	return body, err
 }
 
@@ -448,4 +450,19 @@ func asString(v any) string {
 		return s
 	}
 	return fmt.Sprint(v)
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
+	}
 }

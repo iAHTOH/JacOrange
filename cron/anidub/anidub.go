@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"path/filepath"
@@ -51,9 +52,10 @@ type ParseResult struct {
 }
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	Fetcher *core.Fetcher
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	Fetcher    *core.Fetcher
 
 	mu      sync.Mutex
 	working bool
@@ -77,10 +79,10 @@ func (p *Parser) Parse(ctx context.Context, parseFrom, parseTo int) (ParseResult
 		p.mu.Unlock()
 	}()
 
-	if isDisabled(p.Config.DisableTrackers, trackerName) {
+	if isDisabled(p.config().DisableTrackers, trackerName) {
 		return ParseResult{Status: "disabled"}, nil
 	}
-	host := strings.TrimRight(strings.TrimSpace(p.Config.Anidub.Host), "/")
+	host := strings.TrimRight(strings.TrimSpace(p.config().Anidub.Host), "/")
 	if host == "" {
 		return ParseResult{Status: "conf"}, nil
 	}
@@ -97,11 +99,11 @@ func (p *Parser) Parse(ctx context.Context, parseFrom, parseTo int) (ParseResult
 	}
 	res := ParseResult{Status: "ok"}
 	for page := startPage; page <= endPage; page++ {
-		if page > startPage && p.Config.Anidub.ParseDelay > 0 {
+		if page > startPage && p.config().Anidub.ParseDelay > 0 {
 			select {
 			case <-ctx.Done():
 				return res, ctx.Err()
-			case <-time.After(time.Duration(p.Config.Anidub.ParseDelay) * time.Millisecond):
+			case <-time.After(time.Duration(p.config().Anidub.ParseDelay) * time.Millisecond):
 			}
 		}
 		parsed, added, updated, skipped, failed, err := p.parsePage(ctx, page)
@@ -119,7 +121,7 @@ func (p *Parser) Parse(ctx context.Context, parseFrom, parseTo int) (ParseResult
 }
 
 func (p *Parser) parsePage(ctx context.Context, page int) (int, int, int, int, int, error) {
-	host := strings.TrimRight(strings.TrimSpace(p.Config.Anidub.Host), "/")
+	host := strings.TrimRight(strings.TrimSpace(p.config().Anidub.Host), "/")
 	urlv := host
 	if page > 1 {
 		urlv = fmt.Sprintf("%s/page/%d/", host, page)
@@ -203,7 +205,7 @@ func parsePageHTML(host, htmlBody string, page int, now time.Time) []pendingTorr
 
 func (p *Parser) saveTorrents(ctx context.Context, items []pendingTorrent) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Anidub.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Anidub.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(items))
 	changed := make(map[string]time.Time, len(items))
 	for _, item := range items {
@@ -248,7 +250,7 @@ func (p *Parser) saveTorrents(ctx context.Context, items []pendingTorrent) (int,
 		}
 		// Fallback: download .torrent file
 		if strings.TrimSpace(asString(incoming["magnet"])) == "" && detailHTML != "" {
-			if downloadURL := buildDownloadURL(strings.TrimRight(strings.TrimSpace(p.Config.Anidub.Host), "/"), matchOne(downloadRe, detailHTML)); downloadURL != "" {
+			if downloadURL := buildDownloadURL(strings.TrimRight(strings.TrimSpace(p.config().Anidub.Host), "/"), matchOne(downloadRe, detailHTML)); downloadURL != "" {
 				if b, err := p.download(ctx, downloadURL, urlv); err == nil && len(b) > 0 {
 					if magnet := core.TorrentBytesToMagnet(b); magnet != "" {
 						incoming["magnet"] = magnet
@@ -265,7 +267,7 @@ func (p *Parser) saveTorrents(ctx context.Context, items []pendingTorrent) (int,
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -289,7 +291,7 @@ func (p *Parser) saveTorrents(ctx context.Context, items []pendingTorrent) (int,
 }
 
 func (p *Parser) fetchText(ctx context.Context, urlv string) (string, error) {
-	body, status, err := p.Fetcher.GetString(urlv, p.Config.Anidub)
+	body, status, err := p.Fetcher.GetString(urlv, p.config().Anidub)
 	if err != nil {
 		return "", err
 	}
@@ -300,7 +302,7 @@ func (p *Parser) fetchText(ctx context.Context, urlv string) (string, error) {
 }
 
 func (p *Parser) download(ctx context.Context, urlv, referer string) ([]byte, error) {
-	data, status, err := p.Fetcher.Download(urlv, p.Config.Anidub)
+	data, status, err := p.Fetcher.Download(urlv, p.config().Anidub)
 	if err != nil {
 		return nil, err
 	}
@@ -509,4 +511,19 @@ func isDisabled(list []string, tracker string) bool {
 		}
 	}
 	return false
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
+	}
 }

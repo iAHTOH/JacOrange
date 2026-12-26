@@ -2,7 +2,6 @@ package app
 
 import (
 	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -41,14 +40,5 @@ func TestAuthDefaults(t *testing.T) {
 	}
 	if AuthDefaultLogin != "admin" || AuthDefaultPasswd != "admin" {
 		t.Errorf("умолчание должно быть admin/admin, а не %q/%q", AuthDefaultLogin, AuthDefaultPasswd)
-	}
-}
-
-// Хеш пароля не должен утекать в панель через /admin/config.
-func TestAuthHashMasked(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.Auth.PasswordHash = "$2a$10$supersecrethash"
-	if out := SafeConfigJSON(cfg); strings.Contains(out, "supersecrethash") {
-		t.Errorf("password_hash не замаскирован: %s", out)
 	}
 }

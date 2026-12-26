@@ -1644,41 +1644,51 @@ func (s *Server) handleAdminTrackerSettings(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	if r.Method == http.MethodGet {
+		cur := s.GetConfig()
+		section, ok := app.TrackerSettingsByName(&cur, name)
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "unknown tracker section: " + name})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name, "settings": section})
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "GET, POST")
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "GET/POST only"})
+		return
+	}
+	defer r.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	// Ровно структура секции: опечатка в имени поля — это 400, а не тихая
+	// потеря настройки при сохранении.
+	in := app.TrackerSettings{}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid settings: " + err.Error()})
+		return
+	}
+
+	s.configWriteMu.Lock()
+	defer s.configWriteMu.Unlock()
 	cur := s.GetConfig()
 	section, ok := app.TrackerSettingsByName(&cur, name)
 	if !ok {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "unknown tracker section: " + name})
 		return
 	}
-	switch r.Method {
-	case http.MethodGet:
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name, "settings": section})
-	case http.MethodPost:
-		defer r.Body.Close()
-		body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		// Ровно структура секции: опечатка в имени поля — это 400, а не тихая
-		// потеря настройки при сохранении.
-		in := app.TrackerSettings{}
-		dec := json.NewDecoder(bytes.NewReader(body))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&in); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid settings: " + err.Error()})
-			return
-		}
-		*section = in
-		if err := s.writeConfigFile(cur); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-	default:
-		w.Header().Set("Allow", "GET, POST")
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "GET/POST only"})
+	*section = in
+	if err := s.writeConfigFile(cur); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
 	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // handleAdminConfigSave accepts a full config JSON, writes init.yaml atomically,
@@ -1699,15 +1709,18 @@ func (s *Server) handleAdminConfigSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	s.configWriteMu.Lock()
+	defer s.configWriteMu.Unlock()
 	// Start from current config and overlay incoming JSON so missing fields keep their values
 	cur := s.GetConfig()
+	currentHash := cur.Auth.PasswordHash
 	if err := json.Unmarshal(body, &cur); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid JSON: " + err.Error()})
 		return
 	}
 	// Пароль администратора из панели не меняется: даже если клиент прислал
 	// password_hash, оставляем действующий (смена — только /admin/auth/password).
-	cur.Auth.PasswordHash = s.GetConfig().Auth.PasswordHash
+	cur.Auth.PasswordHash = currentHash
 	if err := s.writeConfigFile(cur); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return

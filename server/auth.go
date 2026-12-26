@@ -471,9 +471,12 @@ func (s *Server) handleAuthPassword(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "hash: " + err.Error()})
 		return
 	}
+	s.configWriteMu.Lock()
 	cfg := s.GetConfig()
 	cfg.Auth.PasswordHash = string(hash)
-	if err := s.writeConfigFile(cfg); err != nil {
+	err = s.writeConfigFile(cfg)
+	s.configWriteMu.Unlock()
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -502,12 +505,15 @@ func validateNewPassword(pass, login string) string {
 
 // writeConfigFile атомарно пишет init.yaml и перечитывает конфиг.
 func (s *Server) writeConfigFile(cfg app.Config) error {
+	app.ConfigFileMu.Lock()
+	defer app.ConfigFileMu.Unlock()
 	yamlText := app.MarshalYAML(cfg)
 	tmp, err := os.CreateTemp(".", "init.yaml.tmp-*")
 	if err != nil {
 		return err
 	}
 	tmpPath := tmp.Name()
+	_ = tmp.Chmod(0o600)
 	if _, err := tmp.WriteString(yamlText); err != nil {
 		tmp.Close()
 		os.Remove(tmpPath)

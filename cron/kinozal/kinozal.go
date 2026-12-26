@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -115,11 +116,12 @@ type ParseResult struct {
 }
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	DataDir string
-	Fetcher *core.Fetcher
-	loc     *time.Location
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	DataDir    string
+	Fetcher    *core.Fetcher
+	loc        *time.Location
 
 	mu sync.Mutex
 	// One flag for Parse and ParseAllTask, not one each. With a guard apiece
@@ -158,7 +160,7 @@ type Parser struct {
 // cached value would keep pointing at the previous domain after a host change
 // and the auth cookie would be written to the wrong Data/cookie/<domain>.json.
 func (p *Parser) domainKey() string {
-	return core.DomainFromHost(requestHost(p.Config.Kinozal))
+	return core.DomainFromHost(requestHost(p.config().Kinozal))
 }
 
 func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
@@ -185,7 +187,7 @@ func (p *Parser) Parse(ctx context.Context, page int) (ParseResult, error) {
 	p.busy = true
 	p.mu.Unlock()
 	defer func() { p.mu.Lock(); p.busy = false; p.mu.Unlock() }()
-	if isDisabled(p.Config.DisableTrackers, trackerName) {
+	if isDisabled(p.config().DisableTrackers, trackerName) {
 		return ParseResult{Status: "disabled"}, nil
 	}
 	// Login before parsing — resolveMagnet requires auth
@@ -402,11 +404,11 @@ func (p *Parser) ParseAllTask(ctx context.Context, force bool) (string, error) {
 				if !force && !core.PendingInCycle(&task, cycle) {
 					continue
 				}
-				if p.Config.Kinozal.ParseDelay > 0 {
+				if p.config().Kinozal.ParseDelay > 0 {
 					select {
 					case <-ctx.Done():
 						return "", ctx.Err()
-					case <-time.After(time.Duration(p.Config.Kinozal.ParseDelay) * time.Millisecond):
+					case <-time.After(time.Duration(p.config().Kinozal.ParseDelay) * time.Millisecond):
 					}
 				}
 				items, err := p.parsePage(ctx, cat, task.Page, arg)
@@ -475,11 +477,11 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 	processed, fetched, added, updated, skipped, failed, errs := 0, 0, 0, 0, 0, 0, 0
 	for _, cat := range parseCats {
 		for page := 0; page < pages; page++ {
-			if p.Config.Kinozal.ParseDelay > 0 {
+			if p.config().Kinozal.ParseDelay > 0 {
 				select {
 				case <-ctx.Done():
 					return "", ctx.Err()
-				case <-time.After(time.Duration(p.Config.Kinozal.ParseDelay) * time.Millisecond):
+				case <-time.After(time.Duration(p.config().Kinozal.ParseDelay) * time.Millisecond):
 				}
 			}
 			items, err := p.parsePage(ctx, cat, page, "")
@@ -583,7 +585,7 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int, arg string
 			log.Printf("kinozal: mid-run re-login skipped: %v", err)
 		}
 	}
-	return parseRowsHTML(strings.TrimRight(p.Config.Kinozal.Host, "/"), htmlBody, func(string) string { return cat }), nil
+	return parseRowsHTML(strings.TrimRight(p.config().Kinozal.Host, "/"), htmlBody, func(string) string { return cat }), nil
 }
 
 // parseRowsHTML turns a browse listing into records. Shared by the category
@@ -662,7 +664,7 @@ func parseRowsHTML(host, htmlBody string, catFor func(title string) string) []st
 
 func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Kinozal.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Kinozal.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
@@ -706,7 +708,7 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDet
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -829,7 +831,7 @@ func (p *Parser) resolveMagnet(ctx context.Context, detailURL string) (string, e
 		return "", err
 	}
 	cookie := p.getCookie()
-	host := strings.TrimRight(requestHost(p.Config.Kinozal), "/")
+	host := strings.TrimRight(requestHost(p.config().Kinozal), "/")
 	reqURL := host + "/get_srv_details.php?id=" + id + "&action=2"
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -846,10 +848,10 @@ func (p *Parser) resolveMagnet(ctx context.Context, detailURL string) (string, e
 	// against the live site with one session, two ids and both methods in
 	// crossed order: GET and POST returned the identical quota message every
 	// time. The method is not the variable, whatever issue #5 hoped.
-	res, err := p.Fetcher.Do(reqURL, p.Config.Kinozal, core.FetchOptions{
+	res, err := p.Fetcher.Do(reqURL, p.config().Kinozal, core.FetchOptions{
 		Method:       http.MethodGet,
 		ExtraCookie:  cookie,
-		UserAgent:    kinozalUA(p.Config.Kinozal),
+		UserAgent:    kinozalUA(p.config().Kinozal),
 		ExtraHeaders: kinozalHeaders(host),
 	})
 	if err != nil {
@@ -893,7 +895,7 @@ func (p *Parser) resolveMagnet(ctx context.Context, detailURL string) (string, e
 }
 
 func (p *Parser) fetchBrowse(ctx context.Context, cat string, page int, arg string) (string, error) {
-	rawURL := fmt.Sprintf("%s/browse.php?c=%s&page=%d%s", strings.TrimRight(requestHost(p.Config.Kinozal), "/"), cat, page, arg)
+	rawURL := fmt.Sprintf("%s/browse.php?c=%s&page=%d%s", strings.TrimRight(requestHost(p.config().Kinozal), "/"), cat, page, arg)
 	data, status, err := p.Fetcher.Download(rawURL, p.downloadSettings())
 	if err != nil {
 		return "", err
@@ -993,8 +995,8 @@ func (p *Parser) noteLoginCooldown(d time.Duration, reason string) {
 }
 
 func (p *Parser) takeLogin(ctx context.Context) error {
-	host := strings.TrimRight(requestHost(p.Config.Kinozal), "/")
-	if host == "" || strings.TrimSpace(p.Config.Kinozal.Login.U) == "" {
+	host := strings.TrimRight(requestHost(p.config().Kinozal), "/")
+	if host == "" || strings.TrimSpace(p.config().Kinozal.Login.U) == "" {
 		return fmt.Errorf("kinozal: login is not configured: %w", core.ErrNotAuthorized)
 	}
 
@@ -1016,7 +1018,7 @@ func (p *Parser) takeLogin(ctx context.Context) error {
 	p.cookieMu.Unlock()
 
 	loginURL := host + "/takelogin.php"
-	log.Printf("kinozal: attempting login to %s as %s", host, p.Config.Kinozal.Login.U)
+	log.Printf("kinozal: attempting login to %s as %s", host, p.config().Kinozal.Login.U)
 
 	// takelogin.php sits behind the same Cloudflare managed challenge as the
 	// rest of the site. Measured 2026-09-26 with this parser's own User-Agent:
@@ -1033,8 +1035,8 @@ func (p *Parser) takeLogin(ctx context.Context) error {
 	// TLS fingerprint. Set-Cookie off the 302 arrives in FetchResult.Header and
 	// FetchOptions.NoRedirect keeps the redirect unfollowed, which were the two
 	// things that used to require the raw client.
-	ua := kinozalUA(p.Config.Kinozal)
-	postCookie := strings.TrimSpace(p.Config.Kinozal.Cookie)
+	ua := kinozalUA(p.config().Kinozal)
+	postCookie := strings.TrimSpace(p.config().Kinozal.Cookie)
 	if flareCookie, flareUA := p.Fetcher.GetFlareCookies(loginURL); flareCookie != "" {
 		postCookie = core.MergeCookieStrings(postCookie, flareCookie)
 		if ua == "" {
@@ -1044,11 +1046,11 @@ func (p *Parser) takeLogin(ctx context.Context) error {
 	}
 
 	form := url.Values{}
-	form.Set("username", p.Config.Kinozal.Login.U)
-	form.Set("password", p.Config.Kinozal.Login.P)
+	form.Set("username", p.config().Kinozal.Login.U)
+	form.Set("password", p.config().Kinozal.Login.P)
 	form.Set("returnto", "")
 
-	tracker := p.Config.Kinozal
+	tracker := p.config().Kinozal
 	tracker.Cookie = postCookie
 	// Ask for standard mode, but do not rely on getting it: Do re-promotes any
 	// domain in the CF auto-detect registry, and kinozal.guru is in it. Both
@@ -1192,8 +1194,8 @@ func (p *Parser) getCookie() string {
 	if strings.TrimSpace(p.cookie) != "" {
 		return p.cookie
 	}
-	if strings.TrimSpace(p.Config.Kinozal.Cookie) != "" {
-		return strings.TrimSpace(p.Config.Kinozal.Cookie)
+	if strings.TrimSpace(p.config().Kinozal.Cookie) != "" {
+		return strings.TrimSpace(p.config().Kinozal.Cookie)
 	}
 	return ""
 }
@@ -1524,7 +1526,7 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 	if err := p.viewLimitErr(); err != nil {
 		return 0, err
 	}
-	host := strings.TrimRight(requestHost(p.Config.Kinozal), "/")
+	host := strings.TrimRight(requestHost(p.config().Kinozal), "/")
 	if host == "" {
 		return 0, fmt.Errorf("kinozal: host is not configured")
 	}
@@ -1542,7 +1544,7 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 	if htmlBody == "" || !kinozalTitleRe.MatchString(htmlBody) {
 		return 0, core.ErrNotAuthorized
 	}
-	items := parseRowsHTML(strings.TrimRight(p.Config.Kinozal.Host, "/"), htmlBody, quickSearchCat)
+	items := parseRowsHTML(strings.TrimRight(p.config().Kinozal.Host, "/"), htmlBody, quickSearchCat)
 	if len(items) == 0 {
 		// The page title is what separates "nothing matched" from "the tracker
 		// answered something else entirely" — a challenge, a throttle, a login
@@ -1572,7 +1574,7 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 // downloadSettings is the tracker config with the session cookie attached —
 // kinozal serves listings and search results only to a logged-in session.
 func (p *Parser) downloadSettings() app.TrackerSettings {
-	ts := p.Config.Kinozal
+	ts := p.config().Kinozal
 	if c := p.getCookie(); c != "" {
 		ts.Cookie = c
 	}
@@ -1620,3 +1622,18 @@ func pageTitle(body string) string {
 }
 
 var titleTagRe = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
+	}
+}

@@ -2,7 +2,6 @@ package app
 
 import (
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 )
@@ -89,15 +88,5 @@ func TestUpdateInterval(t *testing.T) {
 		if got != c.want {
 			t.Errorf("Interval(%q) = %s, want %s", c.in, got, c.want)
 		}
-	}
-}
-
-// Тест: токен GitHub не светится в JSON для внешних клиентов (SafeConfigJSON).
-func TestUpdateTokenMasked(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.Update.GitHubToken = "ghp_secret"
-	out := SafeConfigJSON(cfg)
-	if strings.Contains(out, "ghp_secret") {
-		t.Errorf("github_token утёк в SafeConfigJSON: %s", out)
 	}
 }

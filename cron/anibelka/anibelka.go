@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jacorange/app"
@@ -110,11 +111,12 @@ func (t *Task) MarkToday() {
 }
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	DataDir string
-	Fetcher *core.Fetcher
-	loc     *time.Location
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	DataDir    string
+	Fetcher    *core.Fetcher
+	loc        *time.Location
 
 	mu sync.Mutex
 	// One flag for Parse and ParseAllTask, not one each. With a guard apiece
@@ -149,10 +151,8 @@ func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 	return p
 }
 
-func (p *Parser) UpdateConfig(cfg app.Config) { p.Config = cfg }
-
 func (p *Parser) host() string {
-	return strings.TrimRight(strings.TrimSpace(p.Config.Anibelka.Host), "/")
+	return strings.TrimRight(strings.TrimSpace(p.config().Anibelka.Host), "/")
 }
 
 // listingItem is one row of a forum page.
@@ -170,7 +170,7 @@ type topicInfo struct {
 }
 
 func (p *Parser) delay(ctx context.Context) error {
-	d := time.Duration(p.Config.Anibelka.ParseDelay) * time.Millisecond
+	d := time.Duration(p.config().Anibelka.ParseDelay) * time.Millisecond
 	if d <= 0 {
 		return nil
 	}
@@ -183,7 +183,7 @@ func (p *Parser) delay(ctx context.Context) error {
 }
 
 func (p *Parser) fetchPage(rawURL string) (string, error) {
-	body, status, err := p.Fetcher.GetString(rawURL, p.Config.Anibelka)
+	body, status, err := p.Fetcher.GetString(rawURL, p.config().Anibelka)
 	if err != nil {
 		return "", err
 	}
@@ -207,7 +207,7 @@ func (p *Parser) Parse(ctx context.Context, page int) (ParseResult, error) {
 	if p.host() == "" {
 		return ParseResult{Status: "config missing"}, nil
 	}
-	if isDisabled(p.Config.DisableTrackers, trackerName) {
+	if isDisabled(p.config().DisableTrackers, trackerName) {
 		return ParseResult{Status: "disabled"}, nil
 	}
 
@@ -311,7 +311,7 @@ func (p *Parser) buildFromTopic(ctx context.Context, sec section, it listingItem
 	if err := p.delay(ctx); err != nil {
 		return nil, err
 	}
-	data, status, err := p.Fetcher.Download(fmt.Sprintf("%s/download/file.php?id=%s", p.host(), info.torrentID), p.Config.Anibelka)
+	data, status, err := p.Fetcher.Download(fmt.Sprintf("%s/download/file.php?id=%s", p.host(), info.torrentID), p.config().Anibelka)
 	if err != nil {
 		return nil, err
 	}
@@ -453,7 +453,7 @@ func buildTorrent(host string, sec section, it listingItem, info topicInfo, magn
 // mirroring the pattern used by the other parsers.
 func (p *Parser) saveTorrents(torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Anibelka.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Anibelka.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
@@ -488,7 +488,7 @@ func (p *Parser) saveTorrents(torrents []storage.TorrentDetails) (int, int, int,
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -812,4 +812,19 @@ func asString(v any) string {
 		return s
 	}
 	return fmt.Sprint(v)
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
+	}
 }

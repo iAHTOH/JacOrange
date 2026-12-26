@@ -1,13 +1,19 @@
 package app
 
 import (
-	"encoding/json"
 	"fmt"
 	"log"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+
+	"go.yaml.in/yaml/v3"
 )
+
+// ConfigFileMu serializes init.yaml writes with hot-reload reads so a
+// concurrent save cannot be overwritten by a reloader snapshot read earlier.
+var ConfigFileMu sync.Mutex
 
 // LoadConfig reads init.yaml and merges it onto DefaultConfig. When the file
 // is missing, a default config is written to that path and returned — first
@@ -388,6 +394,12 @@ func parseInlineList(v string) []string {
 	if v == "" || v == "[]" {
 		return nil
 	}
+	if strings.HasPrefix(v, "[") && strings.HasSuffix(v, "]") {
+		var out []string
+		if err := yaml.Unmarshal([]byte(v), &out); err == nil {
+			return out
+		}
+	}
 	v = strings.TrimPrefix(v, "[")
 	v = strings.TrimSuffix(v, "]")
 	out := []string{}
@@ -483,28 +495,34 @@ func splitKV(s string) (string, string) {
 
 // stripInlineComment drops a trailing YAML-style comment from a raw value and
 // trims the remainder. Following YAML, a '#' opens a comment only when it
-// starts the value or is preceded by whitespace, so hashes inside tokens —
-// passwords, URL fragments, regexes — survive untouched. Inside a
-// double-quoted scalar '#' is always literal; anything past the closing quote
-// is dropped. An unterminated quote is returned as-is for unquote to handle.
+// starts the value or is preceded by whitespace and is outside quoted scalars.
 func stripInlineComment(v string) string {
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return v
 	}
-	if v[0] == '"' {
-		for i := 1; i < len(v); i++ {
-			switch v[i] {
-			case '\\':
-				i++
-			case '"':
-				return v[:i+1]
-			}
-		}
-		return v
-	}
+	var quote byte
 	for i := 0; i < len(v); i++ {
-		if v[i] == '#' && (i == 0 || v[i-1] == ' ' || v[i-1] == '\t') {
+		c := v[i]
+		if quote != 0 {
+			if quote == '"' && c == '\\' {
+				i++
+				continue
+			}
+			if c == quote {
+				if quote == '\'' && i+1 < len(v) && v[i+1] == '\'' {
+					i++
+					continue
+				}
+				quote = 0
+			}
+			continue
+		}
+		if (c == '"' || c == '\'') && (i == 0 || v[i-1] == ' ' || v[i-1] == '\t' || v[i-1] == '[' || v[i-1] == ',') {
+			quote = c
+			continue
+		}
+		if c == '#' && (i == 0 || v[i-1] == ' ' || v[i-1] == '\t') {
 			return strings.TrimRight(v[:i], " \t")
 		}
 	}
@@ -513,10 +531,19 @@ func stripInlineComment(v string) string {
 
 func unquote(v string) string {
 	v = strings.TrimSpace(v)
-	if v == "null" {
+	if v == "" || v == "null" || v == "~" {
 		return ""
 	}
-	return strings.Trim(strings.TrimSpace(v), `"`)
+	if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
+		var out string
+		if err := yaml.Unmarshal([]byte(v), &out); err == nil {
+			return out
+		}
+		if v[0] == '\'' {
+			return strings.ReplaceAll(v[1:len(v)-1], "''", "'")
+		}
+	}
+	return strings.Trim(v, `"`)
 }
 
 // isBlankValue reports values that carry no information, so they are left to
@@ -691,33 +718,4 @@ func setConfigKV(cfg *Config, k, v string) {
 	case "tsuri":
 		cfg.TSURI = []string{}
 	}
-}
-
-func SafeConfigJSON(cfg Config) string {
-	var raw map[string]any
-	b, _ := json.Marshal(cfg)
-	_ = json.Unmarshal(b, &raw)
-	var walk func(any)
-	walk = func(v any) {
-		switch x := v.(type) {
-		case map[string]any:
-			for k, vv := range x {
-				lk := strings.ToLower(k)
-				if lk == "apikey" || lk == "devkey" || lk == "cookie" || lk == "u" || lk == "p" || lk == "username" || lk == "password" || lk == "password_hash" || lk == "dsn" || lk == "github_token" {
-					if s, ok := vv.(string); ok && s != "" {
-						x[k] = "***"
-					}
-					continue
-				}
-				walk(vv)
-			}
-		case []any:
-			for _, it := range x {
-				walk(it)
-			}
-		}
-	}
-	walk(raw)
-	out, _ := json.MarshalIndent(raw, "", "  ")
-	return string(out)
 }

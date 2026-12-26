@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jacorange/app"
@@ -77,10 +78,11 @@ type download struct {
 }
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	DataDir string
-	Fetcher *core.Fetcher
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	DataDir    string
+	Fetcher    *core.Fetcher
 
 	mu           sync.Mutex
 	working      bool
@@ -109,7 +111,7 @@ func (p *Parser) Parse(ctx context.Context, pages int) (ParseResult, error) {
 	p.mu.Unlock()
 	defer func() { p.mu.Lock(); p.working = false; p.mu.Unlock() }()
 
-	host := strings.TrimRight(p.Config.SubsPlease.Host, "/")
+	host := strings.TrimRight(p.config().SubsPlease.Host, "/")
 	if host == "" {
 		return ParseResult{Status: "config missing"}, nil
 	}
@@ -195,7 +197,7 @@ func (p *Parser) ParseShows(ctx context.Context, limit int, reset bool) (ParseRe
 	p.mu.Unlock()
 	defer func() { p.mu.Lock(); p.showsWorking = false; p.mu.Unlock() }()
 
-	host := strings.TrimRight(p.Config.SubsPlease.Host, "/")
+	host := strings.TrimRight(p.config().SubsPlease.Host, "/")
 	if host == "" {
 		return ParseResult{Status: "config missing"}, nil
 	}
@@ -698,7 +700,7 @@ func (p *Parser) persistCheckpoint(state *checkpoint) {
 
 func (p *Parser) saveTorrents(torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.SubsPlease.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().SubsPlease.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 
@@ -732,7 +734,7 @@ func (p *Parser) saveTorrents(torrents []storage.TorrentDetails) (int, int, int,
 		if existing, exists := bucket[urlv]; exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -773,7 +775,7 @@ func (p *Parser) fetchText(rawURL string) (string, error) {
 }
 
 func (p *Parser) fetchWithAccept(rawURL, accept string) (string, error) {
-	res, err := p.Fetcher.Do(rawURL, p.Config.SubsPlease, core.FetchOptions{
+	res, err := p.Fetcher.Do(rawURL, p.config().SubsPlease, core.FetchOptions{
 		ExtraHeaders: map[string]string{"Accept": accept},
 	})
 	if err != nil {
@@ -786,7 +788,7 @@ func (p *Parser) fetchWithAccept(rawURL, accept string) (string, error) {
 }
 
 func (p *Parser) delay(ctx context.Context) error {
-	d := p.Config.SubsPlease.ParseDelay
+	d := p.config().SubsPlease.ParseDelay
 	if d <= 0 {
 		return nil
 	}
@@ -896,4 +898,19 @@ func fileTime(t storage.TorrentDetails) time.Time {
 		}
 	}
 	return time.Now().UTC()
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
+	}
 }

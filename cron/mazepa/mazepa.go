@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jacorange/app"
@@ -123,12 +124,13 @@ func (t *Task) MarkToday() {
 }
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	DataDir string
-	Client  *http.Client
-	Fetcher *core.Fetcher
-	mu      sync.Mutex
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	DataDir    string
+	Client     *http.Client
+	Fetcher    *core.Fetcher
+	mu         sync.Mutex
 	// One flag for Parse and ParseAllTask, not one each. With a guard apiece
 	// both swept at once — parsealltask is scheduled every few minutes while a
 	// full sweep runs for hours — so two runs drove the same session, the same
@@ -182,16 +184,16 @@ func (p *Parser) getCookie() string {
 // Returning false for all three used to leave the caller with nothing to say
 // beyond "login failed".
 func (p *Parser) takeLogin(ctx context.Context) error {
-	host := strings.TrimRight(p.Config.Mazepa.Host, "/")
+	host := strings.TrimRight(p.config().Mazepa.Host, "/")
 	if host == "" {
 		return fmt.Errorf("mazepa: host is not configured: %w", core.ErrNotAuthorized)
 	}
-	if strings.TrimSpace(p.Config.Mazepa.Login.U) == "" {
+	if strings.TrimSpace(p.config().Mazepa.Login.U) == "" {
 		return fmt.Errorf("mazepa: login is not configured: %w", core.ErrNotAuthorized)
 	}
 	form := url.Values{
-		"login_username": {p.Config.Mazepa.Login.U},
-		"login_password": {p.Config.Mazepa.Login.P},
+		"login_username": {p.config().Mazepa.Login.U},
+		"login_password": {p.config().Mazepa.Login.P},
 		"autologin":      {"on"},
 		"redirect":       {"/index.php"},
 		"login":          {"Увійти"},
@@ -266,7 +268,7 @@ func (p *Parser) Parse(ctx context.Context) (ParseResult, error) {
 	p.mu.Unlock()
 	defer func() { p.mu.Lock(); p.busy = false; p.mu.Unlock() }()
 
-	host := strings.TrimRight(p.Config.Mazepa.Host, "/")
+	host := strings.TrimRight(p.config().Mazepa.Host, "/")
 	if host == "" {
 		return ParseResult{Status: "config missing"}, nil
 	}
@@ -341,7 +343,7 @@ func (p *Parser) parseForumPage(ctx context.Context, pageURL string, types []str
 	// So recover here instead: re-authenticate and retry the page once. If the
 	// page is still served to a guest the session is not the problem, and the
 	// run must stop rather than walk the rest of the map unauthenticated.
-	if p.Config.Mazepa.Login.U != "" && loggedOut(body) {
+	if p.config().Mazepa.Login.U != "" && loggedOut(body) {
 		log.Printf("mazepa: %s served to a guest — re-authenticating", pageURL)
 		p.invalidateCookie()
 		if lerr := p.ensureLogin(ctx); lerr != nil {
@@ -466,7 +468,7 @@ func (p *Parser) UpdateTasksParse(ctx context.Context) (map[string][]Task, error
 	if err := p.ensureLogin(ctx); err != nil {
 		return nil, err
 	}
-	host := strings.TrimRight(p.Config.Mazepa.Host, "/")
+	host := strings.TrimRight(p.config().Mazepa.Host, "/")
 
 	// Fetch page counts per category WITHOUT holding p.mu
 	// (httpGet calls getCookie which also needs p.mu — holding it here would deadlock)
@@ -586,7 +588,7 @@ func (p *Parser) ParseAllTask(ctx context.Context, force bool) (string, error) {
 		p.mu.Unlock()
 	}
 
-	host := strings.TrimRight(p.Config.Mazepa.Host, "/")
+	host := strings.TrimRight(p.config().Mazepa.Host, "/")
 	totalPages := 0
 	for _, list := range snapshot {
 		totalPages += len(list)
@@ -607,11 +609,11 @@ func (p *Parser) ParseAllTask(ctx context.Context, force bool) (string, error) {
 			if !force && !core.PendingInCycle(&task, cycle) {
 				continue
 			}
-			if p.Config.Mazepa.ParseDelay > 0 {
+			if p.config().Mazepa.ParseDelay > 0 {
 				select {
 				case <-ctx.Done():
 					return "", ctx.Err()
-				case <-time.After(time.Duration(p.Config.Mazepa.ParseDelay) * time.Millisecond):
+				case <-time.After(time.Duration(p.config().Mazepa.ParseDelay) * time.Millisecond):
 				}
 			}
 			pageURL := fmt.Sprintf("%s/viewforum.php?f=%s&start=%d", host, catID, task.Page*50)
@@ -684,7 +686,7 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 	if err := p.ensureLogin(ctx); err != nil {
 		return "", err
 	}
-	host := strings.TrimRight(p.Config.Mazepa.Host, "/")
+	host := strings.TrimRight(p.config().Mazepa.Host, "/")
 	var lines []string
 	processed, errs := 0, 0
 	var total ParseResult
@@ -695,11 +697,11 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 			list = list[:pages]
 		}
 		for _, task := range list {
-			if p.Config.Mazepa.ParseDelay > 0 {
+			if p.config().Mazepa.ParseDelay > 0 {
 				select {
 				case <-ctx.Done():
 					return "", ctx.Err()
-				case <-time.After(time.Duration(p.Config.Mazepa.ParseDelay) * time.Millisecond):
+				case <-time.After(time.Duration(p.config().Mazepa.ParseDelay) * time.Millisecond):
 				}
 			}
 			pageURL := fmt.Sprintf("%s/viewforum.php?f=%s&start=%d", host, catID, task.Page*50)
@@ -810,7 +812,7 @@ func cloneTasks(src map[string][]Task) map[string][]Task {
 
 func (p *Parser) saveTorrents(torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Mazepa.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Mazepa.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 
@@ -839,7 +841,7 @@ func (p *Parser) saveTorrents(torrents []storage.TorrentDetails) (int, int, int,
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -898,7 +900,7 @@ func (p *Parser) magnetFromAttachment(ctx context.Context, host, attachmentID st
 	if p.Fetcher == nil || strings.TrimSpace(attachmentID) == "" {
 		return ""
 	}
-	ts := p.Config.Mazepa
+	ts := p.config().Mazepa
 	if c := p.getCookie(); c != "" {
 		ts.Cookie = c
 	}
@@ -943,7 +945,7 @@ func (p *Parser) httpGet(ctx context.Context, rawURL string) (string, error) {
 		return "", fmt.Errorf("mazepa: Fetcher not initialized")
 	}
 	// Override cookie in tracker settings with dynamic login cookie
-	ts := p.Config.Mazepa
+	ts := p.config().Mazepa
 	if c := p.getCookie(); c != "" {
 		ts.Cookie = c
 	}
@@ -1066,4 +1068,19 @@ func asString(v any) string {
 		return s
 	}
 	return fmt.Sprint(v)
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
+	}
 }

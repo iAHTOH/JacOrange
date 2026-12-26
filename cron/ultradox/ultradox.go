@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jacorange/app"
@@ -171,12 +172,13 @@ func (t *Task) MarkToday() {
 }
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	DataDir string
-	Fetcher *core.Fetcher
-	loc     *time.Location
-	mu      sync.Mutex
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	DataDir    string
+	Fetcher    *core.Fetcher
+	loc        *time.Location
+	mu         sync.Mutex
 	// One flag for Parse and ParseAllTask, not one each. With a guard apiece
 	// both swept at once — parsealltask is scheduled every few minutes while a
 	// full sweep runs for hours — so two runs drove the same session, the same
@@ -209,16 +211,12 @@ func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 	return p
 }
 
-func (p *Parser) UpdateConfig(cfg app.Config) {
-	p.Config = cfg
-}
-
 // fetchPage GETs a site URL with the headers the referrer gate requires and
 // fails loudly on an error status. Silently parsing a 503 body used to look
 // like "the site has no torrents today" — the listing simply came back empty
 // and every counter read zero.
 func (p *Parser) fetchPage(rawURL string) (string, error) {
-	res, err := p.Fetcher.Do(rawURL, p.Config.Ultradox, core.FetchOptions{
+	res, err := p.Fetcher.Do(rawURL, p.config().Ultradox, core.FetchOptions{
 		UserAgent:    browserUA,
 		ExtraHeaders: browserHeaders,
 	})
@@ -250,7 +248,7 @@ func (p *Parser) Parse(ctx context.Context, page int) (ParseResult, error) {
 	p.mu.Unlock()
 	defer func() { p.mu.Lock(); p.busy = false; p.mu.Unlock() }()
 
-	if strings.TrimSpace(p.Config.Ultradox.Host) == "" {
+	if strings.TrimSpace(p.config().Ultradox.Host) == "" {
 		return ParseResult{Status: "config missing"}, nil
 	}
 
@@ -314,7 +312,7 @@ func (p *Parser) expandToTorrents(ctx context.Context, sec section, items []list
 }
 
 func (p *Parser) delay(ctx context.Context) error {
-	d := time.Duration(p.Config.Ultradox.ParseDelay) * time.Millisecond
+	d := time.Duration(p.config().Ultradox.ParseDelay) * time.Millisecond
 	if d <= 0 {
 		return nil
 	}
@@ -328,7 +326,7 @@ func (p *Parser) delay(ctx context.Context) error {
 
 // fetchSectionPage downloads a listing page and parses out the rows.
 func (p *Parser) fetchSectionPage(ctx context.Context, sec section, page int) ([]listingItem, error) {
-	host := strings.TrimRight(p.Config.Ultradox.Host, "/")
+	host := strings.TrimRight(p.config().Ultradox.Host, "/")
 	var u string
 	if page <= 0 {
 		u = fmt.Sprintf("%s/%s/", host, sec.path)
@@ -465,7 +463,7 @@ type magnetVariant struct {
 // The year only exists here — serial listings never print one — and this page
 // is fetched for the magnets anyway, so it costs no extra request.
 func (p *Parser) fetchDetail(ctx context.Context, path string) ([]magnetVariant, detailInfo, error) {
-	host := strings.TrimRight(p.Config.Ultradox.Host, "/")
+	host := strings.TrimRight(p.config().Ultradox.Host, "/")
 	if !strings.HasPrefix(path, "http") {
 		path = host + "/" + strings.TrimLeft(path, "/")
 	}
@@ -745,7 +743,7 @@ func humanSize(bytes int64) string {
 // touched buckets at the end. Mirrors the established parser pattern.
 func (p *Parser) saveTorrents(torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Ultradox.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Ultradox.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
@@ -780,7 +778,7 @@ func (p *Parser) saveTorrents(torrents []storage.TorrentDetails) (int, int, int,
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -814,7 +812,7 @@ func (p *Parser) UpdateTasksParse(ctx context.Context) (map[string][]Task, error
 		p.tasks = map[string][]Task{}
 	}
 	for _, sec := range sections {
-		body, err := p.fetchPage(strings.TrimRight(p.Config.Ultradox.Host, "/") + "/" + sec.path + "/")
+		body, err := p.fetchPage(strings.TrimRight(p.config().Ultradox.Host, "/") + "/" + sec.path + "/")
 		if err != nil {
 			log.Printf("ultradox: updatetasks %s error: %v", sec.path, err)
 			continue
@@ -1148,4 +1146,19 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
+	}
 }

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"path/filepath"
@@ -42,9 +43,10 @@ var (
 )
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	Fetcher *core.Fetcher
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	Fetcher    *core.Fetcher
 
 	mu      sync.Mutex
 	working bool
@@ -117,11 +119,11 @@ func looksLoggedOut(body string) bool {
 // that genuinely have no magnets. A refused session has to be one named
 // failure before the run, not three thousand anonymous ones during it.
 func (p *Parser) authorize(ctx context.Context) error {
-	if !hasAuthCookie(p.Config.Lostfilm.Cookie) {
+	if !hasAuthCookie(p.config().Lostfilm.Cookie) {
 		return errNoCookie
 	}
-	host := strings.TrimRight(p.Config.Lostfilm.Host, "/")
-	body, err := p.fetchText(ctx, host+"/", p.Config.Lostfilm.Cookie, "")
+	host := strings.TrimRight(p.config().Lostfilm.Host, "/")
+	body, err := p.fetchText(ctx, host+"/", p.config().Lostfilm.Cookie, "")
 	if err != nil {
 		// A probe that could not run is not proof of a refusal; let the run
 		// proceed and report its own fetch errors rather than inventing an
@@ -233,10 +235,10 @@ func (p *Parser) parseRange(ctx context.Context, pageFrom, pageTo int) (ParseRes
 		p.mu.Unlock()
 	}()
 
-	if isDisabled(p.Config.DisableTrackers, trackerName) {
+	if isDisabled(p.config().DisableTrackers, trackerName) {
 		return ParseResult{Status: "disabled"}, nil
 	}
-	host := strings.TrimSpace(p.Config.Lostfilm.Host)
+	host := strings.TrimSpace(p.config().Lostfilm.Host)
 	if host == "" {
 		return ParseResult{Status: "conf"}, nil
 	}
@@ -245,7 +247,7 @@ func (p *Parser) parseRange(ctx context.Context, pageFrom, pageTo int) (ParseRes
 		return ParseResult{Status: core.StatusWorkLogin}, err
 	}
 	p.vPageReported = false
-	cookie := strings.TrimSpace(p.Config.Lostfilm.Cookie)
+	cookie := strings.TrimSpace(p.config().Lostfilm.Cookie)
 
 	firstHTML, err := p.fetchText(ctx, strings.TrimRight(host, "/")+"/new/", cookie, strings.TrimRight(host, "/")+"/")
 	if err != nil {
@@ -268,11 +270,11 @@ func (p *Parser) parseRange(ctx context.Context, pageFrom, pageTo int) (ParseRes
 
 	res := ParseResult{Status: "ok", TotalPages: totalPages}
 	for page := pageFrom; page <= pageTo; page++ {
-		if page > pageFrom && p.Config.Lostfilm.ParseDelay > 0 {
+		if page > pageFrom && p.config().Lostfilm.ParseDelay > 0 {
 			select {
 			case <-ctx.Done():
 				return res, ctx.Err()
-			case <-time.After(time.Duration(p.Config.Lostfilm.ParseDelay) * time.Millisecond):
+			case <-time.After(time.Duration(p.config().Lostfilm.ParseDelay) * time.Millisecond):
 			}
 		}
 		preloaded := ""
@@ -311,7 +313,7 @@ func (p *Parser) ParseSeasonPacks(ctx context.Context, series string) (string, e
 		p.mu.Unlock()
 	}()
 
-	host := strings.TrimSpace(p.Config.Lostfilm.Host)
+	host := strings.TrimSpace(p.config().Lostfilm.Host)
 	if host == "" {
 		return "conf", nil
 	}
@@ -327,7 +329,7 @@ func (p *Parser) ParseSeasonPacks(ctx context.Context, series string) (string, e
 		return "", err
 	}
 	p.vPageReported = false
-	cookie := strings.TrimSpace(p.Config.Lostfilm.Cookie)
+	cookie := strings.TrimSpace(p.config().Lostfilm.Cookie)
 	body, err := p.fetchText(ctx, strings.TrimRight(host, "/")+"/series/"+strings.Trim(series, "/")+"/seasons/", cookie, strings.TrimRight(host, "/")+"/")
 	if err != nil {
 		return "", err
@@ -395,11 +397,11 @@ func (p *Parser) ParseSeasonPacks(ctx context.Context, series string) (string, e
 }
 
 func (p *Parser) VerifyPage(ctx context.Context, series string) ([]VerifyItem, string, error) {
-	host := strings.TrimSpace(p.Config.Lostfilm.Host)
+	host := strings.TrimSpace(p.config().Lostfilm.Host)
 	if host == "" {
 		return nil, "conf", nil
 	}
-	cookie := strings.TrimSpace(p.Config.Lostfilm.Cookie)
+	cookie := strings.TrimSpace(p.config().Lostfilm.Cookie)
 	body, err := p.fetchText(ctx, strings.TrimRight(host, "/")+"/new/", cookie, strings.TrimRight(host, "/")+"/")
 	if err != nil {
 		return nil, "", err
@@ -679,7 +681,7 @@ func (p *Parser) collectFromMovies(ctx context.Context, htmlBody, host, cookie s
 
 func (p *Parser) saveTorrents(ctx context.Context, host, cookie string, torrents []storage.TorrentDetails) (int, int, int, int, int, int, error) {
 	added, updated, skipped, failed, fromCache, noMagnet := 0, 0, 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Lostfilm.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Lostfilm.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
@@ -751,7 +753,7 @@ func (p *Parser) saveTorrents(ctx context.Context, host, cookie string, torrents
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -945,7 +947,7 @@ func (p *Parser) fetchText(ctx context.Context, rawURL, cookie, referer string) 
 }
 
 func (p *Parser) fetchBytes(ctx context.Context, rawURL, cookie, referer string) ([]byte, error) {
-	ts := p.Config.Lostfilm
+	ts := p.config().Lostfilm
 	if cookie != "" {
 		ts.Cookie = cookie
 	}
@@ -1375,5 +1377,20 @@ func asInt(v any) int {
 	default:
 		n, _ := strconv.Atoi(strings.TrimSpace(fmt.Sprint(v)))
 		return n
+	}
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
 	}
 }

@@ -338,7 +338,7 @@ update:
   enable: false            # фоновая проверка; по умолчанию выключена — только кнопка «Проверить»
   check_interval: 6h       # пауза между проверками ("6h", "30m"); меньше минуты прижимается к минуте
   prerelease: false        # учитывать alpha/beta/rc
-  github_token: ""         # поднимает лимит GitHub API (60/час анонимно); скрыт из SafeConfigJSON
+  github_token: ""         # поднимает лимит GitHub API (60/час анонимно); не отдаётся публичной панелью
   docker: true             # разрешить Docker OTA через /var/run/docker.sock
   auto: false              # ставить без спроса в окне 03:00–05:00; неудачная версия не повторяется
 ```

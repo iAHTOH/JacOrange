@@ -197,7 +197,7 @@ func TestProwlarrFollowsTheTorznabSwitch(t *testing.T) {
 	s := newJobTestServer(t)
 	cfg := s.GetConfig()
 	cfg.Torznab.Enable = false
-	s.Config = cfg
+	s.UpdateConfig(cfg)
 	h := s.Handler()
 
 	for _, path := range []string{"/api/v1/indexer", "/api/v1/indexer/1", "/api/v1/search?query=x"} {

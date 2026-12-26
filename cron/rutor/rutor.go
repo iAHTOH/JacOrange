@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jacorange/app"
@@ -92,11 +93,12 @@ func (t *Task) MarkToday() {
 }
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	DataDir string
-	Fetcher *core.Fetcher
-	mu      sync.Mutex
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	DataDir    string
+	Fetcher    *core.Fetcher
+	mu         sync.Mutex
 	// One flag for Parse and ParseAllTask, not one each. With a guard apiece
 	// both swept at once — parsealltask is scheduled every few minutes while a
 	// full sweep runs for hours — so two runs drove the same session, the same
@@ -144,16 +146,16 @@ func (p *Parser) Parse(ctx context.Context, page int) (ParseResult, error) {
 	}()
 
 	res := ParseResult{Status: "ok", PerCategory: map[string]int{}}
-	if strings.TrimSpace(p.Config.Rutor.Host) == "" {
+	if strings.TrimSpace(p.config().Rutor.Host) == "" {
 		return ParseResult{Status: "config missing"}, nil
 	}
 
 	for idx, cat := range categories {
-		if idx > 0 && p.Config.Rutor.ParseDelay > 0 {
+		if idx > 0 && p.config().Rutor.ParseDelay > 0 {
 			select {
 			case <-ctx.Done():
 				return res, ctx.Err()
-			case <-time.After(time.Duration(p.Config.Rutor.ParseDelay) * time.Millisecond):
+			case <-time.After(time.Duration(p.config().Rutor.ParseDelay) * time.Millisecond):
 			}
 		}
 		items, err := p.fetchPage(ctx, cat, page)
@@ -180,7 +182,7 @@ func (p *Parser) Parse(ctx context.Context, page int) (ParseResult, error) {
 }
 
 func (p *Parser) fetchPage(ctx context.Context, cat string, page int) ([]storage.TorrentDetails, error) {
-	host := strings.TrimRight(p.Config.Rutor.Host, "/")
+	host := strings.TrimRight(p.config().Rutor.Host, "/")
 	htmlBody, err := p.fetchPageRaw(ctx, cat, page)
 	if err != nil {
 		return nil, err
@@ -272,7 +274,7 @@ func parseRowsHTML(host string, catFor func(title string) string, htmlBody strin
 
 func (p *Parser) saveTorrents(torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Rutor.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Rutor.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
@@ -307,7 +309,7 @@ func (p *Parser) saveTorrents(torrents []storage.TorrentDetails) (int, int, int,
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -452,11 +454,11 @@ func (p *Parser) ParseAllTask(ctx context.Context, force bool) (string, error) {
 				skipped++
 				continue
 			}
-			if p.Config.Rutor.ParseDelay > 0 {
+			if p.config().Rutor.ParseDelay > 0 {
 				select {
 				case <-ctx.Done():
 					return "", ctx.Err()
-				case <-time.After(time.Duration(p.Config.Rutor.ParseDelay) * time.Millisecond):
+				case <-time.After(time.Duration(p.config().Rutor.ParseDelay) * time.Millisecond):
 				}
 			}
 			items, err := p.fetchPage(ctx, cat, task.Page)
@@ -523,11 +525,11 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 			list = list[:pages]
 		}
 		for _, task := range list {
-			if p.Config.Rutor.ParseDelay > 0 {
+			if p.config().Rutor.ParseDelay > 0 {
 				select {
 				case <-ctx.Done():
 					return "", ctx.Err()
-				case <-time.After(time.Duration(p.Config.Rutor.ParseDelay) * time.Millisecond):
+				case <-time.After(time.Duration(p.config().Rutor.ParseDelay) * time.Millisecond):
 				}
 			}
 			items, err := p.fetchPage(ctx, cat, task.Page)
@@ -589,9 +591,9 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 }
 
 func (p *Parser) fetchPageRaw(ctx context.Context, cat string, page int) (string, error) {
-	host := strings.TrimRight(p.Config.Rutor.Host, "/")
+	host := strings.TrimRight(p.config().Rutor.Host, "/")
 	urlv := fmt.Sprintf("%s/browse/%d/%s/0/0", host, page, cat)
-	body, _, err := p.Fetcher.GetString(urlv, p.Config.Rutor)
+	body, _, err := p.Fetcher.GetString(urlv, p.config().Rutor)
 	return body, err
 }
 
@@ -800,7 +802,7 @@ func asInt(v any) int {
 // quickSearchURL is rutor's search page for a title. The path form
 // /search/<query> is the one the site's own search box submits.
 func (p *Parser) quickSearchURL(query string) string {
-	host := strings.TrimRight(p.Config.Rutor.Host, "/")
+	host := strings.TrimRight(p.config().Rutor.Host, "/")
 	return host + "/search/" + url.PathEscape(strings.TrimSpace(query))
 }
 
@@ -828,10 +830,10 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 	if err := p.searchGate.Err(trackerName); err != nil {
 		return 0, err
 	}
-	if strings.TrimSpace(p.Config.Rutor.Host) == "" {
+	if strings.TrimSpace(p.config().Rutor.Host) == "" {
 		return 0, fmt.Errorf("rutor: host is not configured")
 	}
-	body, status, err := p.Fetcher.GetString(p.quickSearchURL(query), p.Config.Rutor)
+	body, status, err := p.Fetcher.GetString(p.quickSearchURL(query), p.config().Rutor)
 	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
 		if p.searchGate.Block(searchHoldOff, "search refused (HTTP "+strconv.Itoa(status)+")") {
 			log.Printf("rutor: search answered HTTP %d — no on-demand searches for %s; "+
@@ -846,10 +848,25 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 	if status < 200 || status >= 300 {
 		return 0, fmt.Errorf("rutor: search answered HTTP %d", status)
 	}
-	items := parseRowsHTML(strings.TrimRight(p.Config.Rutor.Host, "/"), guessCategory, body)
+	items := parseRowsHTML(strings.TrimRight(p.config().Rutor.Host, "/"), guessCategory, body)
 	if len(items) == 0 {
 		return 0, nil
 	}
 	added, updated, _, _, err := p.saveTorrents(items)
 	return added + updated, err
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
+	}
 }

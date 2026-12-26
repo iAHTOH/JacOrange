@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jacorange/app"
@@ -43,12 +44,13 @@ var rateLimitBackoff = []time.Duration{5 * time.Second, 15 * time.Second, 30 * t
 var detailsIDRe = regexp.MustCompile(`\?id=(\d+)`)
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	Fetcher *core.Fetcher
-	DataDir string
-	mu      sync.Mutex
-	working bool
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	Fetcher    *core.Fetcher
+	DataDir    string
+	mu         sync.Mutex
+	working    bool
 }
 
 type ParseResult struct {
@@ -263,7 +265,7 @@ func (p *Parser) apiRequestAsync(ctx context.Context, jsonParams map[string]any)
 		return nil, ctx.Err()
 	case <-time.After(apiDelay()):
 	}
-	apiURL := strings.TrimRight(p.Config.Bitru.Host, "/") + "/api.php"
+	apiURL := strings.TrimRight(p.config().Bitru.Host, "/") + "/api.php"
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -271,7 +273,7 @@ func (p *Parser) apiRequestAsync(ctx context.Context, jsonParams map[string]any)
 	// happens inside Fetcher when bitru's fetchmode is "flaresolverr": the
 	// POST is sent via standard HTTP with cookies already obtained from the
 	// shared flare session. Standard mode just sends a plain POST.
-	res, err := p.Fetcher.Do(apiURL, p.Config.Bitru, core.FetchOptions{
+	res, err := p.Fetcher.Do(apiURL, p.config().Bitru, core.FetchOptions{
 		Method:      http.MethodPost,
 		Body:        []byte(form.Encode()),
 		ContentType: "application/x-www-form-urlencoded",
@@ -327,7 +329,7 @@ func (p *Parser) mapToTorrentDetails(item *apiItem) storage.TorrentDetails {
 	if strings.TrimSpace(item.Template.Other) != "" {
 		titlePart += " | " + strings.TrimSpace(item.Template.Other)
 	}
-	detailURL := strings.TrimRight(p.Config.Bitru.Host, "/") + "/details.php?id=" + strconv.FormatInt(int64(item.Torrent.ID), 10)
+	detailURL := strings.TrimRight(p.config().Bitru.Host, "/") + "/details.php?id=" + strconv.FormatInt(int64(item.Torrent.ID), 10)
 	createTime := time.Unix(int64(item.Torrent.Added), 0).UTC()
 	res := storage.TorrentRecord{
 		TrackerName: "bitru",
@@ -356,7 +358,7 @@ func (p *Parser) mapToTorrentDetails(item *apiItem) storage.TorrentDetails {
 func (p *Parser) saveTorrentsAndMagnets(ctx context.Context, torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
 	rateLimited := false
-	plog := core.NewParserLog("bitruapi", filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Bitru.Log)
+	plog := core.NewParserLog("bitruapi", filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Bitru.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
@@ -385,7 +387,7 @@ func (p *Parser) saveTorrentsAndMagnets(ctx context.Context, torrents []storage.
 			downloadURL := strings.TrimSpace(asString(incoming["_sn"]))
 			if !strings.HasPrefix(strings.ToLower(downloadURL), "http") {
 				if m := detailsIDRe.FindStringSubmatch(urlv); len(m) == 2 {
-					downloadURL = strings.TrimRight(p.Config.Bitru.Host, "/") + "/download.php?id=" + m[1]
+					downloadURL = strings.TrimRight(p.config().Bitru.Host, "/") + "/download.php?id=" + m[1]
 				}
 			}
 			if strings.TrimSpace(downloadURL) == "" {
@@ -399,7 +401,7 @@ func (p *Parser) saveTorrentsAndMagnets(ctx context.Context, torrents []storage.
 				return added, updated, skipped, failed, ctx.Err()
 			case <-time.After(apiDelay()):
 			}
-			b, err := p.downloadWithBackoff(ctx, downloadURL, strings.TrimRight(p.Config.Bitru.Host, "/")+"/")
+			b, err := p.downloadWithBackoff(ctx, downloadURL, strings.TrimRight(p.config().Bitru.Host, "/")+"/")
 			if errors.Is(err, errRateLimited) {
 				// The quota is spent. Every remaining row would answer 429 too,
 				// so stop asking: the rows keep their place and the next run
@@ -443,7 +445,7 @@ func (p *Parser) saveTorrentsAndMagnets(ctx context.Context, torrents []storage.
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -510,7 +512,7 @@ func (p *Parser) download(ctx context.Context, rawURL, referer string) ([]byte, 
 	// rutracker (one cold solve per page until the browser stopped responding);
 	// paying it here would be worse. Downloads that cannot be had this pass are
 	// retried on the next one, which is the cheaper trade.
-	tracker := p.Config.Bitru
+	tracker := p.config().Bitru
 	tracker.FetchMode = "standard"
 	if cookie, _, ok := p.Fetcher.PeekFlareCookies(rawURL); ok && cookie != "" {
 		tracker.Cookie = core.MergeCookieStrings(tracker.Cookie, cookie)
@@ -707,4 +709,19 @@ func asString(v any) string {
 		return ""
 	}
 	return fmt.Sprint(v)
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
+	}
 }

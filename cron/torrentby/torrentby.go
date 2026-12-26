@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jacorange/app"
@@ -84,12 +85,13 @@ func (t *Task) MarkToday(loc *time.Location) {
 }
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	DataDir string
-	Client  *http.Client
-	Fetcher *core.Fetcher
-	loc     *time.Location
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	DataDir    string
+	Client     *http.Client
+	Fetcher    *core.Fetcher
+	loc        *time.Location
 
 	mu sync.Mutex
 	// One flag for Parse and ParseAllTask, not one each. With a guard apiece
@@ -139,10 +141,10 @@ func (p *Parser) Parse(ctx context.Context, page int) (ParseResult, error) {
 	p.mu.Unlock()
 	defer func() { p.mu.Lock(); p.busy = false; p.mu.Unlock() }()
 
-	if isDisabled(p.Config.DisableTrackers, trackerName) {
+	if isDisabled(p.config().DisableTrackers, trackerName) {
 		return ParseResult{Status: "disabled"}, nil
 	}
-	if strings.TrimSpace(p.Config.TorrentBy.Host) == "" {
+	if strings.TrimSpace(p.config().TorrentBy.Host) == "" {
 		return ParseResult{Status: "config missing"}, nil
 	}
 	// Deliberately not fatal, unlike mazepa's: the catalog is public, so a
@@ -351,11 +353,11 @@ func (p *Parser) ParseAllTask(ctx context.Context, force bool) (string, error) {
 			if !force && !core.PendingInCycle(&task, cycle) {
 				continue
 			}
-			if p.Config.TorrentBy.ParseDelay > 0 {
+			if p.config().TorrentBy.ParseDelay > 0 {
 				select {
 				case <-ctx.Done():
 					return "", ctx.Err()
-				case <-time.After(time.Duration(p.Config.TorrentBy.ParseDelay) * time.Millisecond):
+				case <-time.After(time.Duration(p.config().TorrentBy.ParseDelay) * time.Millisecond):
 				}
 			}
 			items, err := p.parsePage(ctx, cat, task.Page)
@@ -440,11 +442,11 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 			list = list[:pages]
 		}
 		for _, task := range list {
-			if p.Config.TorrentBy.ParseDelay > 0 {
+			if p.config().TorrentBy.ParseDelay > 0 {
 				select {
 				case <-ctx.Done():
 					return "", ctx.Err()
-				case <-time.After(time.Duration(p.Config.TorrentBy.ParseDelay) * time.Millisecond):
+				case <-time.After(time.Duration(p.config().TorrentBy.ParseDelay) * time.Millisecond):
 				}
 			}
 			items, err := p.parsePage(ctx, cat, task.Page)
@@ -506,7 +508,7 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 }
 
 func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]storage.TorrentDetails, error) {
-	baseURL := strings.TrimRight(requestHost(p.Config.TorrentBy), "/")
+	baseURL := strings.TrimRight(requestHost(p.config().TorrentBy), "/")
 	rawURL := fmt.Sprintf("%s/%s/?page=%d", baseURL, cat, page)
 	cookie := p.cookie()
 	body, err := p.httpGet(ctx, rawURL, cookie)
@@ -520,7 +522,7 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]storage
 	if p.loggedOut(normalized) {
 		normalized = p.recoverFromGuestPage(ctx, rawURL, cat, page, normalized)
 	}
-	return parsePageHTML(strings.TrimRight(p.Config.TorrentBy.Host, "/"), cat, normalized, time.Now().UTC()), nil
+	return parsePageHTML(strings.TrimRight(p.config().TorrentBy.Host, "/"), cat, normalized, time.Now().UTC()), nil
 }
 
 // recoverFromGuestPage re-authenticates and fetches the page again, returning
@@ -566,7 +568,7 @@ func (p *Parser) recoverFromGuestPage(ctx context.Context, rawURL, cat string, p
 }
 
 func (p *Parser) fetchCategoryRoot(ctx context.Context, cat string) (string, error) {
-	baseURL := strings.TrimRight(requestHost(p.Config.TorrentBy), "/")
+	baseURL := strings.TrimRight(requestHost(p.config().TorrentBy), "/")
 	rawURL := baseURL + "/" + cat + "/"
 	cookie := p.cookie()
 	body, err := p.httpGet(ctx, rawURL, cookie)
@@ -577,7 +579,7 @@ func (p *Parser) fetchCategoryRoot(ctx context.Context, cat string) (string, err
 }
 
 func (p *Parser) fetchCategoryPage(ctx context.Context, cat string, page int) (string, error) {
-	baseURL := strings.TrimRight(requestHost(p.Config.TorrentBy), "/")
+	baseURL := strings.TrimRight(requestHost(p.config().TorrentBy), "/")
 	rawURL := fmt.Sprintf("%s/%s/?page=%d", baseURL, cat, page)
 	cookie := p.cookie()
 	body, err := p.httpGet(ctx, rawURL, cookie)
@@ -593,7 +595,7 @@ func (p *Parser) httpGet(ctx context.Context, rawURL, cookie string) ([]byte, er
 		return nil, fmt.Errorf("torrentby: Fetcher not initialized")
 	}
 	// Override cookie in tracker settings with dynamic cookie
-	ts := p.Config.TorrentBy
+	ts := p.config().TorrentBy
 	if cookie != "" {
 		ts.Cookie = cookie
 	}
@@ -680,7 +682,7 @@ func parsePageHTML(host, cat, htmlBody string, now time.Time) []storage.TorrentD
 
 func (p *Parser) saveTorrents(torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DataDir, "log"), p.Config.LogParsers && p.Config.TorrentBy.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DataDir, "log"), p.config().LogParsers && p.config().TorrentBy.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
@@ -715,7 +717,7 @@ func (p *Parser) saveTorrents(torrents []storage.TorrentDetails) (int, int, int,
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -786,8 +788,8 @@ func (p *Parser) cookie() string {
 		return c
 	}
 	p.cookieMu.Unlock()
-	if strings.TrimSpace(p.Config.TorrentBy.Cookie) != "" {
-		return strings.TrimSpace(p.Config.TorrentBy.Cookie)
+	if strings.TrimSpace(p.config().TorrentBy.Cookie) != "" {
+		return strings.TrimSpace(p.config().TorrentBy.Cookie)
 	}
 	b, err := os.ReadFile(filepath.Join(p.DataDir, "temp", "torrentby.cookie"))
 	if err != nil {
@@ -797,15 +799,15 @@ func (p *Parser) cookie() string {
 }
 
 func (p *Parser) takeLogin(ctx context.Context) error {
-	host := strings.TrimRight(p.Config.TorrentBy.Host, "/")
-	if host == "" || strings.TrimSpace(p.Config.TorrentBy.Login.U) == "" {
+	host := strings.TrimRight(p.config().TorrentBy.Host, "/")
+	if host == "" || strings.TrimSpace(p.config().TorrentBy.Login.U) == "" {
 		return fmt.Errorf("torrentby: no host or login configured")
 	}
-	log.Printf("torrentby: attempting login to %s as %s", host, p.Config.TorrentBy.Login.U)
+	log.Printf("torrentby: attempting login to %s as %s", host, p.config().TorrentBy.Login.U)
 
 	form := url.Values{}
-	form.Set("username", p.Config.TorrentBy.Login.U)
-	form.Set("password", p.Config.TorrentBy.Login.P)
+	form.Set("username", p.config().TorrentBy.Login.U)
+	form.Set("password", p.config().TorrentBy.Login.P)
 	form.Set("login", "Вход")
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, host+"/login/", strings.NewReader(form.Encode()))
@@ -861,7 +863,7 @@ func (p *Parser) ensureLogin(ctx context.Context) error {
 	if p.cookie() != "" {
 		return nil
 	}
-	if strings.TrimSpace(p.Config.TorrentBy.Login.U) == "" {
+	if strings.TrimSpace(p.config().TorrentBy.Login.U) == "" {
 		return nil
 	}
 	if err := p.gate.HoldOff(); err != nil {
@@ -883,7 +885,7 @@ func (p *Parser) ensureLogin(ctx context.Context) error {
 // present, so a renamed logout path cannot by itself send every page into a
 // re-login loop. Skips the check when login isn't configured (guest mode).
 func (p *Parser) loggedOut(body string) bool {
-	if strings.TrimSpace(p.Config.TorrentBy.Login.U) == "" {
+	if strings.TrimSpace(p.config().TorrentBy.Login.U) == "" {
 		return false
 	}
 	return !strings.Contains(body, "/logout") && strings.Contains(body, "/login/")
@@ -1079,5 +1081,20 @@ func asInt(v any) int {
 		return n
 	default:
 		return 0
+	}
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
 	}
 }

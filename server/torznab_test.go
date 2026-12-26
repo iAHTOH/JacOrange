@@ -313,7 +313,7 @@ func TestTorznabCanBeTurnedOff(t *testing.T) {
 	s := newJobTestServer(t)
 	cfg := s.GetConfig()
 	cfg.Torznab.Enable = false
-	s.Config = cfg
+	s.UpdateConfig(cfg)
 
 	w := httptest.NewRecorder()
 	s.handleTorznab(w, httptest.NewRequest(http.MethodGet, "/torznab/api?t=caps", nil))

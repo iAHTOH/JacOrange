@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jacorange/app"
@@ -75,12 +76,13 @@ func (t *Task) MarkToday(loc *time.Location) {
 }
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	DataDir string
-	Client  *http.Client
-	Fetcher *core.Fetcher
-	loc     *time.Location
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	DataDir    string
+	Client     *http.Client
+	Fetcher    *core.Fetcher
+	loc        *time.Location
 
 	mu sync.Mutex
 	// One flag for Parse and ParseAllTask, not one each. With a guard apiece
@@ -150,15 +152,15 @@ func (p *Parser) cookie() string {
 		return c
 	}
 	p.cookieMu.Unlock()
-	return strings.TrimSpace(p.Config.NNMClub.Cookie)
+	return strings.TrimSpace(p.config().NNMClub.Cookie)
 }
 
 func (p *Parser) takeLogin(ctx context.Context) error {
-	host := strings.TrimRight(p.Config.NNMClub.Host, "/")
-	if host == "" || strings.TrimSpace(p.Config.NNMClub.Login.U) == "" {
+	host := strings.TrimRight(p.config().NNMClub.Host, "/")
+	if host == "" || strings.TrimSpace(p.config().NNMClub.Login.U) == "" {
 		return fmt.Errorf("nnmclub: no host or login configured")
 	}
-	log.Printf("nnmclub: attempting login to %s as %s", host, p.Config.NNMClub.Login.U)
+	log.Printf("nnmclub: attempting login to %s as %s", host, p.config().NNMClub.Login.U)
 
 	loginURL := host + "/forum/login.php"
 	// Step 1: pre-warm cf_clearance via flaresolverr. The browser opens
@@ -220,8 +222,8 @@ func (p *Parser) takeLogin(ctx context.Context) error {
 
 	// Step B: POST with anonymous phpBB cookies + cf_clearance + CSRF fields.
 	form := url.Values{}
-	form.Set("username", p.Config.NNMClub.Login.U)
-	form.Set("password", p.Config.NNMClub.Login.P)
+	form.Set("username", p.config().NNMClub.Login.U)
+	form.Set("password", p.config().NNMClub.Login.P)
 	form.Set("autologin", "on")
 	form.Set("redirect", hidden["redirect"]) // server sets the canonical redirect in the hidden field
 	for _, name := range []string{"creation_time", "form_token"} {
@@ -305,7 +307,7 @@ func (p *Parser) ensureLogin(ctx context.Context) error {
 	if p.cookie() != "" {
 		return nil
 	}
-	if strings.TrimSpace(p.Config.NNMClub.Login.U) == "" {
+	if strings.TrimSpace(p.config().NNMClub.Login.U) == "" {
 		return nil
 	}
 	if err := p.gate.HoldOff(); err != nil {
@@ -343,7 +345,7 @@ func (p *Parser) invalidateCookie() {
 // And they are why a guest page is still worth parsing: it holds the same 25
 // records, magnets included.
 func (p *Parser) loggedOut(body string) bool {
-	if strings.TrimSpace(p.Config.NNMClub.Login.U) == "" {
+	if strings.TrimSpace(p.config().NNMClub.Login.U) == "" {
 		return false
 	}
 	return !strings.Contains(body, "login.php?logout=") &&
@@ -393,7 +395,7 @@ func (p *Parser) Parse(ctx context.Context, page int) (ParseResult, error) {
 	p.mu.Unlock()
 	defer func() { p.mu.Lock(); p.busy = false; p.mu.Unlock() }()
 
-	if isDisabled(p.Config.DisableTrackers, trackerName) {
+	if isDisabled(p.config().DisableTrackers, trackerName) {
 		return ParseResult{Status: "disabled"}, nil
 	}
 	// Not fatal: the portal is public, so a run without a session still
@@ -566,7 +568,7 @@ func (p *Parser) ParseAllTask(ctx context.Context, force bool) (string, error) {
 			if !force && !core.PendingInCycle(&task, cycle) {
 				continue
 			}
-			delay := time.Duration(p.Config.NNMClub.ParseDelay) * time.Millisecond
+			delay := time.Duration(p.config().NNMClub.ParseDelay) * time.Millisecond
 			delay += p.throttleExtra()
 			if delay > 0 {
 				select {
@@ -654,7 +656,7 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 			list = list[:pages]
 		}
 		for _, task := range list {
-			delay := time.Duration(p.Config.NNMClub.ParseDelay) * time.Millisecond
+			delay := time.Duration(p.config().NNMClub.ParseDelay) * time.Millisecond
 			delay += p.throttleExtra()
 			if delay > 0 {
 				select {
@@ -722,8 +724,8 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 }
 
 func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]storage.TorrentDetails, error) {
-	rawURL := strings.TrimRight(requestHost(p.Config.NNMClub), "/") + "/forum/portal.php?c=" + cat + "&start=" + strconv.Itoa(page*25)
-	ts := p.Config.NNMClub
+	rawURL := strings.TrimRight(requestHost(p.config().NNMClub), "/") + "/forum/portal.php?c=" + cat + "&start=" + strconv.Itoa(page*25)
+	ts := p.config().NNMClub
 	if c := p.cookie(); c != "" {
 		ts.Cookie = c
 	}
@@ -757,7 +759,7 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]storage
 		p.markRateLimited()
 		return nil, fmt.Errorf("nnmclub: rate-limited (server returned 500-page FAQ for cat=%s page=%d)", cat, page)
 	}
-	return parsePageHTML(strings.TrimRight(p.Config.NNMClub.Host, "/"), cat, htmlBody, time.Now().UTC()), nil
+	return parsePageHTML(strings.TrimRight(p.config().NNMClub.Host, "/"), cat, htmlBody, time.Now().UTC()), nil
 }
 
 // recoverFromGuestPage re-authenticates and fetches the page again, returning
@@ -782,7 +784,7 @@ func (p *Parser) recoverFromGuestPage(ctx context.Context, rawURL, cat string, p
 		log.Printf("nnmclub: re-login failed (%v) — parsing the guest page, the portal is public", err)
 		return guestBody
 	}
-	ts := p.Config.NNMClub
+	ts := p.config().NNMClub
 	if c := p.cookie(); c != "" {
 		ts.Cookie = c
 	}
@@ -801,8 +803,8 @@ func (p *Parser) recoverFromGuestPage(ctx context.Context, rawURL, cat string, p
 }
 
 func (p *Parser) fetchCategoryRoot(ctx context.Context, cat string) (string, error) {
-	rawURL := strings.TrimRight(requestHost(p.Config.NNMClub), "/") + "/forum/portal.php?c=" + cat
-	ts := p.Config.NNMClub
+	rawURL := strings.TrimRight(requestHost(p.config().NNMClub), "/") + "/forum/portal.php?c=" + cat
+	ts := p.config().NNMClub
 	if c := p.cookie(); c != "" {
 		ts.Cookie = c
 	}
@@ -891,7 +893,7 @@ func parsePageHTML(host, cat, htmlBody string, now time.Time) []storage.TorrentD
 
 func (p *Parser) saveTorrents(torrents []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.NNMClub.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().NNMClub.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 	for _, incoming := range torrents {
@@ -919,7 +921,7 @@ func (p *Parser) saveTorrents(torrents []storage.TorrentDetails) (int, int, int,
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -1405,12 +1407,12 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 			Until:  time.Now().Add(wait),
 		}
 	}
-	host := strings.TrimRight(requestHost(p.Config.NNMClub), "/")
+	host := strings.TrimRight(requestHost(p.config().NNMClub), "/")
 	if host == "" {
 		return 0, fmt.Errorf("nnmclub: host is not configured")
 	}
 	rawURL := host + "/forum/tracker.php?nm=" + url.QueryEscape(strings.TrimSpace(query))
-	ts := p.Config.NNMClub
+	ts := p.config().NNMClub
 	if c := p.cookie(); c != "" {
 		ts.Cookie = c
 	}
@@ -1422,7 +1424,7 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 		return 0, fmt.Errorf("nnmclub: search answered HTTP %d", status)
 	}
 	htmlBody := core.DecodeCP1251(data)
-	items := parseSearchHTML(strings.TrimRight(p.Config.NNMClub.Host, "/"), htmlBody, time.Now().UTC())
+	items := parseSearchHTML(strings.TrimRight(p.config().NNMClub.Host, "/"), htmlBody, time.Now().UTC())
 	if len(items) == 0 {
 		return 0, nil
 	}
@@ -1474,11 +1476,11 @@ func (p *Parser) resolveLiveMagnets(ctx context.Context, items []storage.Torrent
 			case <-time.After(liveDownloadGap):
 			}
 		}
-		ts := p.Config.NNMClub
+		ts := p.config().NNMClub
 		if c := p.cookie(); c != "" {
 			ts.Cookie = c
 		}
-		rawURL := strings.TrimRight(requestHost(p.Config.NNMClub), "/") + "/forum/download.php?id=" + row.id
+		rawURL := strings.TrimRight(requestHost(p.config().NNMClub), "/") + "/forum/download.php?id=" + row.id
 		data, status, err := p.Fetcher.DownloadExt(rawURL, ts, ts.Cookie, ts.UserAgent)
 		if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
 			if p.dlGate.Block(downloadHoldOff, "download refused (HTTP "+strconv.Itoa(status)+")") {
@@ -1494,5 +1496,20 @@ func (p *Parser) resolveLiveMagnets(ctx context.Context, items []storage.Torrent
 		if magnet := core.TorrentBytesToMagnet(data); magnet != "" {
 			items[row.idx]["magnet"] = magnet
 		}
+	}
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
 	}
 }

@@ -27,6 +27,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"jacorange/app"
@@ -91,7 +92,7 @@ type byparrClient struct {
 	// sessionsDisabled is raised when the service rejects the `session` field:
 	// Byparr implements a subset of the protocol and answers an error instead
 	// of ignoring it. From then on every request goes out stateless.
-	sessionsDisabled bool
+	sessionsDisabled atomic.Bool
 }
 
 func newByparrClient(cfg app.FlareSolverrSettings) *byparrClient {
@@ -137,7 +138,7 @@ func (c *byparrClient) V1(ctx context.Context, req *V1Request) (*V1Response, err
 		strings.Contains(strings.ToLower(resp.Message), "session") {
 		log.Printf("flaresolverr: %s rejected the session field (%s) — retrying stateless",
 			c.endpoint, firstLine(resp.Message))
-		c.sessionsDisabled = true
+		c.sessionsDisabled.Store(true)
 		retry := *req
 		retry.Session = ""
 		return c.v1(ctx, &retry)
@@ -146,7 +147,7 @@ func (c *byparrClient) V1(ctx context.Context, req *V1Request) (*V1Response, err
 }
 
 func (c *byparrClient) v1(ctx context.Context, req *V1Request) (*V1Response, error) {
-	if c.sessionsDisabled {
+	if c.sessionsDisabled.Load() {
 		req.Session = ""
 	}
 	if req.MaxTimeout <= 0 {

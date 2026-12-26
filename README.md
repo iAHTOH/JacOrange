@@ -341,7 +341,7 @@ update:
   enable: false            # periodic background check; off (default) = only the "Проверить" button
   check_interval: 6h       # pause between checks ("6h", "30m"); < 1m is clamped to 1m
   prerelease: false        # also consider alpha/beta/rc releases
-  github_token: ""         # raises the 60 req/h anonymous GitHub API limit; hidden from SafeConfigJSON
+  github_token: ""         # raises the 60 req/h anonymous GitHub API limit; not exposed by the public config view
   docker: true             # allow Docker OTA through /var/run/docker.sock
   auto: false              # install without asking, in the 03:00–05:00 window; a failed version is not retried
 ```

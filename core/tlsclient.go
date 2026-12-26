@@ -52,10 +52,27 @@ var impersonateProfile = profiles.Chrome_144
 
 const impersonateTimeout = 30 * time.Second
 
+const maxTLSClientCache = 64
+
 var (
 	tlsClientMu    sync.RWMutex
 	tlsClientCache = map[FetchProfile]tlsclient.HttpClient{}
 )
+
+// ResetTLSClientCache closes idle connections and drops every cached
+// impersonating client. Called when proxy settings or credentials change so a
+// reloaded config never keeps using an old proxy/password tuple.
+func ResetTLSClientCache() {
+	tlsClientMu.Lock()
+	old := tlsClientCache
+	tlsClientCache = map[FetchProfile]tlsclient.HttpClient{}
+	tlsClientMu.Unlock()
+	for _, c := range old {
+		if c != nil {
+			c.CloseIdleConnections()
+		}
+	}
+}
 
 // clientFor returns a cached impersonating client for the given network
 // profile. Clients are cached process-wide so each (proxy, tls) combination
@@ -72,6 +89,14 @@ func clientFor(p FetchProfile) (tlsclient.HttpClient, error) {
 	defer tlsClientMu.Unlock()
 	if c, ok := tlsClientCache[p]; ok {
 		return c, nil
+	}
+	if len(tlsClientCache) >= maxTLSClientCache {
+		for _, old := range tlsClientCache {
+			if old != nil {
+				old.CloseIdleConnections()
+			}
+		}
+		clear(tlsClientCache)
 	}
 
 	opts := []tlsclient.HttpClientOption{

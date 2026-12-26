@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"path/filepath"
@@ -45,12 +46,13 @@ var (
 )
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	DataDir string
-	Fetcher *core.Fetcher
-	mu      sync.Mutex
-	working bool
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	DataDir    string
+	Fetcher    *core.Fetcher
+	mu         sync.Mutex
+	working    bool
 }
 
 type ParseResult struct {
@@ -72,7 +74,7 @@ func (p *Parser) Parse(ctx context.Context, limitPage int) (ParseResult, error) 
 	p.mu.Unlock()
 	defer func() { p.mu.Lock(); p.working = false; p.mu.Unlock() }()
 
-	host := strings.TrimRight(p.Config.Anistar.Host, "/")
+	host := strings.TrimRight(p.config().Anistar.Host, "/")
 	if host == "" {
 		return ParseResult{Status: "config missing"}, nil
 	}
@@ -113,11 +115,11 @@ func (p *Parser) Parse(ctx context.Context, limitPage int) (ParseResult, error) 
 				res.Skipped += s
 				res.Failed += f
 
-				if p.Config.Anistar.ParseDelay > 0 {
+				if p.config().Anistar.ParseDelay > 0 {
 					select {
 					case <-ctx.Done():
 						return res, ctx.Err()
-					case <-time.After(time.Duration(p.Config.Anistar.ParseDelay) * time.Millisecond):
+					case <-time.After(time.Duration(p.config().Anistar.ParseDelay) * time.Millisecond):
 					}
 				}
 			}
@@ -259,7 +261,7 @@ func (p *Parser) parseDetailPage(ctx context.Context, postURL, referer, host str
 
 func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDetails, host string) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Anistar.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Anistar.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
 	changed := make(map[string]time.Time, len(torrents))
 
@@ -306,7 +308,7 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDet
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -333,7 +335,7 @@ func (p *Parser) httpGet(_ context.Context, rawURL, referer string) (string, err
 	if p.Fetcher == nil {
 		return "", fmt.Errorf("anistar: Fetcher not initialized")
 	}
-	data, status, err := p.Fetcher.Download(rawURL, p.Config.Anistar)
+	data, status, err := p.Fetcher.Download(rawURL, p.config().Anistar)
 	if err != nil {
 		return "", err
 	}
@@ -348,7 +350,7 @@ func (p *Parser) httpDownload(_ context.Context, rawURL, referer string) ([]byte
 	if p.Fetcher == nil {
 		return nil, fmt.Errorf("anistar: Fetcher not initialized")
 	}
-	data, status, err := p.Fetcher.Download(rawURL, p.Config.Anistar)
+	data, status, err := p.Fetcher.Download(rawURL, p.config().Anistar)
 	if err != nil {
 		return nil, err
 	}
@@ -366,4 +368,19 @@ func asString(v any) string {
 		return s
 	}
 	return fmt.Sprint(v)
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
+	}
 }

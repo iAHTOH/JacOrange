@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"jacorange/app"
@@ -103,11 +104,12 @@ type ParseResult struct {
 }
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	DataDir string
-	Fetcher *core.Fetcher
-	loc     *time.Location
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	DataDir    string
+	Fetcher    *core.Fetcher
+	loc        *time.Location
 
 	mu sync.Mutex
 	// One flag for Parse and ParseAllTask, not one each. Separate guards let
@@ -269,16 +271,16 @@ func (p *Parser) Parse(ctx context.Context, page int) (ParseResult, error) {
 	defer p.release()
 	p.resetSessionRejects()
 
-	if isDisabled(p.Config.DisableTrackers, trackerName) {
+	if isDisabled(p.config().DisableTrackers, trackerName) {
 		return ParseResult{Status: "disabled"}, nil
 	}
-	if strings.TrimSpace(p.Config.Toloka.Host) == "" {
+	if strings.TrimSpace(p.config().Toloka.Host) == "" {
 		return ParseResult{Status: "config missing"}, nil
 	}
 	res := ParseResult{Status: "ok", PerCategory: map[string]int{}}
 	for i, cat := range parseCats {
 		if i > 0 {
-			delay := time.Duration(p.Config.Toloka.ParseDelay) * time.Millisecond
+			delay := time.Duration(p.config().Toloka.ParseDelay) * time.Millisecond
 			if delay <= 0 {
 				delay = 2 * time.Second
 			}
@@ -442,11 +444,11 @@ func (p *Parser) ParseAllTask(ctx context.Context, force bool) (string, error) {
 				skipped++
 				continue
 			}
-			if p.Config.Toloka.ParseDelay > 0 {
+			if p.config().Toloka.ParseDelay > 0 {
 				select {
 				case <-ctx.Done():
 					return "", ctx.Err()
-				case <-time.After(time.Duration(p.Config.Toloka.ParseDelay) * time.Millisecond):
+				case <-time.After(time.Duration(p.config().Toloka.ParseDelay) * time.Millisecond):
 				}
 			}
 			items, err := p.parsePage(ctx, cat, task.Page)
@@ -530,11 +532,11 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 			list = list[:pages]
 		}
 		for _, task := range list {
-			if p.Config.Toloka.ParseDelay > 0 {
+			if p.config().Toloka.ParseDelay > 0 {
 				select {
 				case <-ctx.Done():
 					return "", ctx.Err()
-				case <-time.After(time.Duration(p.Config.Toloka.ParseDelay) * time.Millisecond):
+				case <-time.After(time.Duration(p.config().Toloka.ParseDelay) * time.Millisecond):
 				}
 			}
 			items, err := p.parsePage(ctx, cat, task.Page)
@@ -647,7 +649,7 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]parseIt
 	p.cookieMu.Lock()
 	p.sessionRejects = 0
 	p.cookieMu.Unlock()
-	return parsePageHTML(strings.TrimRight(p.Config.Toloka.Host, "/"), cat, htmlBody), nil
+	return parsePageHTML(strings.TrimRight(p.config().Toloka.Host, "/"), cat, htmlBody), nil
 }
 
 // sessionRefusalsBeforeRelogin bounds the re-login loop described in parsePage. It counts
@@ -798,7 +800,7 @@ func parsePageHTML(host, cat, htmlBody string) []parseItem {
 
 func (p *Parser) saveTorrents(ctx context.Context, items []parseItem) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Toloka.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Toloka.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(items))
 	changed := make(map[string]time.Time, len(items))
 	cookie, err := p.ensureCookie(ctx)
@@ -851,7 +853,7 @@ func (p *Parser) saveTorrents(ctx context.Context, items []parseItem) (int, int,
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -923,9 +925,9 @@ func (p *Parser) invalidateCookie() {
 }
 
 func (p *Parser) takeLogin(ctx context.Context) (string, error) {
-	host := strings.TrimRight(p.Config.Toloka.Host, "/")
-	user := strings.TrimSpace(p.Config.Toloka.Login.U)
-	pass := strings.TrimSpace(p.Config.Toloka.Login.P)
+	host := strings.TrimRight(p.config().Toloka.Host, "/")
+	user := strings.TrimSpace(p.config().Toloka.Login.U)
+	pass := strings.TrimSpace(p.config().Toloka.Login.P)
 	if user == "" || pass == "" {
 		log.Printf("toloka: login skipped — username/password empty in config")
 		return "", errNoCredentials
@@ -968,8 +970,8 @@ func (p *Parser) takeLogin(ctx context.Context) (string, error) {
 	// A competing explanation fits equally well: our cookie never reaches the
 	// rendered page at all. logSessionRejection separates the two on the next
 	// production run.
-	ua := strings.TrimSpace(p.Config.Toloka.UserAgent)
-	postCookie := strings.TrimSpace(p.Config.Toloka.Cookie)
+	ua := strings.TrimSpace(p.config().Toloka.UserAgent)
+	postCookie := strings.TrimSpace(p.config().Toloka.Cookie)
 	flareCookie, flareUA := p.Fetcher.GetFlareCookies(loginURL)
 	if flareCookie != "" {
 		// Hand the browser's own session to the POST as well: phpBB upgrades
@@ -986,7 +988,7 @@ func (p *Parser) takeLogin(ctx context.Context) (string, error) {
 	}
 	log.Printf("toloka: login as user=%s host=%s ua=%q", user, host, ua)
 
-	tracker := p.Config.Toloka
+	tracker := p.config().Toloka
 	tracker.Cookie = postCookie
 	// Standard mode unless CF auto-detect says otherwise; for a non-GET both
 	// routes end in a plain POST over the impersonating client either way.
@@ -1047,7 +1049,7 @@ func (p *Parser) takeLogin(ctx context.Context) (string, error) {
 // (standard / flaresolverr) takes effect. The login cookie is merged with any
 // config-side cookie inside Fetcher.GetExt. Retries on 429 with backoff.
 func (p *Parser) fetchPageHTML(ctx context.Context, cat string, page int) (string, error) {
-	host := strings.TrimRight(p.Config.Toloka.Host, "/")
+	host := strings.TrimRight(p.config().Toloka.Host, "/")
 	cookie, err := p.ensureCookie(ctx)
 	if err != nil {
 		return "", err
@@ -1061,7 +1063,7 @@ func (p *Parser) fetchPageHTML(ctx context.Context, cat string, page int) (strin
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		res, err := p.Fetcher.GetExt(urlv, p.Config.Toloka, cookie, defaultUA())
+		res, err := p.Fetcher.GetExt(urlv, p.config().Toloka, cookie, defaultUA())
 		var body string
 		var status int
 		if res != nil {
@@ -1091,13 +1093,13 @@ func (p *Parser) downloadMagnet(ctx context.Context, downloadID, cookie string) 
 	if strings.TrimSpace(downloadID) == "" {
 		return "", nil
 	}
-	host := strings.TrimRight(p.Config.Toloka.Host, "/")
+	host := strings.TrimRight(p.config().Toloka.Host, "/")
 	rawURL := fmt.Sprintf("%s/download.php?id=%s", host, url.QueryEscape(downloadID))
 	for attempt := 1; attempt <= 3; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		res, err := p.Fetcher.GetExt(rawURL, p.Config.Toloka, cookie, defaultUA())
+		res, err := p.Fetcher.GetExt(rawURL, p.config().Toloka, cookie, defaultUA())
 		var data []byte
 		var status int
 		if res != nil {
@@ -1324,4 +1326,19 @@ func (p *Parser) applySetCookie(setCookies []string, current string) string {
 	p.cookieMu.Unlock()
 	_ = core.DefaultSessionStore().SaveAuth(p.domain, merged)
 	return merged
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
+	}
 }

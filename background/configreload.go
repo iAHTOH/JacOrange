@@ -31,6 +31,7 @@ type ConfigReloader struct {
 	path     string
 	lastMod  time.Time
 	mu       sync.RWMutex
+	checkMu  sync.Mutex
 	config   app.Config
 	handlers []func(app.Config)
 }
@@ -150,33 +151,48 @@ func (cr *ConfigReloader) runPoll(ctx context.Context) {
 }
 
 func (cr *ConfigReloader) check() {
-	info, err := os.Stat(cr.path)
-	if err != nil {
-		return
-	}
-	mtime := info.ModTime()
-	cr.mu.RLock()
-	changed := mtime != cr.lastMod
-	cr.mu.RUnlock()
-	if !changed {
-		return
-	}
+	cr.checkMu.Lock()
+	defer cr.checkMu.Unlock()
+	app.ConfigFileMu.Lock()
+	defer app.ConfigFileMu.Unlock()
 
-	cfg, err := app.LoadConfig(cr.path)
-	if err != nil {
-		log.Printf("config reload: error reading %s: %v", cr.path, err)
+	for attempt := 0; attempt < 3; attempt++ {
+		info, err := os.Stat(cr.path)
+		if err != nil {
+			return
+		}
+		mtime := info.ModTime()
+		cr.mu.RLock()
+		changed := !mtime.Equal(cr.lastMod)
+		cr.mu.RUnlock()
+		if !changed {
+			return
+		}
+
+		cfg, err := app.LoadConfig(cr.path)
+		if err != nil {
+			log.Printf("config reload: error reading %s: %v", cr.path, err)
+			return
+		}
+		// If the file was replaced while we were reading it, the loaded config
+		// may be stale. Retry instead of publishing an older snapshot over a
+		// newer one.
+		after, err := os.Stat(cr.path)
+		if err != nil || !after.ModTime().Equal(mtime) {
+			continue
+		}
+
+		cr.mu.Lock()
+		cr.lastMod = mtime
+		cr.config = cfg
+		handlers := make([]func(app.Config), len(cr.handlers))
+		copy(handlers, cr.handlers)
+		cr.mu.Unlock()
+
+		log.Printf("config reload: %s updated, notifying %d handlers", cr.path, len(handlers))
+		for _, fn := range handlers {
+			fn(cfg)
+		}
 		return
-	}
-
-	cr.mu.Lock()
-	cr.lastMod = mtime
-	cr.config = cfg
-	handlers := make([]func(app.Config), len(cr.handlers))
-	copy(handlers, cr.handlers)
-	cr.mu.Unlock()
-
-	log.Printf("config reload: %s updated, notifying %d handlers", cr.path, len(handlers))
-	for _, fn := range handlers {
-		fn(cfg)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"path/filepath"
@@ -76,11 +77,12 @@ type ParseResult struct {
 }
 
 type Parser struct {
-	Config  app.Config
-	DB      storage.Store
-	Fetcher *core.Fetcher
-	mu      sync.Mutex
-	working bool
+	Config     app.Config
+	liveConfig atomic.Pointer[app.Config]
+	DB         storage.Store
+	Fetcher    *core.Fetcher
+	mu         sync.Mutex
+	working    bool
 }
 
 func New(cfg app.Config, db storage.Store) *Parser {
@@ -96,10 +98,10 @@ func (p *Parser) Parse(ctx context.Context, parseFrom, parseTo int) (ParseResult
 	p.working = true
 	p.mu.Unlock()
 	defer func() { p.mu.Lock(); p.working = false; p.mu.Unlock() }()
-	if isDisabled(p.Config.DisableTrackers, trackerName) {
+	if isDisabled(p.config().DisableTrackers, trackerName) {
 		return ParseResult{Status: "disabled"}, nil
 	}
-	host := strings.TrimRight(strings.TrimSpace(p.Config.Aniliberty.Host), "/")
+	host := strings.TrimRight(strings.TrimSpace(p.config().Aniliberty.Host), "/")
 	if host == "" {
 		return ParseResult{Status: "conf"}, nil
 	}
@@ -117,11 +119,11 @@ func (p *Parser) Parse(ctx context.Context, parseFrom, parseTo int) (ParseResult
 	res := ParseResult{Status: "ok"}
 	lastPage := int(^uint(0) >> 1)
 	for page := startPage; page <= endPage && page <= lastPage; page++ {
-		if page > startPage && p.Config.Aniliberty.ParseDelay > 0 {
+		if page > startPage && p.config().Aniliberty.ParseDelay > 0 {
 			select {
 			case <-ctx.Done():
 				return res, ctx.Err()
-			case <-time.After(time.Duration(p.Config.Aniliberty.ParseDelay) * time.Millisecond):
+			case <-time.After(time.Duration(p.config().Aniliberty.ParseDelay) * time.Millisecond):
 			}
 		}
 		parsed, added, updated, skipped, failed, lp, err := p.parsePage(ctx, page)
@@ -146,7 +148,7 @@ func (p *Parser) Parse(ctx context.Context, parseFrom, parseTo int) (ParseResult
 }
 
 func (p *Parser) parsePage(ctx context.Context, page int) (int, int, int, int, int, int, error) {
-	host := strings.TrimRight(strings.TrimSpace(p.Config.Aniliberty.Host), "/")
+	host := strings.TrimRight(strings.TrimSpace(p.config().Aniliberty.Host), "/")
 	apiURL := fmt.Sprintf("%s/api/v1/anime/torrents?page=%d&limit=50", host, page)
 	body, err := p.fetch(ctx, apiURL)
 	if err != nil {
@@ -241,7 +243,7 @@ func convertTorrent(host string, it apiTorrent) (storage.TorrentDetails, bool) {
 
 func (p *Parser) saveTorrents(items []storage.TorrentDetails) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
-	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.Config.LogParsers && p.Config.Aniliberty.Log)
+	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Aniliberty.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(items))
 	changed := make(map[string]time.Time, len(items))
 	for _, incoming := range items {
@@ -269,7 +271,7 @@ func (p *Parser) saveTorrents(items []storage.TorrentDetails) (int, int, int, in
 		if exists {
 			ex = existing
 		}
-		result := storage.MergeTorrent(ex, incoming, p.Config.TracksAttempt)
+		result := storage.MergeTorrent(ex, incoming, p.config().TracksAttempt)
 		if !result.Changed {
 			skipped++
 			continue
@@ -293,7 +295,7 @@ func (p *Parser) saveTorrents(items []storage.TorrentDetails) (int, int, int, in
 }
 
 func (p *Parser) fetch(ctx context.Context, urlv string) ([]byte, error) {
-	data, status, err := p.Fetcher.Download(urlv, p.Config.Aniliberty)
+	data, status, err := p.Fetcher.Download(urlv, p.config().Aniliberty)
 	if err != nil {
 		return nil, err
 	}
@@ -448,4 +450,19 @@ func isDisabled(list []string, tracker string) bool {
 		}
 	}
 	return false
+}
+
+func (p *Parser) config() *app.Config {
+	if c := p.liveConfig.Load(); c != nil {
+		return c
+	}
+	return &p.Config
+}
+
+func (p *Parser) UpdateConfig(cfg app.Config) {
+	c := cfg
+	p.liveConfig.Store(&c)
+	if p.Fetcher != nil {
+		p.Fetcher.UpdateConfig(cfg)
+	}
 }
