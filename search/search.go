@@ -914,7 +914,7 @@ func buildMagnet(hex, name string, announces []string) string {
 func filterTorrentResults(items []storage.TorrentDetails, p storage.TorrentsParams) []storage.TorrentDetails {
 	filtered := make([]storage.TorrentDetails, 0, len(items))
 	for _, item := range items {
-		if p.Tracker != "" && asString(item["trackerName"]) != p.Tracker {
+		if p.Tracker != "" && !trackerNameMatchesList(asString(item["trackerName"]), p.Tracker) {
 			continue
 		}
 		if p.Relased > 0 && asInt(item["relased"]) != p.Relased {
@@ -961,6 +961,26 @@ func trackerAllowed(cfg app.Config, name string) bool {
 		return false
 	}
 	return true
+}
+
+// trackerNameMatchesList checks whether any comma-separated tracker part of a
+// stored trackerName matches one of the requested names (case-insensitive).
+func trackerNameMatchesList(stored, requested string) bool {
+	want := make(map[string]bool)
+	for _, raw := range strings.Split(requested, ",") {
+		if name := strings.ToLower(strings.TrimSpace(raw)); name != "" {
+			want[name] = true
+		}
+	}
+	if len(want) == 0 {
+		return true
+	}
+	for _, part := range strings.Split(stored, ",") {
+		if want[strings.ToLower(strings.TrimSpace(part))] {
+			return true
+		}
+	}
+	return false
 }
 
 func limitReads(cfg app.Config) bool {

@@ -1,3 +1,6 @@
 {
-  "apikey": true
+  "apikey": true,
+  "configured": false,
+  "jacred": true,
+  "version": "dev"
 }

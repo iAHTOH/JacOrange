@@ -1116,19 +1116,38 @@ Paginated listing of quality metadata.
 | `page` | `1` | Page number |
 | `take` | `1000` | Items per page |
 
+### `GET /api/v1.0/trackers`
+
+Available tracker slugs for discovery and filters (respects `synctrackers` and
+`disable_trackers`, sorted case-insensitively).
+
+### `GET /api/v2.0/indexers`
+
+Jackett-style indexer discovery: aggregate `id=all` plus one entry per available
+tracker from `/api/v1.0/trackers`.
+
+```bash
+curl "http://127.0.0.1:9117/api/v2.0/indexers"
+```
+
 ### `GET /api/v2.0/indexers/[indexer]/results`
 
-Jackett-compatible API for use with Sonarr, Radarr, etc.
+Jackett-compatible API for Lampa, Sonarr, Radarr, etc.
+`status:healthy`, `all`, `jacred` and `jacorange` mean all trackers; otherwise
+the path segment filters by tracker.
 
 | Parameter | Aliases | Description |
 |-----------|---------|-------------|
-| `query` | `q` | Search query |
-| `title` | — | Title to match |
+| `query` | `q`, `Query` | Search query or ID (`tt…`, `kp…`, `tmdb…`) |
+| `title` | — | Title for exact card search |
 | `title_original` | — | Original title |
 | `year` | — | Release year |
-| `is_serial` | — | `1` for series, `0` for movies |
-| `category` | — | Category prefix: `mov_`, `tv_`, `anime_`, etc. |
-| `apikey` | `apiKey` | API key (if configured) |
+| `is_serial` | — | `1` movie, `2` series, `3` tvshow, `4` doc, `5` anime, `-1` any |
+| `Category[]` | `cat`, `category`, `categories` | Newznab categories (`2000`, `5000`, `5070`, …) |
+| `Tracker[]` | `Tracker`, `tracker`, `trackerName` | Filter by one or more trackers |
+| `season` / `ep` | `episode` | Season/episode post-filter |
+| `imdbid` | `imdb_id`, `imdbId` | IMDb ID (resolved to titles) |
+| `apikey` | `apiKey`, `X-Api-Key`, `Bearer` | API key (if configured) |
 
 ```bash
 curl "http://127.0.0.1:9117/api/v2.0/indexers/jacorange/results?q=Dune&year=2021"
@@ -1150,14 +1169,21 @@ paths, so use whichever your client expects:
 | Parameter | Description |
 |-----------|-------------|
 | `t` | `caps`, `search`, `tvsearch`/`tv`, `movie`/`moviesearch`, `indexers` |
-| `q` | Search query (`query` also accepted) |
-| `cat` | Newznab categories, comma-separated (`2000` movies, `5000` TV, `5070` anime) |
+| `q` | Search query (`query`/`Query` also accepted) |
+| `title`, `title_original`, `year`, `is_serial` | Lampa/JacRed card search |
+| `cat` / `Category[]` / `categories` | Newznab categories (`2000`, `5000`, `5070`, …) |
+| `Tracker[]` / `Tracker` / `tracker` | Tracker filter |
+| `imdbid` / `imdb_id` / `imdbId` | IMDb ID (resolved to a title); `tvdbid`/`rid` are not resolved |
+| `season` / `ep` / `episode` | Season/episode post-filter |
 | `limit` / `offset` | Page the results; default 100, max 1000 |
 | `apikey` | Passed through to the search; `apikey=rus` filters to Russian audio |
 
-`<tracker>` filters by tracker — `all`, `jacorange` or empty mean every tracker.
-A request with no `q`, `title` or `title_original` answers an empty feed rather
-than running a wildcard query, which is what a client's "Test" button sends.
+`<tracker>` filters by tracker — `all`, `status:healthy`, `jacorange` or empty
+mean every tracker. A request with no `q`, `title`, `title_original` or
+`imdbid` answers an empty feed rather than running a wildcard query, which is
+what a client's "Test" button sends. Built-in ffprobe subtitle languages are
+emitted as `<torznab:attr name="subs" value="…"/>` with English names
+(`Russian`, `English`, `Ukrainian`, …).
 
 `<link>` and the enclosure are the **magnet**: every record here is a magnet and
 this server has no `.torrent` to serve. `guid` is the infohash where there is
@@ -1191,7 +1217,9 @@ curl --get --data-urlencode "query=The Matrix" --data "type=movie" --data "index
 `indexerId`, `indexer`, `title`, `publishDate`, `downloadUrl`, `magnetUrl`,
 `infoUrl`, `categories`, `protocol`, `infoHash`, `seeders`, `leechers`, plus the
 same `ffprobe`/`languages`/`info` extensions the Jackett JSON endpoint carries.
-`indexerIds=-1` is Usenet and returns an empty array. For a plain Torznab
+Tokens `{ImdbId:tt…}`, `{TmdbId:…}`, `{Season:N}`, `{Episode:N}` and `{Year:YYYY}`
+are parsed, along with `limit`/`offset` and `categories`/`Tracker[]`/`season`/`ep`
+filters. `indexerIds=-1` is Usenet and returns an empty array. For a plain Torznab
 indexer use `/api/v1/indexer/1/newznab` instead.
 
 ### `GET /cron/maintenance/parseallstatus`
@@ -1230,12 +1258,16 @@ Cloudflare challenge has no `cf_auto.json`.
 
 ### `GET /api/v1.0/conf`
 
-Validate API key.
+Public discovery endpoint and API key probe (query `apikey`/`apiKey`,
+`X-Api-Key` header or `Authorization: Bearer`).
 
 ```bash
 curl "http://127.0.0.1:9117/api/v1.0/conf?apikey=your-key"
-# Response: {"apikey": true}
+# Response: {"jacred":true,"configured":true,"apikey":true,"version":"2.3.x"}
 ```
+
+`configured` says whether a key is set on the server; `apikey` says whether the
+provided key is accepted (or none is required); `version` matches `/version`.
 
 ---
 

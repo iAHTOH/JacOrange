@@ -67,11 +67,12 @@ func torznabIndexerFromPath(path string) (indexer string, ok bool) {
 // "jacred" is the id earlier releases answered to — kept so a client URL
 // written against it keeps working.
 var aggregateIndexerNames = map[string]bool{
-	"":          true,
-	"all":       true,
-	"jacorange": true,
-	"jacred":    true,
-	"status":    true, // Jackett's /indexers/status:healthy/results spelling
+	"":               true,
+	"all":            true,
+	"jacorange":      true,
+	"jacred":         true,
+	"status":         true,
+	"status:healthy": true, // Jackett/Lampa "only available trackers" selector
 }
 
 func (s *Server) handleTorznab(w http.ResponseWriter, r *http.Request) {
@@ -111,17 +112,20 @@ func (s *Server) handleTorznab(w http.ResponseWriter, r *http.Request) {
 			writeXML(w, xmlHeader+"<indexers></indexers>")
 			return
 		}
-		writeXML(w, torznabIndexersXML(trackerNames))
+		writeXML(w, torznabIndexersXML(availableTrackers(cfg)))
 		return
 	}
 
 	query := firstQueryURL(q, "q", "query", "Query")
-	title := q.Get("title")
-	titleOriginal := q.Get("title_original")
-	if strings.TrimSpace(query) == "" && strings.TrimSpace(title) == "" && strings.TrimSpace(titleOriginal) == "" {
-		// A bare feed request with nothing to search for. Clients send this on
-		// "Test", and an empty channel is a valid answer that keeps the test
-		// green without running a wildcard query across the whole database.
+	title := firstQueryURL(q, "title")
+	titleOriginal := firstQueryURL(q, "title_original")
+	imdbID := imdbIDFromQuery(q)
+	if strings.TrimSpace(query) == "" && strings.TrimSpace(title) == "" &&
+		strings.TrimSpace(titleOriginal) == "" && imdbID == "" {
+		// A bare feed request with nothing to search for (including a
+		// tvdbid-only request, which JacRed does not resolve). Clients send
+		// this on "Test"; an empty channel keeps the test green without a
+		// wildcard query across the whole database.
 		writeXML(w, torznabRSS("", origin, apiURL, 0, 0))
 		return
 	}
@@ -141,15 +145,27 @@ func (s *Server) handleTorznab(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	categoriesRequested := categoryValuesFromQuery(q)
+	trackersRequested := trackerFiltersFromQuery(q)
+	season := seasonFromQuery(q)
+	episode := episodeFromQuery(q)
+	cardMode := strings.TrimSpace(title) != "" || strings.TrimSpace(titleOriginal) != ""
 	params := storage.SearchParams{
-		APIKey:        firstQueryURL(q, "apikey", "apiKey"),
+		APIKey:        getAPIKey(r),
 		Query:         query,
 		Title:         title,
 		TitleOriginal: titleOriginal,
-		Year:          atoi(q.Get("year")),
+		Year:          atoi(firstQueryURL(q, "year")),
 		IsSerial:      parseOptionalInt(q, "is_serial", -1),
-		CategoryRaw:   firstCategoryValue(q),
+		CategoryRaw:   strings.Join(categoriesRequested, ","),
 		UserAgent:     r.UserAgent(),
+		ImdbID:        imdbID,
+	}
+	params, _ = s.resolveIDSearchParams(r.Context(), params)
+	if strings.TrimSpace(params.Query) == "" && strings.TrimSpace(params.Title) == "" &&
+		strings.TrimSpace(params.TitleOriginal) == "" && strings.TrimSpace(params.ImdbID) != "" {
+		writeXML(w, torznabRSS("", origin, apiURL, 0, 0))
+		return
 	}
 	// Same path as the other two searches: index, then the query fallbacks
 	// from searchfallback.go, then an on-demand tracker lookup if both came
@@ -166,6 +182,13 @@ func (s *Server) handleTorznab(w http.ResponseWriter, r *http.Request) {
 	if !aggregateIndexerNames[strings.ToLower(indexer)] {
 		items = filterByTracker(items, indexer)
 	}
+	if len(trackersRequested) > 0 {
+		items = filterByTrackers(items, trackersRequested)
+	}
+	if !cardMode && len(categoriesRequested) > 0 {
+		items = filterByCategories(items, categoriesRequested)
+	}
+	items = filterBySeasonEpisode(items, season, episode)
 	// Hide torrents the dead filter already judged dead and let the same filter
 	// schedule probes for rows whose verdict is still unknown.
 	if live {
@@ -195,20 +218,10 @@ func (s *Server) handleTorznab(w http.ResponseWriter, r *http.Request) {
 // comparing — an equality test would drop exactly the rows that two trackers
 // agreed on.
 func filterByTracker(items []storage.TorrentDetails, indexer string) []storage.TorrentDetails {
-	want := strings.ToLower(strings.TrimSpace(indexer))
-	if want == "" {
+	if strings.TrimSpace(indexer) == "" {
 		return items
 	}
-	out := make([]storage.TorrentDetails, 0, len(items))
-	for _, it := range items {
-		for _, name := range strings.Split(asString(it["trackerName"]), ",") {
-			if strings.EqualFold(strings.TrimSpace(name), want) {
-				out = append(out, it)
-				break
-			}
-		}
-	}
-	return out
+	return filterByTrackers(items, []string{indexer})
 }
 
 // applyTorznabWindow applies offset/limit, which caps advertises as max 1000
@@ -252,10 +265,8 @@ func assignedCategory(t string, q map[string][]string) string {
 	case "movie", "moviesearch":
 		return "2000"
 	}
-	if raw, ok := q["cat"]; ok && len(raw) > 0 {
-		if first := strings.TrimSpace(strings.Split(raw[0], ",")[0]); first != "" {
-			return first
-		}
+	if cats := categoryValuesFromQuery(q); len(cats) > 0 {
+		return cats[0]
 	}
 	return ""
 }
@@ -408,6 +419,9 @@ func (s *Server) torznabItem(src storage.TorrentDetails, rqnum bool, assignedCat
 	attr("category", cat)
 	for _, lang := range torznabLanguages(rel.Title, tracker, stringsFrom(t["languages"])) {
 		attr("language", lang)
+	}
+	for _, lang := range torznabSubtitleLanguages(t) {
+		attr("subs", lang)
 	}
 	if !rqnum {
 		if year := asInt(t["relased"]); year > 0 {

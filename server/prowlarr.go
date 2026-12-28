@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -135,9 +136,19 @@ func (s *Server) handleProwlarrSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	query := firstQueryURL(q, "query", "Query", "q")
-	title := q.Get("title")
-	titleOriginal := q.Get("title_original")
-	if strings.TrimSpace(query) == "" && strings.TrimSpace(title) == "" && strings.TrimSpace(titleOriginal) == "" {
+	tokenImdbID := ""
+	tokenSeason, tokenEpisode, tokenYear := 0, 0, 0
+	if strings.Contains(query, "{") {
+		query, tokenImdbID, tokenSeason, tokenEpisode, tokenYear = parseProwlarrQuery(query)
+	}
+	title := firstQueryURL(q, "title")
+	titleOriginal := firstQueryURL(q, "title_original")
+	imdbID := imdbIDFromQuery(q)
+	if imdbID == "" {
+		imdbID = tokenImdbID
+	}
+	if strings.TrimSpace(query) == "" && strings.TrimSpace(title) == "" &&
+		strings.TrimSpace(titleOriginal) == "" && imdbID == "" {
 		writeCanonicalJSON(w, http.StatusOK, []any{})
 		return
 	}
@@ -153,16 +164,37 @@ func (s *Server) handleProwlarrSearch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-
+	categoriesRequested := categoryValuesFromQuery(q)
+	trackersRequested := trackerFiltersFromQuery(q)
+	season := seasonFromQuery(q)
+	if season == 0 {
+		season = tokenSeason
+	}
+	episode := episodeFromQuery(q)
+	if episode == 0 {
+		episode = tokenEpisode
+	}
+	year := atoi(firstQueryURL(q, "year"))
+	if year == 0 {
+		year = tokenYear
+	}
+	cardMode := strings.TrimSpace(title) != "" || strings.TrimSpace(titleOriginal) != ""
 	params := storage.SearchParams{
-		APIKey:        firstQueryURL(q, "apikey", "apiKey"),
+		APIKey:        getAPIKey(r),
 		Query:         query,
 		Title:         title,
 		TitleOriginal: titleOriginal,
-		Year:          atoi(q.Get("year")),
+		Year:          year,
 		IsSerial:      prowlarrIsSerial(q),
-		CategoryRaw:   firstCategoryValue(q),
+		CategoryRaw:   strings.Join(categoriesRequested, ","),
 		UserAgent:     r.UserAgent(),
+		ImdbID:        imdbID,
+	}
+	params, _ = s.resolveIDSearchParams(r.Context(), params)
+	if strings.TrimSpace(params.Query) == "" && strings.TrimSpace(params.Title) == "" &&
+		strings.TrimSpace(params.TitleOriginal) == "" && strings.TrimSpace(params.ImdbID) != "" {
+		writeCanonicalJSON(w, http.StatusOK, []any{})
+		return
 	}
 	res, err := s.jackettSearchWithLive(r.Context(), params)
 	if err != nil {
@@ -170,9 +202,17 @@ func (s *Server) handleProwlarrSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := res.Results
+	if len(trackersRequested) > 0 {
+		items = filterByTrackers(items, trackersRequested)
+	}
+	if !cardMode && len(categoriesRequested) > 0 {
+		items = filterByCategories(items, categoriesRequested)
+	}
+	items = filterBySeasonEpisode(items, season, episode)
 	if live {
 		items = s.filterDeadTorrents(items)
 	}
+	items = applyProwlarrWindow(items, q)
 
 	out := make([]map[string]any, 0, len(items))
 	for _, src := range items {
@@ -186,11 +226,23 @@ func (s *Server) handleProwlarrSearch(w http.ResponseWriter, r *http.Request) {
 // prowlarrIsSerial maps a Prowlarr search type onto the is_serial this search
 // path already understands: 1 is a movie, 2 a serial, -1 "either". Lampa's
 // Jackett client uses the same two values, which is why the field exists.
-func prowlarrIsSerial(q map[string][]string) int {
-	t := ""
-	if v, ok := q["type"]; ok && len(v) > 0 {
-		t = strings.ToLower(strings.TrimSpace(v[0]))
+func applyProwlarrWindow(items []storage.TorrentDetails, q url.Values) []storage.TorrentDetails {
+	offset := atoi(firstQueryURL(q, "offset"))
+	if offset < 0 {
+		offset = 0
 	}
+	if offset >= len(items) {
+		return nil
+	}
+	items = items[offset:]
+	if limit := atoi(firstQueryURL(q, "limit")); limit > 0 && limit < len(items) {
+		items = items[:limit]
+	}
+	return items
+}
+
+func prowlarrIsSerial(q map[string][]string) int {
+	t := strings.ToLower(strings.TrimSpace(firstQueryURL(q, "type")))
 	switch t {
 	case "movie", "moviesearch":
 		return 1

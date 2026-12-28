@@ -1112,19 +1112,38 @@ curl "http://127.0.0.1:9117/api/v1.0/torrents?search=Inception&exact=true"
 | `page` | `1` | Номер страницы |
 | `take` | `1000` | Элементов на странице |
 
+### `GET /api/v1.0/trackers`
+
+Список доступных трекеров (slug-ов) для discovery и фильтров. Учитывает
+`synctrackers` и `disable_trackers`; сортировка без учёта регистра.
+
+### `GET /api/v2.0/indexers`
+
+Jackett-список индексеров: агрегированный `id=all` и по одному элементу на
+каждый доступный трекер из `/api/v1.0/trackers`.
+
+```bash
+curl "http://127.0.0.1:9117/api/v2.0/indexers"
+```
+
 ### `GET /api/v2.0/indexers/[indexer]/results`
 
-Jackett-совместимый API для использования с Sonarr, Radarr и др.
+Jackett-совместимый API для использования с Lampa, Sonarr, Radarr и др.
+`status:healthy`, `all`, `jacred` и `jacorange` означают все трекеры; иначе
+сегмент пути фильтрует результаты по трекеру.
 
 | Параметр | Алиасы | Описание |
 |----------|--------|----------|
-| `query` | `q` | Поисковый запрос |
-| `title` | — | Название для поиска |
+| `query` | `q`, `Query` | Поисковый запрос или ID (`tt…`, `kp…`, `tmdb…`) |
+| `title` | — | Название для точного card-поиска |
 | `title_original` | — | Оригинальное название |
 | `year` | — | Год выпуска |
-| `is_serial` | — | `1` для сериалов, `0` для фильмов |
-| `category` | — | Префикс категории: `mov_`, `tv_`, `anime_` и т.д. |
-| `apikey` | `apiKey` | API-ключ (если настроен) |
+| `is_serial` | — | `1` фильм, `2` сериал, `3` tvshow, `4` док, `5` аниме, `-1` любой |
+| `Category[]` | `cat`, `category`, `categories` | Категории Newznab (`2000`, `5000`, `5070`, …) |
+| `Tracker[]` | `Tracker`, `tracker`, `trackerName` | Фильтр по одному или нескольким трекерам |
+| `season` / `ep` | `episode` | Пост-фильтр по сезону и серии |
+| `imdbid` | `imdb_id`, `imdbId` | IMDb ID (с резолвом в название) |
+| `apikey` | `apiKey`, `X-Api-Key`, `Bearer` | API-ключ (если настроен) |
 
 ```bash
 curl "http://127.0.0.1:9117/api/v2.0/indexers/jacorange/results?q=Dune&year=2021"
@@ -1146,14 +1165,21 @@ Torznab XML — для Sonarr, Radarr и Prowlarr. Один обработчик
 | Параметр | Описание |
 |----------|----------|
 | `t` | `caps`, `search`, `tvsearch`/`tv`, `movie`/`moviesearch`, `indexers` |
-| `q` | Поисковый запрос (`query` тоже принимается) |
-| `cat` | Категории Newznab через запятую (`2000` фильмы, `5000` сериалы, `5070` аниме) |
+| `q` | Поисковый запрос (`query`/`Query` тоже принимаются) |
+| `title`, `title_original`, `year`, `is_serial` | Card-поиск Lampa/JacRed |
+| `cat` / `Category[]` / `categories` | Категории Newznab (`2000`, `5000`, `5070`, …) |
+| `Tracker[]` / `Tracker` / `tracker` | Фильтр по трекерам |
+| `imdbid` / `imdb_id` / `imdbId` | IMDb ID (резолв в название); `tvdbid`/`rid` не резолвятся |
+| `season` / `ep` / `episode` | Пост-фильтр по сезону и серии |
 | `limit` / `offset` | Постраничная выдача; по умолчанию 100, максимум 1000 |
 | `apikey` | Передаётся в поиск; `apikey=rus` оставляет только русскую озвучку |
 
-`<трекер>` фильтрует по трекеру — `all`, `jacorange` или пусто означают все.
-Запрос без `q`, `title` и `title_original` отдаёт пустую выдачу, а не поиск по
-всей базе: именно такой запрос посылает кнопка «Test» у клиента.
+`<трекер>` фильтрует по трекеру — `all`, `status:healthy`, `jacorange` или
+пусто означают все. Запрос без `q`, `title`, `title_original` и `imdbid` отдаёт
+пустую выдачу, а не поиск по всей базе: именно такой запрос посылает кнопка
+«Test» у клиента. Языки встроенных субтитров из ffprobe отдаются атрибутами
+`<torznab:attr name="subs" value="…"/>` с английскими названиями (`Russian`,
+`English`, `Ukrainian`, …).
 
 `<link>` и enclosure — это **магнет**: все записи здесь магнеты, `.torrent`
 этот сервер не отдаёт. `guid` — infohash, если он есть, чтобы клиент не
@@ -1186,9 +1212,11 @@ curl --get --data-urlencode "query=The Matrix" --data "type=movie" --data "index
 `/api/v1/search` отдаёт release resources Prowlarr: `guid`, `age`, `size`,
 `indexerId`, `indexer`, `title`, `publishDate`, `downloadUrl`, `magnetUrl`,
 `infoUrl`, `categories`, `protocol`, `infoHash`, `seeders`, `leechers` плюс те же
-расширения `ffprobe`/`languages`/`info`, что и у Jackett JSON. `indexerIds=-1` —
-это Usenet, и ответ будет пустым массивом. Для обычного Torznab-индексатора
-используйте `/api/v1/indexer/1/newznab`.
+расширения `ffprobe`/`languages`/`info`, что и у Jackett JSON. Поддерживаются
+токены `{ImdbId:tt…}`, `{TmdbId:…}`, `{Season:N}`, `{Episode:N}`, `{Year:YYYY}`,
+а также `limit`/`offset` и фильтры `categories`/`Tracker[]`/`season`/`ep`.
+`indexerIds=-1` — это Usenet, и ответ будет пустым массивом. Для обычного
+Torznab-индексатора используйте `/api/v1/indexer/1/newznab`.
 
 ### `GET /cron/maintenance/parseallstatus`
 
@@ -1227,12 +1255,16 @@ curl --get --data-urlencode "query=The Matrix" --data "type=movie" --data "index
 
 ### `GET /api/v1.0/conf`
 
-Проверка API-ключа.
+Публичный discovery endpoint и проверка API-ключа (query `apikey`/`apiKey`,
+заголовок `X-Api-Key` или `Authorization: Bearer`).
 
 ```bash
 curl "http://127.0.0.1:9117/api/v1.0/conf?apikey=your-key"
-# Ответ: {"apikey": true}
+# Ответ: {"jacred":true,"configured":true,"apikey":true,"version":"2.3.x"}
 ```
+
+`configured` — задан ли ключ на сервере; `apikey` — принят ли переданный ключ
+(или ключ не требуется); `version` совпадает с `/version`.
 
 ---
 

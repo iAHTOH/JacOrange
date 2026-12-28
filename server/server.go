@@ -49,6 +49,7 @@ import (
 	"jacorange/cron/ultradox"
 	"jacorange/cron/uztracker"
 	"jacorange/cron/viruseproject"
+	"sort"
 	"sync"
 	"sync/atomic"
 
@@ -336,9 +337,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/version", s.handleVersion)
 	mux.HandleFunc("/lastupdatedb", s.handleLastUpdateDB)
 	mux.HandleFunc("/api/v1.0/conf", s.handleConf)
+	mux.HandleFunc("/api/v1.0/trackers", s.handleTrackersAPI)
 	mux.HandleFunc(uzTrackerAnnouncePath, s.handleUzTrackerAnnounce)
 	mux.HandleFunc("/api/v1.0/torrents", s.handleTorrents)
 	mux.HandleFunc("/api/v1.0/qualitys", s.handleQualitys)
+	mux.HandleFunc("/api/v2.0/indexers", s.handleJackett)
 	mux.HandleFunc("/api/v2.0/indexers/", s.handleJackett)
 	mux.HandleFunc("/torznab/api", s.handleTorznab)
 	mux.HandleFunc("/cron/maintenance/parseallstatus", s.handleParseAllStatus)
@@ -546,13 +549,31 @@ func (s *Server) handleLastUpdateDB(w http.ResponseWriter, _ *http.Request) {
 	writeJSONOrdered(w, http.StatusOK, [][2]any{{"lastupdatedb", s.DB.LastUpdateDB()}})
 }
 func (s *Server) handleConf(w http.ResponseWriter, r *http.Request) {
-	key := r.URL.Query().Get("apikey")
-	if key == "" {
-		key = r.URL.Query().Get("apiKey")
-	}
 	cfg := s.GetConfig()
-	valid := cfg.APIKey == "" || (key != "" && subtle.ConstantTimeCompare([]byte(key), []byte(cfg.APIKey)) == 1)
-	writeJSONOrdered(w, http.StatusOK, [][2]any{{"apikey", valid}})
+	key := getAPIKey(r)
+	configured := strings.TrimSpace(cfg.APIKey) != ""
+	valid := !configured || (key != "" && subtle.ConstantTimeCompare([]byte(key), []byte(cfg.APIKey)) == 1)
+	writeJSONOrdered(w, http.StatusOK, [][2]any{
+		{"jacred", true},
+		{"configured", configured},
+		{"apikey", valid},
+		{"version", s.Version.Version},
+	})
+}
+
+// handleTrackersAPI serves GET /api/v1.0/trackers: tracker discovery/filter
+// names for Lampa, Lampac and other JacRed clients.
+func (s *Server) handleTrackersAPI(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	writeCanonicalJSON(w, http.StatusOK, availableTrackers(s.GetConfig()))
 }
 
 // jackettPathRe captures the indexer segment, which is a tracker filter.
@@ -562,6 +583,20 @@ func (s *Server) handleConf(w http.ResponseWriter, r *http.Request) {
 var jackettPathRe = regexp.MustCompile(`(?i)^/api/v2\.0/indexers/([^/]+)/results$`)
 
 func (s *Server) handleJackett(w http.ResponseWriter, r *http.Request) {
+	// Jackett-style indexer discovery: GET /api/v2.0/indexers[/].
+	if strings.EqualFold(strings.TrimRight(r.URL.Path, "/"), "/api/v2.0/indexers") {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		writeCanonicalJSON(w, http.StatusOK, jackettIndexerList(availableTrackers(s.GetConfig())))
+		return
+	}
 	// The whole /api/v2.0/indexers/ prefix lands here, and Torznab XML lives
 	// one segment deeper at .../results/torznab/api. Dispatching rather than
 	// registering a second mux pattern keeps one owner for the prefix.
@@ -593,20 +628,35 @@ func (s *Server) handleJackett(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	q := r.URL.Query()
-	categoryRaw := firstCategoryValue(q)
+	categoriesRequested := categoryValuesFromQuery(q)
+	categoryRaw := strings.Join(categoriesRequested, ",")
+	trackersRequested := trackerFiltersFromQuery(q)
+	season := seasonFromQuery(q)
+	episode := episodeFromQuery(q)
 	// Jackett's own API spells it `Query`, and url.Values.Get is a plain map
 	// lookup — case-sensitive — so a client sending Query= used to get an empty
 	// query and no results. Every spelling has to be listed (from PR #1).
 	query := firstQueryURL(q, "query", "Query", "q")
+	cardMode := strings.TrimSpace(firstQueryURL(q, "title")) != "" ||
+		strings.TrimSpace(firstQueryURL(q, "title_original")) != ""
 	params := storage.SearchParams{
-		APIKey:        firstQueryURL(q, "apikey", "apiKey"),
+		APIKey:        getAPIKey(r),
 		Query:         query,
-		Title:         q.Get("title"),
-		TitleOriginal: q.Get("title_original"),
-		Year:          atoi(q.Get("year")),
+		Title:         firstQueryURL(q, "title"),
+		TitleOriginal: firstQueryURL(q, "title_original"),
+		Year:          atoi(firstQueryURL(q, "year")),
 		IsSerial:      parseOptionalInt(q, "is_serial", -1),
 		CategoryRaw:   categoryRaw,
 		UserAgent:     r.UserAgent(),
+		ImdbID:        imdbIDFromQuery(q),
+	}
+	params, _ = s.resolveIDSearchParams(r.Context(), params)
+	if strings.TrimSpace(params.Query) == "" && strings.TrimSpace(params.Title) == "" &&
+		strings.TrimSpace(params.TitleOriginal) == "" && strings.TrimSpace(params.ImdbID) != "" {
+		// ID query that could not be resolved: an empty answer, not a literal
+		// search for "tt...".
+		writeCanonicalJSON(w, http.StatusOK, map[string]any{"Results": []any{}, "jacred": true})
+		return
 	}
 	// Local index and fallbacks immediately; with live search on, the tracker
 	// refresh runs in the background so the next Lampa request gets fresh rows.
@@ -617,6 +667,13 @@ func (s *Server) handleJackett(w http.ResponseWriter, r *http.Request) {
 		if indexerFilter {
 			items = filterByTracker(items, indexer)
 		}
+		if len(trackersRequested) > 0 {
+			items = filterByTrackers(items, trackersRequested)
+		}
+		if !cardMode && len(categoriesRequested) > 0 {
+			items = filterByCategories(items, categoriesRequested)
+		}
+		items = filterBySeasonEpisode(items, season, episode)
 		if live {
 			items = s.filterDeadTorrents(items)
 		}
@@ -650,16 +707,23 @@ func (s *Server) handleTorrents(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	search := firstQueryURL(q, "search", "q")
+	if search == "" {
+		search = imdbIDFromQuery(q)
+	}
 	altname := firstQueryURL(q, "altname", "altName")
-	// Resolve raw "tt12345" / "kp326" inputs to a real title before the
-	// search hits the local DB. Mirrors the C# original
+	// Resolve raw "tt12345" / "kp326" / "tmdb..." inputs to a real title before
+	// the search hits the local DB. Mirrors the C# original
 	// (jacred ApiController.cs:683-711). On API failure we drop the search
 	// to empty so the handler returns no results — same behavior as upstream
 	// when the metadata service can't translate the id.
-	if resolvedSearch, resolvedAlt, ok := resolveKPImdb(r.Context(), search); ok {
-		search = resolvedSearch
-		if resolvedAlt != "" {
-			altname = resolvedAlt
+	if normalized, recognized := normalizeSearchID(search); recognized {
+		if resolvedSearch, resolvedAlt, ok := resolveKPImdb(r.Context(), normalized); ok {
+			search = resolvedSearch
+			if resolvedAlt != "" {
+				altname = resolvedAlt
+			}
+		} else {
+			search = ""
 		}
 	}
 	params := storage.TorrentsParams{
@@ -668,7 +732,7 @@ func (s *Server) handleTorrents(w http.ResponseWriter, r *http.Request) {
 		Exact:     parseBool(firstQueryURL(q, "exact")),
 		Type:      firstQueryURL(q, "type"),
 		Sort:      firstQueryURL(q, "sort"),
-		Tracker:   firstQueryURL(q, "tracker", "trackerName"),
+		Tracker:   strings.Join(trackerFiltersFromQuery(q), ","),
 		Voice:     firstQueryURL(q, "voice", "voices"),
 		VideoType: firstQueryURL(q, "videotype", "videoType"),
 		Relased:   atoi(firstQueryURL(q, "relased", "released")),
@@ -2127,11 +2191,32 @@ func firstQueryURL(v url.Values, keys ...string) string {
 			return s
 		}
 	}
+	// Net/url preserves query-key case; clients in the wild send both Query
+	// and query, Title and title, etc. Keep the exact lookups above first and
+	// fall back to a deterministic case-insensitive match.
+	allKeys := make([]string, 0, len(v))
+	for key := range v {
+		allKeys = append(allKeys, key)
+	}
+	sort.Strings(allKeys)
+	for _, key := range allKeys {
+		for _, want := range keys {
+			if !strings.EqualFold(key, want) {
+				continue
+			}
+			if s := strings.TrimSpace(v.Get(key)); s != "" {
+				return s
+			}
+		}
+	}
 	return ""
 }
 
 func getAPIKey(r *http.Request) string {
-	if v := r.URL.Query().Get("apikey"); v != "" {
+	if v := strings.TrimSpace(r.URL.Query().Get("apikey")); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(r.URL.Query().Get("apiKey")); v != "" {
 		return v
 	}
 	if v := strings.TrimSpace(r.Header.Get("X-Api-Key")); v != "" {
@@ -2268,12 +2353,7 @@ func parseOptionalInt(q url.Values, key string, def int) int {
 	return def
 }
 func firstCategoryValue(q url.Values) string {
-	for key, vals := range q {
-		if strings.HasPrefix(key, "category") && len(vals) > 0 {
-			return vals[0]
-		}
-	}
-	return ""
+	return strings.Join(categoryValuesFromQuery(q), ",")
 }
 func (s *Server) handleCronNNMClubParse(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {

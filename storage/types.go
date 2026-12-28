@@ -32,6 +32,7 @@ type SearchParams struct {
 	IsSerial      int
 	CategoryRaw   string
 	UserAgent     string
+	ImdbID        string
 }
 
 // TorrentsParams — параметры поиска /api/v1.0/torrents.

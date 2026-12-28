@@ -13,10 +13,25 @@ import (
 	"time"
 )
 
-// kpImdbPattern matches IMDB ids ("tt" + digits) and Kinopoisk ids ("kp" +
-// digits). Anchored to the entire string — partial matches against random
-// torrent titles must not trigger the resolver.
-var kpImdbPattern = regexp.MustCompile(`^(tt|kp)[0-9]+$`)
+// kpImdbPattern matches IMDB ids ("tt" + digits), Kinopoisk ids ("kp" +
+// digits) and TMDB ids ("tmdb" + digits). Anchored to the entire string —
+// partial matches against random torrent titles must not trigger the resolver.
+var (
+	kpImdbPattern    = regexp.MustCompile(`(?i)^(tt|kp|tmdb)[0-9]+$`)
+	tmdbURLPattern   = regexp.MustCompile(`(?i)themoviedb\.org/(?:movie|tv)/([0-9]+)`)
+	tmdbIDFieldRegex = regexp.MustCompile(`(?i)^(tt|kp|tmdb)([0-9]+)$`)
+)
+
+func normalizeSearchID(raw string) (string, bool) {
+	id := strings.TrimSpace(raw)
+	if m := tmdbURLPattern.FindStringSubmatch(id); len(m) > 1 {
+		return "tmdb" + m[1], true
+	}
+	if !kpImdbPattern.MatchString(id) {
+		return "", false
+	}
+	return strings.ToLower(id), true
+}
 
 // kpImdbResolved holds the metadata API response we actually use.
 type kpImdbResolved struct {
@@ -59,8 +74,8 @@ var kpImdbHTTPClient = &http.Client{Timeout: kpImdbTimeout}
 // which case the caller should keep the original input). Mirrors the C#
 // implementation in jacred ApiController.cs:683-711.
 func resolveKPImdb(ctx context.Context, raw string) (search, altname string, ok bool) {
-	id := strings.TrimSpace(raw)
-	if id == "" || !kpImdbPattern.MatchString(id) {
+	id, valid := normalizeSearchID(raw)
+	if !valid {
 		return "", "", false
 	}
 	if strings.TrimSpace(os.Getenv(KPImdbTokenEnv)) == "" {
@@ -142,8 +157,15 @@ func kpImdbCacheSet(id string, res kpImdbResolved) {
 // keeping them identical means existing API quotas/expectations apply.
 func fetchKPImdb(ctx context.Context, id string) (kpImdbResolved, error) {
 	q := url.Values{"token": {strings.TrimSpace(os.Getenv(KPImdbTokenEnv))}}
-	if strings.HasPrefix(id, "kp") {
-		q.Set("kp", strings.TrimPrefix(id, "kp"))
+	if m := tmdbIDFieldRegex.FindStringSubmatch(strings.TrimSpace(id)); len(m) == 3 {
+		switch strings.ToLower(m[1]) {
+		case "kp":
+			q.Set("kp", m[2])
+		case "tmdb":
+			q.Set("tmdb", m[2])
+		default:
+			q.Set("imdb", strings.ToLower(m[1])+m[2])
+		}
 	} else {
 		q.Set("imdb", id)
 	}

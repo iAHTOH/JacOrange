@@ -194,7 +194,7 @@ func authPublicPath(path string) bool {
 	switch lp {
 	case "/login", "/logout",
 		"/health", "/health/background-jobs", "/version", "/lastupdatedb", "/opensearch.xml",
-		"/api/v1.0/torrents", "/api/v1.0/qualitys", "/api/v1.0/conf",
+		"/api/v1.0/torrents", "/api/v1.0/qualitys", "/api/v1.0/conf", "/api/v1.0/trackers",
 		"/api/v1/indexer", "/api/v1/search", "/torznab/api",
 		"/manifest.json", "/favicon.ico":
 		return true
