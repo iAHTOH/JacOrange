@@ -54,6 +54,13 @@ type quickSearcher interface {
 	QuickSearch(ctx context.Context, query string) (int, error)
 }
 
+// hintedQuickSearcher is an optional extension of quickSearcher: it receives
+// the client's card filters so a tracker search page ordered by date can pick
+// the film/serial the card asked for instead of the newest same-named rows.
+type hintedQuickSearcher interface {
+	QuickSearchHinted(ctx context.Context, query string, hint search.LiveSearchHint) (int, error)
+}
+
 // liveSearchRun is one in-flight lookup for a query. The channel is closed when
 // every tracker has answered (or timed out), so a second caller can wait for
 // the first one's results instead of duplicating the work.
@@ -206,6 +213,7 @@ func (s *Server) liveSearch(ctx context.Context, query string) bool {
 type liveSearchPlan struct {
 	key     string
 	queries []string
+	hint    search.LiveSearchHint
 	run     *liveSearchRun
 	budget  time.Duration
 	started bool
@@ -214,7 +222,7 @@ type liveSearchPlan struct {
 // planLiveSearch applies the enable gate, query normalisation, single-flight
 // and cache window. It returns nil when there is nothing to do.
 func (s *Server) planLiveSearch(queries ...string) *liveSearchPlan {
-	return s.planLiveSearchMode(queries, false)
+	return s.planLiveSearchWith(search.LiveSearchHint{}, false, queries)
 }
 
 // planLiveSearchForced prepares a lookup for an empty visible Lampa result.
@@ -222,14 +230,18 @@ func (s *Server) planLiveSearch(queries ...string) *liveSearchPlan {
 // window must not turn it into an instant []: it still shares an in-flight run
 // and still respects the enable gate.
 func (s *Server) planLiveSearchForced(queries ...string) *liveSearchPlan {
-	return s.planLiveSearchMode(queries, true)
+	return s.planLiveSearchWith(search.LiveSearchHint{}, true, queries)
 }
 
-func (s *Server) planLiveSearchMode(queries []string, ignoreCache bool) *liveSearchPlan {
+// planLiveSearchWith is the hint-aware form of planLiveSearch. The hint is
+// part of the key: the same title as a 2019 film and as a 2026 series are two
+// different searches. An empty hint keeps the previous key format.
+func (s *Server) planLiveSearchWith(hint search.LiveSearchHint, ignoreCache bool, queries []string) *liveSearchPlan {
 	queries = liveQueryList(queries...)
 	if len(queries) == 0 || !s.liveSearchEnabled() {
 		return nil
 	}
+	hint = hint.Normalized()
 	cfg := s.GetConfig()
 	budget := time.Duration(cfg.LiveSearch.TimeoutMs) * time.Millisecond
 	if budget <= 0 {
@@ -237,6 +249,9 @@ func (s *Server) planLiveSearchMode(queries []string, ignoreCache bool) *liveSea
 	}
 	cacheWindow := time.Duration(cfg.LiveSearch.CacheSeconds) * time.Second
 	key := liveSearchKey(queries)
+	if hk := hint.Key(); hk != "" {
+		key += "#" + hk
+	}
 
 	s.live.mu.Lock()
 	if s.live.inflight == nil {
@@ -247,7 +262,7 @@ func (s *Server) planLiveSearchMode(queries []string, ignoreCache bool) *liveSea
 	}
 	if run, ok := s.live.inflight[key]; ok {
 		s.live.mu.Unlock()
-		return &liveSearchPlan{key: key, queries: queries, run: run, budget: budget}
+		return &liveSearchPlan{key: key, queries: queries, hint: hint, run: run, budget: budget}
 	}
 	if !ignoreCache && cacheWindow > 0 {
 		if rec, ok := s.live.lastRun[key]; ok && time.Since(rec.when) < liveCacheWindow(rec, cacheWindow) {
@@ -270,7 +285,7 @@ func (s *Server) planLiveSearchMode(queries []string, ignoreCache bool) *liveSea
 		}
 	}
 	s.live.mu.Unlock()
-	return &liveSearchPlan{key: key, queries: queries, run: run, budget: budget, started: true}
+	return &liveSearchPlan{key: key, queries: queries, hint: hint, run: run, budget: budget, started: true}
 }
 
 // liveSearchQueries is the synchronous form used by clients that expect an
@@ -280,12 +295,16 @@ func (s *Server) planLiveSearchMode(queries []string, ignoreCache bool) *liveSea
 // (orderLiveQueries), and both spellings write into the same index rows, so the
 // caller re-reads once.
 func (s *Server) liveSearchQueries(ctx context.Context, queries []string) bool {
-	plan := s.planLiveSearch(queries...)
+	return s.liveSearchQueriesHinted(ctx, queries, search.LiveSearchHint{})
+}
+
+func (s *Server) liveSearchQueriesHinted(ctx context.Context, queries []string, hint search.LiveSearchHint) bool {
+	plan := s.planLiveSearchWith(hint, false, queries)
 	if plan == nil {
 		return false
 	}
 	if plan.started {
-		s.runLiveSearch(plan.key, plan.queries, plan.run)
+		s.runLiveSearch(plan.key, plan.queries, plan.hint, plan.run)
 	}
 	return s.waitLiveSearch(ctx, plan.run, plan.budget)
 }
@@ -296,12 +315,16 @@ func (s *Server) liveSearchQueries(ctx context.Context, queries []string) bool {
 // index. An already-running lookup is shared (single-flight), and the cache
 // window still prevents a storm from repeated requests.
 func (s *Server) refreshLiveSearch(queries ...string) bool {
-	plan := s.planLiveSearch(queries...)
+	return s.refreshLiveSearchHinted(search.LiveSearchHint{}, queries...)
+}
+
+func (s *Server) refreshLiveSearchHinted(hint search.LiveSearchHint, queries ...string) bool {
+	plan := s.planLiveSearchWith(hint, false, queries)
 	if plan == nil {
 		return false
 	}
 	if plan.started {
-		s.runLiveSearch(plan.key, plan.queries, plan.run)
+		s.runLiveSearch(plan.key, plan.queries, plan.hint, plan.run)
 	}
 	return true
 }
@@ -436,7 +459,7 @@ func (s *Server) waitLiveSearchRows(ctx context.Context, run *liveSearchRun, bud
 
 // runLiveSearch fires every configured tracker at once and closes run.done
 // when all of them have answered.
-func (s *Server) runLiveSearch(key string, queries []string, run *liveSearchRun) {
+func (s *Server) runLiveSearch(key string, queries []string, hint search.LiveSearchHint, run *liveSearchRun) {
 	cfg := s.GetConfig()
 	trackers := s.configuredLiveTrackers(cfg.LiveSearch.Trackers)
 	// Клиент ждёт только свой лимит. Фоновому поиску оставляем время на
@@ -471,7 +494,7 @@ func (s *Server) runLiveSearch(key string, queries []string, run *liveSearchRun)
 		wg.Add(1)
 		go func(name string, qs quickSearcher) {
 			defer wg.Done()
-			if n := s.searchOneTracker(lctx, name, qs, queries); n > 0 {
+			if n := s.searchOneTracker(lctx, name, qs, queries, hint); n > 0 {
 				added.Add(n)
 				select {
 				case run.wake <- struct{}{}:
@@ -505,14 +528,20 @@ func (s *Server) runLiveSearch(key string, queries []string, run *liveSearchRun)
 // rows is the answer and the tracker is not asked again: the second spelling is
 // for the case where the first one is simply not what that tracker names the
 // title.
-func (s *Server) searchOneTracker(ctx context.Context, name string, qs quickSearcher, queries []string) int32 {
+func (s *Server) searchOneTracker(ctx context.Context, name string, qs quickSearcher, queries []string, hint search.LiveSearchHint) int32 {
 	var added int32
 	for _, query := range orderLiveQueries(name, queries) {
 		if ctx.Err() != nil {
 			break
 		}
 		started := time.Now()
-		n, err := qs.QuickSearch(ctx, query)
+		var n int
+		var err error
+		if hq, ok := qs.(hintedQuickSearcher); ok {
+			n, err = hq.QuickSearchHinted(ctx, query, hint)
+		} else {
+			n, err = qs.QuickSearch(ctx, query)
+		}
 		added += int32(n)
 		switch {
 		case errors.Is(err, core.ErrRateLimited):
@@ -530,6 +559,25 @@ func (s *Server) searchOneTracker(ctx context.Context, name string, qs quickSear
 		}
 	}
 	return added
+}
+
+// isSerialForLiveType maps the native /api/v1.0 type spelling onto the
+// is_serial values shared with Jackett/Lampa (1 film, 2 serial, ...). Zero
+// means the type is unknown and does not constrain the live lookup.
+func isSerialForLiveType(typ string) int {
+	switch strings.ToLower(strings.TrimSpace(typ)) {
+	case "movie", "multfilm":
+		return 1
+	case "serial", "multserial":
+		return 2
+	case "tvshow":
+		return 3
+	case "docuserial", "documovie":
+		return 4
+	case "anime":
+		return 5
+	}
+	return 0
 }
 
 // configuredLiveTrackers applies the `livesearch.trackers` filter. An empty
@@ -641,16 +689,17 @@ func (s *Server) jackettSearchWithBackgroundRefresh(ctx context.Context, params 
 		return res, err
 	}
 	queries := []string{params.Title, params.Query, params.TitleOriginal}
+	hint := search.LiveSearchHint{Year: params.Year, IsSerial: params.IsSerial}
 	if len(res.Results) > 0 {
-		s.refreshLiveSearch(queries...)
+		s.refreshLiveSearchHinted(hint, queries...)
 		return res, nil
 	}
-	plan := s.planLiveSearchForced(queries...)
+	plan := s.planLiveSearchWith(hint, true, queries)
 	if plan == nil {
 		return res, nil
 	}
 	if plan.started {
-		s.runLiveSearch(plan.key, plan.queries, plan.run)
+		s.runLiveSearch(plan.key, plan.queries, plan.hint, plan.run)
 	}
 	err = s.waitLiveSearchRows(ctx, plan.run, plan.budget, func() (bool, error) {
 		fresh, err := local()
@@ -678,7 +727,8 @@ func (s *Server) jackettSearchWithLive(ctx context.Context, params storage.Searc
 	if err != nil || answered {
 		return res, err
 	}
-	if !s.liveSearchQueries(ctx, []string{params.Title, params.Query, params.TitleOriginal}) {
+	hint := search.LiveSearchHint{Year: params.Year, IsSerial: params.IsSerial}
+	if !s.liveSearchQueriesHinted(ctx, []string{params.Title, params.Query, params.TitleOriginal}, hint) {
 		return res, nil
 	}
 	if live, liveErr := s.jackettSearch(ctx, params); liveErr == nil && len(live.Results) > 0 {

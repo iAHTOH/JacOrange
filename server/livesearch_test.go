@@ -13,6 +13,7 @@ import (
 
 	"jacorange/app"
 	"jacorange/cron/bitru"
+	"jacorange/search"
 	"jacorange/storage"
 )
 
@@ -981,6 +982,131 @@ func TestHandleQualitysTriggersBackgroundRefresh(t *testing.T) {
 	waitLiveIdle(t, s)
 	if tracker.calls.Load() == 0 {
 		t.Fatal("qualitys не запустил фоновый поиск")
+	}
+}
+
+// hintRecorder is a tracker that remembers the card filters it was asked with.
+type hintRecorder struct {
+	mu    sync.Mutex
+	calls int
+	hints []search.LiveSearchHint
+}
+
+func (h *hintRecorder) QuickSearch(ctx context.Context, query string) (int, error) {
+	return h.QuickSearchHinted(ctx, query, search.LiveSearchHint{})
+}
+
+func (h *hintRecorder) QuickSearchHinted(_ context.Context, _ string, hint search.LiveSearchHint) (int, error) {
+	h.mu.Lock()
+	h.calls++
+	h.hints = append(h.hints, hint.Normalized())
+	h.mu.Unlock()
+	return 1, nil
+}
+
+func (h *hintRecorder) snapshot() []search.LiveSearchHint {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]search.LiveSearchHint(nil), h.hints...)
+}
+
+// Lampa's movie card sends Query=Джентльмены&year=2019&is_serial=1. Without
+// forwarding these filters the live search stored the newest 2026 series and
+// the card stayed at the two rows that happened to be indexed earlier.
+func TestJackettLiveSearchPassesCardHint(t *testing.T) {
+	rec := &hintRecorder{}
+	db := &fakeJackettDB{rows: func(storage.SearchParams) []storage.TorrentDetails { return nil }}
+	s := &Server{
+		Config:       app.Config{LiveSearch: app.LiveSearchSettings{Enable: true, TimeoutMs: 300, CacheSeconds: 600}},
+		DB:           db,
+		cache:        newSearchCache(time.Minute, 100),
+		liveOverride: map[string]quickSearcher{"nnmclub": rec},
+	}
+	path := "/api/v2.0/indexers/all/results?Query=" + url.QueryEscape("Джентльмены") + "&year=2019&is_serial=1&Category[]=2000"
+	req := httptest.NewRequest("GET", path, nil)
+	recorder := httptest.NewRecorder()
+	s.handleJackett(recorder, req)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", recorder.Code, recorder.Body.String())
+	}
+	hints := rec.snapshot()
+	if len(hints) == 0 {
+		t.Fatal("live search did not reach the hinted tracker")
+	}
+	if hints[0].Year != 2019 || hints[0].IsSerial != 1 {
+		t.Fatalf("hint = %+v, want year=2019 is_serial=1", hints[0])
+	}
+}
+
+// The same title as a 2019 film and as a 2026 series are separate lookups: a
+// run that saved one must not make the live search skip the other.
+func TestLiveSearchHintSeparatesCardQueries(t *testing.T) {
+	rec := &hintRecorder{}
+	s := liveServer(app.LiveSearchSettings{Enable: true, TimeoutMs: 2000, CacheSeconds: 600},
+		map[string]quickSearcher{"nnmclub": rec})
+	movie := search.LiveSearchHint{Year: 2019, IsSerial: 1}
+	serial := search.LiveSearchHint{Year: 2026, IsSerial: 2}
+	if !s.refreshLiveSearchHinted(movie, "Джентльмены") {
+		t.Fatal("film lookup was not started")
+	}
+	waitLiveIdle(t, s)
+	if !s.refreshLiveSearchHinted(serial, "Джентльмены") {
+		t.Fatal("the same title as a series was suppressed by the film cache entry")
+	}
+	waitLiveIdle(t, s)
+	if s.refreshLiveSearchHinted(serial, "Джентльмены") {
+		t.Fatal("repeat of the same card hint bypassed the cache window")
+	}
+	hints := rec.snapshot()
+	if len(hints) != 2 || hints[0] != movie || hints[1] != serial {
+		t.Fatalf("tracker hints = %+v, want [%+v %+v]", hints, movie, serial)
+	}
+}
+
+// The native endpoint has relased/year and type rather than is_serial; both
+// reach the tracker as the same hint.
+func TestHandleTorrentsPassesTypeHint(t *testing.T) {
+	rec := &hintRecorder{}
+	db := &fakeTorrentsDB{rows: func(storage.TorrentsParams) []storage.TorrentDetails { return nil }}
+	s := &Server{
+		Config:       app.Config{LiveSearch: app.LiveSearchSettings{Enable: true, TimeoutMs: 300, CacheSeconds: 600}},
+		DB:           db,
+		cache:        newSearchCache(time.Minute, 100),
+		liveOverride: map[string]quickSearcher{"nnmclub": rec},
+	}
+	path := "/api/v1.0/torrents?search=" + url.QueryEscape("Джентльмены") + "&relased=2019&type=movie"
+	recorder := httptest.NewRecorder()
+	s.handleTorrents(recorder, httptest.NewRequest("GET", path, nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", recorder.Code, recorder.Body.String())
+	}
+	hints := rec.snapshot()
+	if len(hints) == 0 || hints[0].Year != 2019 || hints[0].IsSerial != 1 {
+		t.Fatalf("hints = %+v, want year=2019 is_serial=1", hints)
+	}
+}
+
+// The quality table has only type, no year; it still narrows the live search
+// to films so a series of the same name cannot crowd out the requested card.
+func TestHandleQualitysPassesTypeHint(t *testing.T) {
+	rec := &hintRecorder{}
+	s := &Server{
+		Config: app.Config{LiveSearch: app.LiveSearchSettings{
+			Enable: true, TimeoutMs: 300, CacheSeconds: 600,
+		}},
+		DB:           &fakeQualitysDB{},
+		liveOverride: map[string]quickSearcher{"nnmclub": rec},
+	}
+	path := "/api/v1.0/qualitys?name=" + url.QueryEscape("Джентльмены") + "&originalname=The+Gentlemen&type=movie"
+	recorder := httptest.NewRecorder()
+	s.handleQualitys(recorder, httptest.NewRequest("GET", path, nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", recorder.Code, recorder.Body.String())
+	}
+	waitLiveIdle(t, s)
+	hints := rec.snapshot()
+	if len(hints) == 0 || hints[0].IsSerial != 1 {
+		t.Fatalf("hints = %+v, want is_serial=1 from type=movie", hints)
 	}
 }
 

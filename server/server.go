@@ -788,13 +788,21 @@ func (s *Server) handleTorrents(w http.ResponseWriter, r *http.Request) {
 	// hidden as dead), wait for the live lookup and return its fresh rows in
 	// this same request instead of immediately answering with an empty list.
 	if live {
+		typeHint := parseOptionalInt(q, "is_serial", -1)
+		if typeHint < 1 || typeHint > 5 {
+			typeHint = isSerialForLiveType(params.Type)
+		}
+		hint := searchpkg.LiveSearchHint{Year: params.Relased, IsSerial: typeHint}
+		if hint.Year == 0 {
+			hint.Year = atoi(firstQueryURL(q, "year"))
+		}
 		if len(items) > 0 {
-			s.refreshLiveSearch(search, altname)
+			s.refreshLiveSearchHinted(hint, search, altname)
 		} else {
-			plan := s.planLiveSearchForced(search, altname)
+			plan := s.planLiveSearchWith(hint, true, liveQueryList(search, altname))
 			if plan != nil {
 				if plan.started {
-					s.runLiveSearch(plan.key, plan.queries, plan.run)
+					s.runLiveSearch(plan.key, plan.queries, plan.hint, plan.run)
 				}
 				if err := s.waitLiveSearchRows(r.Context(), plan.run, plan.budget, func() (bool, error) {
 					fresh, err := localSearch(r.Context())
@@ -856,7 +864,8 @@ func (s *Server) handleQualitys(w http.ResponseWriter, r *http.Request) {
 	// Lampa's quality table is also a title request: return the current table
 	// immediately and refresh that title in the background for the next call.
 	if s.liveSearchEnabled() {
-		s.refreshLiveSearch(name, originalname)
+		typ := firstQueryURL(q, "type")
+		s.refreshLiveSearchHinted(searchpkg.LiveSearchHint{IsSerial: isSerialForLiveType(typ)}, name, originalname)
 	}
 	writeCanonicalJSON(w, http.StatusOK, items)
 }

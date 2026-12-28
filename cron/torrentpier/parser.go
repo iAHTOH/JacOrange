@@ -877,6 +877,11 @@ func (p *Parser) Parse(ctx context.Context, page int) (ParseResult, error) {
 // page is capped and missing magnets are fetched through the authenticated
 // download endpoint before saving.
 func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
+	return p.QuickSearchHinted(ctx, query, search.LiveSearchHint{})
+}
+
+// QuickSearchHinted is QuickSearch with the client's card filters.
+func (p *Parser) QuickSearchHinted(ctx context.Context, query string, hint search.LiveSearchHint) (int, error) {
 	if isDisabled(p.config().DisableTrackers, p.opts.Name) {
 		return 0, nil
 	}
@@ -892,19 +897,10 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 		items[i]["trackerName"] = p.opts.Name
 	}
 	rawRows := len(items)
-	relevant := make([]storage.TorrentDetails, 0, len(items))
-	for _, item := range items {
-		if search.RowMatchesQuery(item, query) {
-			relevant = append(relevant, item)
-		}
-	}
-	items = relevant
+	items = search.SelectLiveCandidates(items, liveSearchRows, query, hint)
 	if len(items) == 0 {
 		log.Printf("%s: quicksearch query=%q parsed %d rows, 0 relevant", p.opts.Name, query, rawRows)
 		return 0, nil
-	}
-	if len(items) > liveSearchRows {
-		items = items[:liveSearchRows]
 	}
 	added, updated, skipped, failed, err := p.saveTorrents(ctx, items)
 	if err != nil {

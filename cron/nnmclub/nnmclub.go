@@ -23,6 +23,7 @@ import (
 	"jacorange/core"
 	"jacorange/cron/common"
 	"jacorange/internal/convert"
+	"jacorange/search"
 	"jacorange/storage"
 )
 
@@ -1324,6 +1325,11 @@ func matchNNM(re *regexp.Regexp, s string) string {
 // magnets built from the .torrent downloads in parallel, everything stored
 // through the ordinary save path.
 func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
+	return p.QuickSearchHinted(ctx, query, search.LiveSearchHint{})
+}
+
+// QuickSearchHinted is QuickSearch with the client's card filters.
+func (p *Parser) QuickSearchHinted(ctx context.Context, query string, hint search.LiveSearchHint) (int, error) {
 	// A refused download is a wait, not an empty answer: without this check
 	// every client query would send a fresh page of downloads into a tracker
 	// that is already refusing them.
@@ -1359,8 +1365,11 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 	if len(items) == 0 {
 		return 0, nil
 	}
-	if len(items) > liveSearchRows {
-		items = items[:liveSearchRows]
+	rawRows := len(items)
+	items = search.SelectLiveCandidates(items, liveSearchRows, query, hint)
+	if len(items) == 0 {
+		log.Printf("nnmclub: quicksearch query=%q parsed %d rows, 0 relevant", query, rawRows)
+		return 0, nil
 	}
 	p.resolveLiveMagnets(ctx, items)
 	added, updated, skipped, failed, err := p.saveTorrents(items)

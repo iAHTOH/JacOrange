@@ -21,6 +21,7 @@ import (
 	"jacorange/core"
 	"jacorange/cron/common"
 	"jacorange/internal/convert"
+	"jacorange/search"
 	"jacorange/storage"
 )
 
@@ -1757,6 +1758,13 @@ func (p *Parser) fetchQuickPage(ctx context.Context, rawURL string) (string, err
 // page, magnets resolved from the topic pages, everything stored through the
 // ordinary save path.
 func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
+	return p.QuickSearchHinted(ctx, query, search.LiveSearchHint{})
+}
+
+// QuickSearchHinted is QuickSearch with the client's card filters. The search
+// page is ordered by upload date, so the first rows of a popular title are its
+// latest episodes; the hint picks the film/serial the card actually asked for.
+func (p *Parser) QuickSearchHinted(ctx context.Context, query string, hint search.LiveSearchHint) (int, error) {
 	host := requestHost(p.config().Rutracker)
 	if host == "" {
 		return 0, fmt.Errorf("rutracker: host is not configured")
@@ -1789,8 +1797,11 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 		log.Printf("rutracker: quicksearch query=%q parsed 0 rows from %d bytes", query, len(htmlBody))
 		return 0, nil
 	}
-	if len(items) > liveSearchRows {
-		items = items[:liveSearchRows]
+	rawRows := len(items)
+	items = search.SelectLiveCandidates(items, liveSearchRows, query, hint)
+	if len(items) == 0 {
+		log.Printf("rutracker: quicksearch query=%q parsed %d rows, 0 relevant", query, rawRows)
+		return 0, nil
 	}
 	items = p.resolveLiveMagnets(ctx, items)
 	added, updated, _, _, _, err := p.saveTorrents(ctx, items, nil)

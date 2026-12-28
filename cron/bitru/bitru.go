@@ -22,6 +22,7 @@ import (
 	"jacorange/core"
 	"jacorange/cron/common"
 	"jacorange/internal/convert"
+	"jacorange/search"
 	"jacorange/storage"
 )
 
@@ -1146,6 +1147,11 @@ func (p *Parser) downloadAs(ctx context.Context, rawURL, referer, owner string) 
 // QuickSearch отвечает на запрос LAMPA из поиска Bitru; скачивания списываются
 // из 20% резерва, который фоновый обход не трогает.
 func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
+	return p.QuickSearchHinted(ctx, query, search.LiveSearchHint{})
+}
+
+// QuickSearchHinted is QuickSearch with the client's card filters.
+func (p *Parser) QuickSearchHinted(ctx context.Context, query string, hint search.LiveSearchHint) (int, error) {
 	if isDisabled(p.config().DisableTrackers, trackerName) {
 		return 0, nil
 	}
@@ -1174,8 +1180,11 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 		log.Printf("bitru: quicksearch query=%q parsed 0 rows", query)
 		return 0, nil
 	}
-	if len(items) > bitruLiveSearchRows {
-		items = items[:bitruLiveSearchRows]
+	rawRows := len(items)
+	items = search.SelectLiveCandidates(items, bitruLiveSearchRows, query, hint)
+	if len(items) == 0 {
+		log.Printf("bitru: quicksearch query=%q parsed %d rows, 0 relevant", query, rawRows)
+		return 0, nil
 	}
 	added, updated, skipped, failed, err := p.saveTorrentsWithOwner(ctx, items, storage.QuotaOwnerLive)
 	if added+updated == 0 {

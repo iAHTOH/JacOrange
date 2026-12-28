@@ -15,6 +15,8 @@ import (
 
 	"jacorange/app"
 	"jacorange/core"
+	"jacorange/internal/teststore"
+	"jacorange/search"
 )
 
 // The search results page (tracker.php?nm=) shares no markup with the forum
@@ -166,6 +168,93 @@ func TestNewLoadsSavedSessionRegardlessOfAge(t *testing.T) {
 	p := New(cfg, nil, t.TempDir())
 	if got := p.getCookie(); got != "bb_session=old" {
 		t.Fatalf("getCookie = %q, want the saved session even when its timestamp is old", got)
+	}
+}
+
+// The search page is ordered by upload date: a query for "Джентльмены" lists
+// the 2026 series above the 2019 film. The card hint must pick the film rows
+// instead of storing only the newest same-named series.
+func TestQuickSearchHintedPicksTheCardYearAndType(t *testing.T) {
+	core.SetSessionStoreDir(t.TempDir())
+	searchRow := func(id, forum, title string, seeds int) string {
+		return `<tr id="trs-tr-` + id + `" class="tCenter hl-tr">` +
+			`<td><a class="gen f" href="tracker.php?f=` + forum + `">Форум</a></td>` +
+			`<td><a class="med tLink" href="viewtopic.php?t=` + id + `">` + title + `</a></td>` +
+			`<td><a class="small tr-dl dl-stub" href="dl.php?t=` + id + `">3.21&nbsp;GB &#8595;</a></td>` +
+			`<td><b class="seedmed">` + fmt.Sprint(seeds) + `</b></td>` +
+			`<td class="row4 leechmed bold" title="Личи">1</td>` +
+			`<td data-ts_text="1759502016"><p>3-Окт-25</p></td></tr>`
+	}
+	page := `<html><head><title>rutracker — Поиск</title></head><body>` +
+		searchRow("202", "842", "Джентльмены / The Gentlemen / Сезон: 2 / Серии: 1-8 из 8 (Гай Ричи) [2026, Великобритания, WEB-DL 1080p]", 900) +
+		searchRow("201", "1950", "Джентльмены / The Gentlemen (Гай Ричи / Guy Ritchie) [2019, США, боевик, комедия, криминал, BDRip]", 300) +
+		`</body></html>`
+	topic := `<html><head><title>Тема</title></head><body>` +
+		`<a href="magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&amp;tr=http%3A%2F%2Fbt.example%2Fannounce" class="med magnet-link">magnet</a>` +
+		`</body></html>`
+
+	toCP1251 := func(s string) []byte {
+		out := make([]byte, 0, len(s))
+		for _, r := range s {
+			switch {
+			case r < 0x80:
+				out = append(out, byte(r))
+			case r >= 0x410 && r <= 0x44F:
+				out = append(out, byte(r-0x410+0xC0))
+			case r == 'Ё':
+				out = append(out, 0xA8)
+			case r == 'ё':
+				out = append(out, 0xB8)
+			default:
+				out = append(out, '?')
+			}
+		}
+		return out
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/forum/tracker.php":
+			_, _ = w.Write(toCP1251(page))
+		case "/forum/viewtopic.php":
+			_, _ = w.Write(toCP1251(topic))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := app.DefaultConfig()
+	cfg.Rutracker.Host = srv.URL
+	cfg.Rutracker.FetchMode = "standard"
+	cfg.FlareSolverr.Enable = false
+	db := teststore.New(cfg, t.TempDir())
+	p := New(cfg, db, t.TempDir())
+	p.cookieMu.Lock()
+	p.cookie = "bb_session=ok"
+	p.cookieT = time.Now()
+	p.cookieMu.Unlock()
+
+	added, err := p.QuickSearchHinted(context.Background(), "Джентльмены", search.LiveSearchHint{Year: 2019, IsSerial: 1})
+	if err != nil {
+		t.Fatalf("QuickSearchHinted: %v", err)
+	}
+	if added != 1 {
+		t.Fatalf("added = %d, want the single 2019 film row", added)
+	}
+	bucket, err := db.OpenReadOrEmpty(db.KeyDb("Джентльмены", "The Gentlemen"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bucket) != 1 {
+		t.Fatalf("bucket has %d rows, want 1: %+v", len(bucket), bucket)
+	}
+	for _, row := range bucket {
+		if !strings.Contains(asString(row["url"]), "t=201") {
+			t.Errorf("saved url = %v, want the 2019 film row t=201", row["url"])
+		}
+		if strings.Contains(asString(row["title"]), "Сезон") {
+			t.Errorf("a series row survived the film hint: %v", row["title"])
+		}
 	}
 }
 
