@@ -141,8 +141,9 @@ type Server struct {
 	// answer "is this tracker still working" without anyone reading the log.
 	Runs     *runStore
 	TracksDB *tracks.DB
-	cache    *searchCache    // search result cache (5 min TTL)
-	live     liveSearchState // on-demand tracker lookups (livesearch.go)
+	cache    *searchCache     // search result cache (5 min TTL)
+	live     liveSearchState  // on-demand tracker lookups (livesearch.go)
+	dead     deadTorrentState // in-memory dead-torrent filter (deadfilter.go)
 	// dbStats caches /stats/db for a minute: counting 400k rows on every page
 	// poll would be a self-inflicted load.
 	dbStatsCache dbStatsCache
@@ -619,6 +620,9 @@ func (s *Server) handleJackett(w http.ResponseWriter, r *http.Request) {
 	if !aggregateIndexerNames[strings.ToLower(indexer)] {
 		items = filterByTracker(items, indexer)
 	}
+	if live {
+		items = s.filterDeadTorrents(items)
+	}
 	data := writeCanonicalJSONCached(w, http.StatusOK, map[string]any{"Results": s.buildResults(items, res.RqNum), "jacred": true})
 	if data != nil && !live {
 		s.cache.Set(cacheKey, data)
@@ -710,6 +714,9 @@ func (s *Server) handleTorrents(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeCanonicalJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
+	}
+	if live {
+		items = s.filterDeadTorrents(items)
 	}
 	out := make([]map[string]any, 0, len(items))
 	for _, i := range items {

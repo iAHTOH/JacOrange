@@ -1,0 +1,175 @@
+package server
+
+import (
+	"context"
+	"log"
+	"sync"
+	"time"
+
+	"jacorange/core"
+	"jacorange/storage"
+)
+
+const (
+	// Живой ответ трекера держим полчаса: повторные поисковые запросы не
+	// должны дёргать announce на каждый показ списка.
+	deadTorrentAliveTTL = 30 * time.Minute
+	// Мёртвый торрент скрываем дольше, но не навсегда: перезалив с тем же
+	// info-hash или вернувшийся сидер должны снова появиться в выдаче.
+	deadTorrentDeadTTL = 6 * time.Hour
+	// Если трекер не дал определённого ответа (таймаут, Cloudflare, passkey),
+	// перепроверяем скоро, но не на каждом запросе.
+	deadTorrentUnknownTTL = 5 * time.Minute
+
+	deadTorrentProbeTimeout = 6 * time.Second
+	deadTorrentProbesPerReq = 12
+)
+
+// Ограничиваем число одновременных announce-опросов: один запрос Lampa может
+// вернуть десятки строк, а трекеры не любят всплески.
+var deadTorrentProbeSlots = make(chan struct{}, 4)
+
+type deadTorrentEntry struct {
+	dead      bool
+	nextCheck time.Time
+}
+
+// deadTorrentState хранит вердикты по info-hash только в памяти. В БД ничего
+// не пишем: вердикт — временное свойство сети/трекера, а не свойство записи.
+type deadTorrentState struct {
+	mu       sync.Mutex
+	entries  map[string]deadTorrentEntry
+	inflight map[string]struct{}
+	// probe подменяется в тестах; nil означает core.ProbeTrackerHealth.
+	probe func(context.Context, string) core.TrackerHealth
+}
+
+type deadProbeTask struct {
+	hash   string
+	magnet string
+	title  string
+}
+
+// filterDeadTorrents возвращает строки, которые можно отдавать Lampa, и
+// запускает фоновую проверку неизвестных/просроченных info-hash.
+//
+// Первый запрос всегда видит строку: проверка асинхронная. Если трекер
+// ответил «unregistered/no peers», следующий запрос её уже не получит. Это
+// сознательно не трогает БД и не требует полного обхода базы.
+func (s *Server) filterDeadTorrents(items []storage.TorrentDetails) []storage.TorrentDetails {
+	if len(items) == 0 {
+		return items
+	}
+	now := time.Now()
+	out := make([]storage.TorrentDetails, 0, len(items))
+	var tasks []deadProbeTask
+
+	s.dead.mu.Lock()
+	if s.dead.entries == nil {
+		s.dead.entries = make(map[string]deadTorrentEntry)
+	}
+	if s.dead.inflight == nil {
+		s.dead.inflight = make(map[string]struct{})
+	}
+	for _, item := range items {
+		magnet := asString(item["magnet"])
+		hash, _, _ := core.ParseMagnet(magnet)
+		if hash == "" {
+			out = append(out, item)
+			continue
+		}
+		entry, seen := s.dead.entries[hash]
+		if seen && entry.dead {
+			// Скрытую строку не показываем и во время перепроверки: если
+			// торрент оживёт, она вернётся только после ответа TrackerAlive.
+			if now.Before(entry.nextCheck) {
+				continue
+			}
+			if _, busy := s.dead.inflight[hash]; !busy && len(tasks) < deadTorrentProbesPerReq {
+				s.dead.inflight[hash] = struct{}{}
+				tasks = append(tasks, deadProbeTask{hash: hash, magnet: magnet, title: asString(item["title"])})
+			}
+			continue
+		}
+		out = append(out, item)
+		due := !seen || !now.Before(entry.nextCheck)
+		if due {
+			if _, busy := s.dead.inflight[hash]; !busy && len(tasks) < deadTorrentProbesPerReq {
+				s.dead.inflight[hash] = struct{}{}
+				tasks = append(tasks, deadProbeTask{hash: hash, magnet: magnet, title: asString(item["title"])})
+			}
+		}
+	}
+	// Не даём карте расти бесконечно на сервере, который отвечает клиентам
+	// весь день: просроченные записи давно не влияют на фильтрацию.
+	if len(s.dead.entries) > 4096 {
+		for h, e := range s.dead.entries {
+			if !e.dead && e.nextCheck.Before(now) {
+				delete(s.dead.entries, h)
+			}
+		}
+	}
+	s.dead.mu.Unlock()
+
+	for _, task := range tasks {
+		s.scheduleDeadProbe(task)
+	}
+	return out
+}
+
+func (s *Server) scheduleDeadProbe(task deadProbeTask) {
+	s.Background(func() {
+		defer s.finishDeadProbe(task.hash)
+
+		base := s.baseContext()
+		select {
+		case deadTorrentProbeSlots <- struct{}{}:
+			defer func() { <-deadTorrentProbeSlots }()
+		case <-base.Done():
+			return
+		}
+
+		s.dead.mu.Lock()
+		probe := s.dead.probe
+		s.dead.mu.Unlock()
+		if probe == nil {
+			probe = core.ProbeTrackerHealth
+		}
+		ctx, cancel := context.WithTimeout(base, deadTorrentProbeTimeout)
+		verdict := probe(ctx, task.magnet)
+		cancel()
+
+		ttl := deadTorrentUnknownTTL
+		dead := false
+		switch verdict {
+		case core.TrackerAlive:
+			ttl = deadTorrentAliveTTL
+		case core.TrackerDead:
+			ttl = deadTorrentDeadTTL
+			dead = true
+		}
+
+		s.dead.mu.Lock()
+		prev, seen := s.dead.entries[task.hash]
+		if verdict == core.TrackerUnknown && seen {
+			// Неопределённый повтор не меняет прежний вердикт: иначе
+			// временный сбой трекера возвращал бы мёртвую строку в выдачу.
+			dead = prev.dead
+		}
+		s.dead.entries[task.hash] = deadTorrentEntry{dead: dead, nextCheck: time.Now().Add(ttl)}
+		s.dead.mu.Unlock()
+
+		switch {
+		case dead && !(seen && prev.dead):
+			log.Printf("deadtorrent: скрыт %s %q", task.hash, task.title)
+		case !dead && seen && prev.dead && verdict == core.TrackerAlive:
+			log.Printf("deadtorrent: снова виден %s %q", task.hash, task.title)
+		}
+	})
+}
+
+func (s *Server) finishDeadProbe(hash string) {
+	s.dead.mu.Lock()
+	delete(s.dead.inflight, hash)
+	s.dead.mu.Unlock()
+}

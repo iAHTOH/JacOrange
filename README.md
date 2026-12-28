@@ -423,6 +423,15 @@ How it behaves:
    (4m12s left)`; that line is a wait, not a failure, so a capped tracker does
    not read as a broken one. nnmclub downloads are paced one every 1.2 s for the
    same reason — batching them was what earned the first 503.
+8. **Dead torrents disappear from the next request.** While `livesearch` is on,
+   the HTTP(S) trackers in a magnet are checked in the background with an
+   announce probe (`event=stopped`, `numwant=0`) for rows returned to Lampa. The
+   first response always carries the snapshot immediately; when a tracker says
+   `unregistered torrent`/`torrent not registered` or reports zero peers, the
+   next request no longer includes that row. The verdict lives in memory only
+   (alive — 30 min, dead — 6 h, unknown — 5 min), the database is untouched and
+   there is no full scan. A UDP tracker or an unknown answer (Cloudflare,
+   passkey, network error) keeps the row visible.
 
 Per-tracker budget: the search page is one request, and up to
 `liveSearchRows` (4–12) results are stored per lookup — the rest the sweep will
