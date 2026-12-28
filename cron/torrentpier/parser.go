@@ -401,18 +401,25 @@ func (p *Parser) searchURL(query string, page int) string {
 
 var (
 	rowRe          = regexp.MustCompile(`(?s)<tr[^>]*\bid="tor_[^"]*"[^>]*>.*?</tr>`)
-	titleAnchorRe  = regexp.MustCompile(`(?s)<a[^>]*href="[^"]*viewtopic\.php\?t=[^"]+"[^>]*>(.*?)</a>`)
-	detailsRe      = regexp.MustCompile(`(?is)href="([^"]*viewtopic\.php\?t=[^"]+)"`)
+	titleAnchorRe  = regexp.MustCompile(`(?s)<a\b[^>]*href=["'][^"']*(?:viewtopic\.php\?t=[^"']+|/threads/[^"']+\.[0-9]+)[^"']*["'][^>]*>(.*?)</a>`)
+	detailsRe      = regexp.MustCompile(`(?is)href=["']([^"']*(?:viewtopic\.php\?t=[^"']+|/threads/[^"']+\.[0-9]+)[^"']*)["']`)
 	topicIDRe      = regexp.MustCompile(`[?&]t=([0-9]+)`)
+	threadIDRe     = regexp.MustCompile(`\.([0-9]+)$`)
 	categoryRe     = regexp.MustCompile(`[?&]f=([0-9]+)`)
+	forumPathRe    = regexp.MustCompile(`/forums/[^"'?#]+\.([0-9]+)`)
+	anchorTagRe    = regexp.MustCompile(`(?is)<a\b[^>]*>`)
+	hrefAttrRe     = regexp.MustCompile(`(?is)\bhref=["']([^"']*)["']`)
+	classAttrRe    = regexp.MustCompile(`(?is)\bclass=["']([^"']*)["']`)
 	magnetRe       = regexp.MustCompile(`(?is)href="(magnet:\?xt=[^"]+)"`)
-	downloadRe     = regexp.MustCompile(`(?is)href="([^"]*/dl/[^"]+)"`)
+	downloadRe     = regexp.MustCompile(`(?is)href=["']([^"']*/dl/[^"']+)["']`)
 	cellRe         = regexp.MustCompile(`(?s)<td[^>]*>(.*?)</td>`)
+	sizeLinkRe     = regexp.MustCompile(`(?is)<a\b[^>]*class=["'][^"']*\btr-dl\b[^"']*["'][^>]*>(.*?)</a>`)
+	uTagRe         = regexp.MustCompile(`(?is)<u[^>]*>(.*?)</u>`)
 	seedRe         = regexp.MustCompile(`(?is)seedmed[^>]*>\s*(?:<b>)?\s*([0-9]+)`)
 	leechRe        = regexp.MustCompile(`(?is)leechmed[^>]*>\s*(?:<b>)?\s*([0-9]+)`)
 	tagRe          = regexp.MustCompile(`(?s)<[^>]+>`)
 	serialHintRe   = regexp.MustCompile(`(?i)(\[S[0-9]|Сезон|Серии|\bS[0-9]{1,2}E[0-9]{1,2}\b)`)
-	yearRe         = regexp.MustCompile(`\(([0-9]{4})`)
+	yearRe         = regexp.MustCompile(`[\(\[,](\d{4})[,\)\]]`)
 	titleSerial3Re = regexp.MustCompile(`^([^/\[\(]+) / [^/\[\(]+ / ([^/\[\(]+) \[S[0-9]`)
 	titleSerial2Re = regexp.MustCompile(`^([^/\[\(]+) / ([^/\[\(]+) \[S[0-9]`)
 	titleSerial1Re = regexp.MustCompile(`^([^/\[\(]+) \[S[0-9]`)
@@ -420,12 +427,108 @@ var (
 	titleMovie2Re  = regexp.MustCompile(`^([^/\(]+) / ([^/\(]+) \(`)
 	titleMovie1Re  = regexp.MustCompile(`^([^/\(]+) \(`)
 	titleSplitRe   = regexp.MustCompile(`(\[|/|\(|\|)`)
+	sizeRestRe     = regexp.MustCompile(`^[0-9]+(?:[.,][0-9]+)?\s*[KMGTP]?i?B$`)
 )
 
 func stripTags(s string) string {
 	s = tagRe.ReplaceAllString(s, " ")
 	s = html.UnescapeString(s)
 	return strings.Join(strings.Fields(s), " ")
+}
+
+func hasClassToken(classes, want string) bool {
+	for _, c := range strings.Fields(classes) {
+		if c == want {
+			return true
+		}
+	}
+	return false
+}
+
+// extractCategory supports both old TorrentPier URLs (tracker.php?f=5) and
+// the newer XenForo-like routes used by UzTracker (/forums/slug.5). The
+// category anchor is a.gen in both variants.
+func extractCategory(row string) string {
+	for _, tag := range anchorTagRe.FindAllString(row, -1) {
+		cm := classAttrRe.FindStringSubmatch(tag)
+		if len(cm) < 2 || !hasClassToken(cm[1], "gen") {
+			continue
+		}
+		hm := hrefAttrRe.FindStringSubmatch(tag)
+		if len(hm) < 2 {
+			continue
+		}
+		if id := categoryIDFromHref(hm[1]); id != "" {
+			return id
+		}
+	}
+	if id := categoryIDFromHref(row); id != "" {
+		return id
+	}
+	if m := categoryRe.FindStringSubmatch(row); len(m) > 1 {
+		return m[1]
+	}
+	return ""
+}
+
+func categoryIDFromHref(raw string) string {
+	if m := categoryRe.FindStringSubmatch(raw); len(m) > 1 {
+		return m[1]
+	}
+	if m := forumPathRe.FindStringSubmatch(raw); len(m) > 1 {
+		return m[1]
+	}
+	return ""
+}
+
+func extractTopicID(rawURL string) string {
+	if m := topicIDRe.FindStringSubmatch(rawURL); len(m) > 1 {
+		return m[1]
+	}
+	path := rawURL
+	if u, err := url.Parse(rawURL); err == nil && u.Path != "" {
+		path = u.Path
+	}
+	if m := threadIDRe.FindStringSubmatch(path); len(m) > 1 {
+		return m[1]
+	}
+	return ""
+}
+
+// extractSize handles both <td><u>4.5 GB</u></td> and the newer UzTracker
+// cell with raw bytes in <u> and the human size in a.tr-dl.
+func extractSize(cell string) string {
+	if m := sizeLinkRe.FindStringSubmatch(cell); len(m) > 1 {
+		if s := stripTags(m[1]); s != "" {
+			return s
+		}
+	}
+	if m := uTagRe.FindStringSubmatch(cell); len(m) > 1 {
+		if s := stripTags(m[1]); s != "" && !isDigits(s) {
+			return s
+		}
+	}
+	s := stripTags(cell)
+	fields := strings.Fields(s)
+	if len(fields) >= 2 && isDigits(fields[0]) {
+		rest := strings.Join(fields[1:], " ")
+		if m := sizeRestRe.FindString(rest); m != "" {
+			return m
+		}
+	}
+	return s
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func resolveURL(host, href string) string {
@@ -513,17 +616,10 @@ func parseRows(body, host string, typesFn func(string) []string) []storage.Torre
 			continue
 		}
 		detailsURL := resolveURL(host, dm[1])
-		id := ""
-		if m := topicIDRe.FindStringSubmatch(detailsURL); len(m) > 1 {
-			id = m[1]
-		}
-		if id == "" {
+		if extractTopicID(detailsURL) == "" {
 			continue
 		}
-		cat := ""
-		if m := categoryRe.FindStringSubmatch(row); len(m) > 1 {
-			cat = m[1]
-		}
+		cat := extractCategory(row)
 		types := typesFn(cat)
 		if len(types) == 0 && cat == "" {
 			if serialHintRe.MatchString(title) {
@@ -538,7 +634,7 @@ func parseRows(body, host string, typesFn func(string) []string) []storage.Torre
 		cells := cellRe.FindAllStringSubmatch(row, -1)
 		sizeName := ""
 		if len(cells) > 5 {
-			sizeName = strings.TrimSpace(stripTags(cells[5][1]))
+			sizeName = extractSize(cells[5][1])
 		}
 		if sizeName == "" {
 			continue
@@ -554,7 +650,7 @@ func parseRows(body, host string, typesFn func(string) []string) []storage.Torre
 		dateRaw := ""
 		if len(cells) > 0 {
 			last := cells[len(cells)-1][1]
-			if m := regexp.MustCompile(`(?is)<u[^>]*>(.*?)</u>`).FindStringSubmatch(last); len(m) > 1 {
+			if m := uTagRe.FindStringSubmatch(last); len(m) > 1 {
 				dateRaw = stripTags(m[1])
 			} else {
 				dateRaw = stripTags(last)
