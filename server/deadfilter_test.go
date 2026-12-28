@@ -171,6 +171,38 @@ func TestHandleTorrentsDeadRowEmptyTriggersLiveSearch(t *testing.T) {
 	waitLiveIdle(t, s)
 }
 
+// A stored magnet that gained trackers after live-search enrichment must be
+// re-probed immediately instead of keeping the old Unknown verdict for five
+// minutes.
+func TestDeadTorrentFilterReprobesWhenMagnetTrackersChange(t *testing.T) {
+	s := &Server{}
+	var calls atomic.Int32
+	s.dead.probe = func(context.Context, string) core.TrackerHealth {
+		calls.Add(1)
+		return core.TrackerDead
+	}
+	hash, _, _ := core.ParseMagnet(deadTestItems()[0]["magnet"].(string))
+	s.dead.mu.Lock()
+	s.dead.entries = map[string]deadTorrentEntry{hash: {
+		dead:      false,
+		nextCheck: time.Now().Add(time.Hour),
+		sig:       "http://old.example/announce",
+	}}
+	s.dead.mu.Unlock()
+
+	items := deadTestItems()
+	if got := s.filterDeadTorrents(items); len(got) != 1 {
+		t.Fatalf("first pass = %d rows, want 1", len(got))
+	}
+	s.Wait()
+	if got := s.filterDeadTorrents(items); len(got) != 0 {
+		t.Fatalf("after re-probe = %d rows, want 0", len(got))
+	}
+	if n := calls.Load(); n != 1 {
+		t.Errorf("probe calls = %d, want 1", n)
+	}
+}
+
 func TestHandleTorrentsFiltersDeadOnNextRequest(t *testing.T) {
 	row := deadTestItems()[0]
 	db := &fakeTorrentsDB{rows: func(storage.TorrentsParams) []storage.TorrentDetails {

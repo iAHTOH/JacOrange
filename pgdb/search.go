@@ -111,6 +111,11 @@ func (db *DB) finishSearch(items []storage.TorrentDetails) []storage.TorrentDeta
 		// (an older row, a record whose magnet carried its own trackers) are
 		// kept as well — the point is that the client sees every tracker.
 		trackers = core.CleanAnnounceList(append(trackers, fromMagnet...))
+		// Старые записи NNM-Club могли сохранить «голый» magnet без tr=
+		// (portal-страница отдаёт только xt). Добавляем штатные трекеры
+		// трекера, чтобы TorrServer и dead-фильтр могли с ними работать.
+		trackers = core.CleanAnnounceList(append(trackers,
+			core.FallbackAnnouncesForTrackers(asString(item["trackerName"]))...))
 		if built := core.BuildMagnet(hexHash, name, trackers, peers); built != "" {
 			item["magnet"] = built
 		}

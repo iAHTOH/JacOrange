@@ -847,6 +847,10 @@ func parsePageHTML(host, cat, htmlBody string, now time.Time) []storage.TorrentD
 		if len(magnet) < 2 {
 			continue
 		}
+		// Inline-магнит портала обычно без tr=; без трекеров TorrServer не
+		// может получить метаданные, а фильтр мёртвых не может проверить
+		// раздачу. Подставляем известные трекеры NNM-Club.
+		magnetRaw := core.WithFallbackAnnounces(magnet[1], trackerName)
 		dateRaw := reFind(mp1Re)
 		createTime := parseCreateTime(dateRaw, "02.01.2006 15:04:05")
 		urlPath := reFind(mp2Re)
@@ -879,7 +883,7 @@ func parsePageHTML(host, cat, htmlBody string, now time.Time) []storage.TorrentD
 			Sid:          sid,
 			Pir:          pir,
 			SizeName:     sizeName,
-			Magnet:       magnet[1],
+			Magnet:       magnetRaw,
 			CreateTime:   createTime.UTC().Format(time.RFC3339Nano),
 			UpdateTime:   now.UTC().Format(time.RFC3339Nano),
 			Name:         name,

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +33,10 @@ var deadTorrentProbeSlots = make(chan struct{}, 4)
 type deadTorrentEntry struct {
 	dead      bool
 	nextCheck time.Time
+	// sig — отпечаток списка трекеров магнита на момент проверки. Live-поиск
+	// может дозаполнить голый magnet трекерами — тогда старый вердикт
+	// (особенно Unknown для магнита без tr=) больше не актуален.
+	sig string
 }
 
 // deadTorrentState хранит вердикты по info-hash только в памяти. В БД ничего
@@ -48,6 +53,7 @@ type deadProbeTask struct {
 	hash   string
 	magnet string
 	title  string
+	sig    string
 }
 
 // filterDeadTorrents возвращает строки, которые можно отдавать Lampa, и
@@ -73,30 +79,32 @@ func (s *Server) filterDeadTorrents(items []storage.TorrentDetails) []storage.To
 	}
 	for _, item := range items {
 		magnet := asString(item["magnet"])
-		hash, _, _ := core.ParseMagnet(magnet)
+		hash, _, trackers := core.ParseMagnet(magnet)
 		if hash == "" {
 			out = append(out, item)
 			continue
 		}
+		sig := strings.Join(trackers, "\x00")
 		entry, seen := s.dead.entries[hash]
+		sigChanged := seen && entry.sig != sig
 		if seen && entry.dead {
 			// Скрытую строку не показываем и во время перепроверки: если
 			// торрент оживёт, она вернётся только после ответа TrackerAlive.
-			if now.Before(entry.nextCheck) {
+			if !sigChanged && now.Before(entry.nextCheck) {
 				continue
 			}
 			if _, busy := s.dead.inflight[hash]; !busy && len(tasks) < deadTorrentProbesPerReq {
 				s.dead.inflight[hash] = struct{}{}
-				tasks = append(tasks, deadProbeTask{hash: hash, magnet: magnet, title: asString(item["title"])})
+				tasks = append(tasks, deadProbeTask{hash: hash, magnet: magnet, title: asString(item["title"]), sig: sig})
 			}
 			continue
 		}
 		out = append(out, item)
-		due := !seen || !now.Before(entry.nextCheck)
+		due := !seen || sigChanged || !now.Before(entry.nextCheck)
 		if due {
 			if _, busy := s.dead.inflight[hash]; !busy && len(tasks) < deadTorrentProbesPerReq {
 				s.dead.inflight[hash] = struct{}{}
-				tasks = append(tasks, deadProbeTask{hash: hash, magnet: magnet, title: asString(item["title"])})
+				tasks = append(tasks, deadProbeTask{hash: hash, magnet: magnet, title: asString(item["title"]), sig: sig})
 			}
 		}
 	}
@@ -156,7 +164,7 @@ func (s *Server) scheduleDeadProbe(task deadProbeTask) {
 			// временный сбой трекера возвращал бы мёртвую строку в выдачу.
 			dead = prev.dead
 		}
-		s.dead.entries[task.hash] = deadTorrentEntry{dead: dead, nextCheck: time.Now().Add(ttl)}
+		s.dead.entries[task.hash] = deadTorrentEntry{dead: dead, nextCheck: time.Now().Add(ttl), sig: task.sig}
 		s.dead.mu.Unlock()
 
 		switch {
