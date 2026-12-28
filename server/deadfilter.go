@@ -141,7 +141,9 @@ func (s *Server) scheduleDeadProbe(task deadProbeTask) {
 		probe := s.dead.probe
 		s.dead.mu.Unlock()
 		if probe == nil {
-			probe = core.ProbeTrackerHealth
+			probe = func(ctx context.Context, magnet string) core.TrackerHealth {
+				return core.ProbeTrackerHealth(ctx, s.deadProbeMagnet(ctx, magnet))
+			}
 		}
 		ctx, cancel := context.WithTimeout(base, deadTorrentProbeTimeout)
 		verdict := probe(ctx, task.magnet)

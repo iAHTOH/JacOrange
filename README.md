@@ -437,6 +437,15 @@ How it behaves:
    there is no full scan. A UDP tracker or an unknown answer (Cloudflare,
    passkey, network error) keeps the row visible.
 
+9. **UzTracker and its passkey for Lampa.** Magnets served to Lampa get a local
+   JacOrange announce proxy (`/tracker/uztracker/announce`). TorrServer
+   announces to it, and JacOrange fills in the UzTracker passkey from the raw
+   database record and forwards the announce to the tracker. The passkey never
+   appears in a magnet or API response, and the proxy accepts only
+   local/private addresses. The dead-torrent filter also uses that passkey
+   internally when checking UzTracker. Torznab/Prowlarr and `/sync` keep
+   getting cleaned magnets.
+
 Per-tracker budget: the search page is one request, and up to
 `liveSearchRows` (4–12) results are stored per lookup — the rest the sweep will
 pick up.

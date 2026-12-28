@@ -338,6 +338,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/version", s.handleVersion)
 	mux.HandleFunc("/lastupdatedb", s.handleLastUpdateDB)
 	mux.HandleFunc("/api/v1.0/conf", s.handleConf)
+	mux.HandleFunc(uzTrackerAnnouncePath, s.handleUzTrackerAnnounce)
 	mux.HandleFunc("/api/v1.0/torrents", s.handleTorrents)
 	mux.HandleFunc("/api/v1.0/qualitys", s.handleQualitys)
 	mux.HandleFunc("/api/v2.0/indexers/", s.handleJackett)
@@ -627,7 +628,7 @@ func (s *Server) handleJackett(w http.ResponseWriter, r *http.Request) {
 		writeCanonicalJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "jacred": true, "Results": []any{}})
 		return
 	}
-	items := res.Results
+	items := s.lampaItems(r, res.Results)
 	data := writeCanonicalJSONCached(w, http.StatusOK, map[string]any{"Results": s.buildResults(items, res.RqNum), "jacred": true})
 	if data != nil && !live {
 		s.cache.Set(cacheKey, data)
@@ -759,7 +760,7 @@ func (s *Server) handleTorrents(w http.ResponseWriter, r *http.Request) {
 			"updateTime":   i["updateTime"],
 			"sid":          i["sid"],
 			"pir":          i["pir"],
-			"magnet":       i["magnet"],
+			"magnet":       s.lampaMagnet(r, i),
 			"name":         i["name"],
 			"originalname": i["originalname"],
 			"relased":      i["relased"],
@@ -2177,6 +2178,10 @@ func isPathWhitelisted(path string) bool {
 		return true
 	}
 	// The documentation page fetches its text from these two.
+	if strings.HasPrefix(path, "/tracker/") {
+		// Announce-proxy TorrServer: handler itself accepts only local/private IPs.
+		return true
+	}
 	return strings.HasPrefix(path, "/sync/") || strings.HasPrefix(path, "/api/v1.0/docs")
 }
 func firstQueryURL(v url.Values, keys ...string) string {

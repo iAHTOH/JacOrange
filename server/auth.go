@@ -201,7 +201,7 @@ func authPublicPath(path string) bool {
 	}
 	for _, prefix := range []string{
 		"/api/v1/", "/api/v2.0/", "/torznab/", "/sync/", "/cron/", "/jsondb/",
-		"/assets/", "/img/",
+		"/tracker/", "/assets/", "/img/",
 		// /dev/* и /debug/* пускает только middleware по локальному адресу,
 		// логин для них не нужен — иначе локальные скрипты сломались бы.
 		"/dev/", "/debug/",
