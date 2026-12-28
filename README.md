@@ -397,7 +397,7 @@ livesearch:
   enable: true                 # false (default) = the index is the only answer, as before
   timeout_ms: 8000             # client wait budget, ms; background work has a separate budget
   cache_seconds: 600           # window between background refreshes of one query; 0 disables the memo
-  trackers: ["rutracker", "rutrackerru", "nnmclub", "kinozal", "bitru", "uztracker"]   # empty = all that support it
+  # trackers: []               # omit/empty = every tracker that supports live search; a non-empty list is an allowlist
 ```
 
 How it behaves:

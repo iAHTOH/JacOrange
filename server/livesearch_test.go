@@ -197,6 +197,20 @@ func TestLiveSearchRegistersBitru(t *testing.T) {
 	}
 }
 
+func TestLiveSearchEmptyTrackersMeansAllSupported(t *testing.T) {
+	s := &Server{}
+	got := s.configuredLiveTrackers(nil)
+	want := s.liveSearchTrackers()
+	if len(got) != len(want) {
+		t.Fatalf("configuredLiveTrackers(nil) = %v, want all supported %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("configuredLiveTrackers(nil) = %v, want %v", got, want)
+		}
+	}
+}
+
 func TestLiveSearchIgnoresEmptyQuery(t *testing.T) {
 	f := &fakeQuick{}
 	s := liveServer(app.LiveSearchSettings{Enable: true, TimeoutMs: 100, CacheSeconds: 600},

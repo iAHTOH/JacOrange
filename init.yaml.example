@@ -714,8 +714,9 @@ SubsPlease:
 # timeout_ms is the synchronous wait budget; a background lookup may run up to
 # twice as long on its own context. cache_seconds memoises one lookup per query
 # (the refresh interval on the next request); 0 disables the memo.
-# trackers: empty = every tracker that supports on-demand search
-# (rutracker, kinozal, nnmclub, bitru).
+# trackers: omit the key (or set empty) = every tracker that supports on-demand
+# search (rutracker, rutrackerru, nnmclub, kinozal, bitru, uztracker). A
+# non-empty list is an explicit allowlist and will hide trackers added later.
 #
 # Trackers with a daily account quota (kinozal details views, bitru downloads)
 # share a daily ledger in PostgreSQL (`tracker_quotas`): background sweeps stop
@@ -736,7 +737,7 @@ livesearch:
   enable: true
   timeout_ms: 8000
   cache_seconds: 600
-  trackers: ["rutracker", "rutrackerru", "nnmclub", "kinozal", "bitru", "uztracker"]
+  # trackers: []   # omit to use every tracker that supports on-demand search
 
 # ── Proxy ─────────────────────────────────────────────────────────────────────
 # Route specific tracker requests through a proxy.
