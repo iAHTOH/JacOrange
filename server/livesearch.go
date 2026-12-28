@@ -423,16 +423,27 @@ func (s *Server) waitLiveSearchRows(ctx context.Context, run *liveSearchRun, bud
 func (s *Server) runLiveSearch(key string, queries []string, run *liveSearchRun) {
 	cfg := s.GetConfig()
 	trackers := s.configuredLiveTrackers(cfg.LiveSearch.Trackers)
-	// The trackers get a budget of their own, double the caller's: the caller
-	// stops waiting at its budget, but the fetches that are already in flight
-	// finish and save, so the next request for the same title is a DB hit.
+	// Клиент ждёт только свой лимит. Фоновому поиску оставляем время на
+	// решатель и получение magnet: иначе ответ Byparr за 90 с теряется
+	// при клиентском лимите 30 с и каждом повторном запросе всё начинается заново.
 	timeout := time.Duration(cfg.LiveSearch.TimeoutMs) * time.Millisecond
 	if timeout <= 0 {
 		timeout = time.Duration(app.DefaultLiveSearchTimeoutMs) * time.Millisecond
 	}
+	timeout *= 2
+	if cfg.FlareSolverr.Enable {
+		solveMs := cfg.FlareSolverr.MaxTimeout
+		if solveMs <= 0 {
+			solveMs = app.DefaultFlareSolverrMaxTimeout
+		}
+		// Два этапа: поисковая страница и загрузка карточек/торрентов.
+		// Запас на HTTP соответствует таймауту решателя в core.
+		solveTimeout := time.Duration(solveMs)*time.Millisecond + 20*time.Second
+		timeout = max(timeout, 2*solveTimeout)
+	}
 	// Derive from the server lifecycle context, not the request: the run must
 	// outlive the client that started it, but stop when the process shuts down.
-	lctx, cancel := context.WithTimeout(s.baseContext(), timeout*2)
+	lctx, cancel := context.WithTimeout(s.baseContext(), timeout)
 
 	var added atomic.Int32
 	var wg sync.WaitGroup

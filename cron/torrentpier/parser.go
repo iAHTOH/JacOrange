@@ -29,6 +29,7 @@ import (
 const browserUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
 
 const liveSearchRows = 20
+const rateLimitHoldOff = 5 * time.Minute
 
 // Options describes one TorrentPier II tracker.
 type Options struct {
@@ -63,6 +64,8 @@ type Parser struct {
 	cookieMu sync.Mutex
 	cookie   string
 	cookieT  time.Time
+	// Обход и live-поиск разделяют окно ожидания после отказа трекера.
+	requestGate core.RateGate
 }
 
 func New(opts Options, cfg app.Config, db storage.Store, dataDir string) *Parser {
@@ -305,6 +308,9 @@ func looksLikeLoginForm(body string) bool {
 }
 
 func (p *Parser) fetchBytes(ctx context.Context, rawURL string) ([]byte, error) {
+	if err := p.requestGate.Err(p.opts.Name); err != nil {
+		return nil, err
+	}
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt == 0 {
@@ -322,6 +328,12 @@ func (p *Parser) fetchBytes(ctx context.Context, rawURL string) ([]byte, error) 
 		if err != nil {
 			lastErr = err
 			return nil, fmt.Errorf("%s: fetch %s: %w", p.opts.Name, rawURL, err)
+		}
+		if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
+			if p.requestGate.Block(rateLimitHoldOff, "HTTP "+strconv.Itoa(status)) {
+				log.Printf("%s: HTTP %d — запросы приостановлены на %s", p.opts.Name, status, rateLimitHoldOff)
+			}
+			return nil, p.requestGate.Err(p.opts.Name)
 		}
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
 			lastErr = core.ErrNotAuthorized
@@ -815,7 +827,7 @@ func (p *Parser) saveTorrents(ctx context.Context, items []storage.TorrentDetail
 			return added, updated, skipped, failed, err
 		}
 	}
-	return added, updated, skipped, failed, nil
+	return added, updated, skipped, failed, p.requestGate.Err(p.opts.Name)
 }
 
 func (p *Parser) Parse(ctx context.Context, page int) (ParseResult, error) {
@@ -887,7 +899,7 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 	}
 	added, updated, skipped, failed, err := p.saveTorrents(ctx, items)
 	if err != nil {
-		return 0, err
+		return added + updated, err
 	}
 	if added+updated == 0 {
 		log.Printf("%s: quicksearch query=%q rows=%d added=%d updated=%d skipped=%d failed=%d", p.opts.Name, query, len(items), added, updated, skipped, failed)

@@ -675,6 +675,59 @@ func TestHandleTorrentsEmptyWaitsForLiveSearch(t *testing.T) {
 	waitLiveIdle(t, s)
 }
 
+func TestLiveSearchKeepsSlowSolverResultsAfterClientBudget(t *testing.T) {
+	fresh := storage.TorrentDetails{
+		"title": "Ход королевы (2020) WEB-DL", "name": "Ход королевы",
+		"url": "u1", "trackerName": "rutracker",
+	}
+	var refreshed atomic.Bool
+	tracker := funcQuick(func(ctx context.Context, _ string) (int, error) {
+		select {
+		case <-time.After(150 * time.Millisecond):
+			refreshed.Store(true)
+			return 1, nil
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	})
+	s := &Server{
+		Config: app.Config{
+			LiveSearch:   app.LiveSearchSettings{Enable: true, TimeoutMs: 20, CacheSeconds: 600},
+			FlareSolverr: app.FlareSolverrSettings{Enable: true, MaxTimeout: 1000},
+		},
+		DB: &fakeTorrentsDB{rows: func(storage.TorrentsParams) []storage.TorrentDetails {
+			if refreshed.Load() {
+				return []storage.TorrentDetails{fresh}
+			}
+			return nil
+		}},
+		liveOverride: map[string]quickSearcher{"rutracker": tracker},
+	}
+	path := "/api/v1.0/torrents?search=" + url.QueryEscape("Ход королевы")
+	first := httptest.NewRecorder()
+	started := time.Now()
+	s.handleTorrents(first, httptest.NewRequest(http.MethodGet, path, nil))
+	if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
+		t.Fatalf("клиент ждал медленный обход вместо своего лимита: %s", elapsed)
+	}
+	if first.Body.String() != "[]" {
+		t.Fatalf("первый ответ до окончания обхода: %s", first.Body.String())
+	}
+	waitLiveIdle(t, s)
+	if !refreshed.Load() {
+		t.Fatal("фоновый поиск отменён раньше установленного таймаута решателя")
+	}
+	second := httptest.NewRecorder()
+	s.handleTorrents(second, httptest.NewRequest(http.MethodGet, path, nil))
+	var rows []map[string]any
+	if err := json.Unmarshal(second.Body.Bytes(), &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0]["title"] != fresh["title"] {
+		t.Fatalf("повторный запрос не увидел результат фонового поиска: %s", second.Body.String())
+	}
+}
+
 // A manual refresh of an empty result must actually ask the trackers even
 // when a recent run recorded rows or an empty answer: the cache window exists
 // for warm results, not for turning a refresh into an instant [].

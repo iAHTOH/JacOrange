@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"jacorange/app"
 	"jacorange/core"
@@ -734,7 +735,7 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]storage
 	if err != nil {
 		return nil, err
 	}
-	htmlBody := core.DecodeCP1251(data)
+	htmlBody := decodeNNMHTML(data)
 
 	// Neither of these may return (nil, nil). An empty page reads as "this
 	// page holds nothing" to every caller, so parsealltask settled it as
@@ -794,7 +795,7 @@ func (p *Parser) recoverFromGuestPage(ctx context.Context, rawURL, cat string, p
 		log.Printf("nnmclub: re-fetch of cat=%s page=%d failed (status=%d err=%v) — parsing the guest page", cat, page, status, err)
 		return guestBody
 	}
-	body := core.DecodeCP1251(data)
+	body := decodeNNMHTML(data)
 	if !strings.Contains(body, validMarker) || p.loggedOut(body) {
 		log.Printf("nnmclub: cat=%s page=%d still served to a guest after a fresh login — parsing it anyway", cat, page)
 		return guestBody
@@ -813,7 +814,7 @@ func (p *Parser) fetchCategoryRoot(ctx context.Context, cat string) (string, err
 	if err != nil {
 		return "", err
 	}
-	htmlBody := core.DecodeCP1251(data)
+	htmlBody := decodeNNMHTML(data)
 	if status < 200 || status >= 300 {
 		return "", fmt.Errorf("nnmclub status %d", status)
 	}
@@ -1144,6 +1145,15 @@ func asString(v any) string { return convert.String(v) }
 // the rest of the parser, which uses core.DecodeCP1251 on raw bytes.
 func flareBodyToCP1251(body string) string { return body }
 
+// decodeNNMHTML сохраняет уже декодированный UTF-8 от Byparr (браузер
+// сериализует DOM в Unicode) и декодирует Windows-1251 обычного HTTP-ответа.
+func decodeNNMHTML(data []byte) string {
+	if utf8.Valid(data) {
+		return string(data)
+	}
+	return core.DecodeCP1251(data)
+}
+
 var hiddenInputRe = regexp.MustCompile(`(?is)<input\b[^>]*\btype\s*=\s*["']hidden["'][^>]*>`)
 var hiddenAttrRe = regexp.MustCompile(`(?is)\b(name|value)\s*=\s*["']([^"']*)["']`)
 
@@ -1337,14 +1347,14 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 	if c := p.cookie(); c != "" {
 		ts.Cookie = c
 	}
-	data, status, err := p.Fetcher.Download(rawURL, ts)
+	data, status, err := p.Fetcher.DownloadContext(ctx, rawURL, ts)
 	if err != nil {
 		return 0, err
 	}
 	if status < 200 || status >= 300 {
 		return 0, fmt.Errorf("nnmclub: search answered HTTP %d", status)
 	}
-	htmlBody := core.DecodeCP1251(data)
+	htmlBody := decodeNNMHTML(data)
 	items := parseSearchHTML(strings.TrimRight(p.config().NNMClub.Host, "/"), htmlBody, time.Now().UTC())
 	if len(items) == 0 {
 		return 0, nil

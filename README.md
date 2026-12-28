@@ -384,7 +384,7 @@ and the client waits up to `timeout_ms`.
 ```yaml
 livesearch:
   enable: true                 # false (default) = the index is the only answer, as before
-  timeout_ms: 8000             # sync wait budget for Torznab/Prowlarr, ms; background up to 2×
+  timeout_ms: 8000             # client wait budget, ms; background work has a separate budget
   cache_seconds: 600           # window between background refreshes of one query; 0 disables the memo
   trackers: ["rutracker", "kinozal", "nnmclub"]   # empty = all that support it
 ```
@@ -412,8 +412,9 @@ How it behaves:
    milliseconds of each other, and each of them would otherwise walk into the
    trackers again.
 5. The background lookup stores rows as each tracker answers; still-running
-   fetches finish (up to `2 × timeout_ms`), so the next request for that title
-   reads an updated index.
+   fetches finish (up to `2 × timeout_ms`, or at least
+   `2 × (flaresolverr.max_timeout + 20s)` when the solver is enabled), so the
+   next request for that title reads an updated index.
 6. Trackers that need a magnet read off the topic/details page fetch those in
    parallel. kinozal's details pages are limited to ~200 views a day by account
    rank — including it means client traffic spends that quota before the sweep
