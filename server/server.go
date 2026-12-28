@@ -339,6 +339,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1.0/conf", s.handleConf)
 	mux.HandleFunc("/api/v1.0/trackers", s.handleTrackersAPI)
 	mux.HandleFunc(uzTrackerAnnouncePath, s.handleUzTrackerAnnounce)
+	mux.HandleFunc(nnmclubAnnouncePath, s.handleNNMClubAnnounce)
 	mux.HandleFunc("/api/v1.0/torrents", s.handleTorrents)
 	mux.HandleFunc("/api/v1.0/qualitys", s.handleQualitys)
 	mux.HandleFunc("/api/v2.0/indexers", s.handleJackett)

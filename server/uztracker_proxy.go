@@ -149,30 +149,33 @@ func (s *Server) handleUzTrackerAnnounce(w http.ResponseWriter, r *http.Request)
 	}
 }
 
-// lampaMagnet appends the local UzTracker announce proxy to a Lampa-facing
-// magnet so TorrServer can get peers without ever seeing the account passkey.
-// Other endpoints keep the clean public magnet as before.
+// lampaMagnet appends the local announce proxy to a Lampa-facing magnet so
+// TorrServer can get peers without ever seeing the account passkey. Other
+// endpoints keep the clean public magnet as before.
 func (s *Server) lampaMagnet(r *http.Request, item storage.TorrentDetails) string {
 	magnet := strings.TrimSpace(asString(item["magnet"]))
 	if magnet == "" {
-		return magnet
-	}
-	if !trackerNameHas(asString(item["trackerName"]), "uztracker") &&
-		!trackerNameHas(asString(item["tracker"]), "uztracker") {
-		return magnet
-	}
-	if strings.TrimSpace(s.GetConfig().UzTracker.Host) == "" {
 		return magnet
 	}
 	base := strings.TrimRight(requestBaseURL(r), "/")
 	if base == "" {
 		return magnet
 	}
-	proxy := base + uzTrackerAnnouncePath
-	if strings.Contains(magnet, url.QueryEscape(proxy)) || strings.Contains(magnet, proxy) {
-		return magnet
+	addProxy := func(path string) {
+		proxy := base + path
+		if strings.Contains(magnet, url.QueryEscape(proxy)) || strings.Contains(magnet, proxy) {
+			return
+		}
+		magnet += "&tr=" + url.QueryEscape(proxy)
 	}
-	return magnet + "&tr=" + url.QueryEscape(proxy)
+	trackerNames := asString(item["trackerName"]) + "," + asString(item["tracker"])
+	if trackerNameHas(trackerNames, "uztracker") && strings.TrimSpace(s.GetConfig().UzTracker.Host) != "" {
+		addProxy(uzTrackerAnnouncePath)
+	}
+	if trackerNameHas(trackerNames, "nnmclub") && s.nnmclubPasskey() != "" {
+		addProxy(nnmclubAnnouncePath)
+	}
+	return magnet
 }
 
 // lampaItems returns a copy of items with Lampa-facing magnets enriched with
@@ -195,44 +198,69 @@ func (s *Server) lampaItems(r *http.Request, items []storage.TorrentDetails) []s
 	return out
 }
 
-// deadProbeMagnet swaps a cleaned UzTracker announce in the dead-filter probe
-// with the raw stored one carrying the passkey, so UzTracker health is checked
+// deadProbeMagnet swaps cleaned private-tracker announces in the dead-filter
+// probe with the raw ones carrying the passkey, so tracker health is checked
 // accurately inside JacOrange while the client still gets no passkey.
 func (s *Server) deadProbeMagnet(ctx context.Context, magnet string) string {
-	domain := core.DomainFromHost(s.GetConfig().UzTracker.Host)
-	if domain == "" {
-		return magnet
-	}
 	hexHash, name, trackers := core.ParseMagnet(magnet)
-	hash, ok := core.DecodeBTIH(hexHash)
-	if !ok {
+	if hexHash == "" || len(trackers) == 0 {
 		return magnet
 	}
-	hasUz := false
-	for _, tr := range trackers {
-		host := core.AnnounceHost(tr)
-		if host == domain || strings.HasSuffix(host, "."+domain) {
-			hasUz = true
-			break
+	changed := false
+
+	if domain := core.DomainFromHost(s.GetConfig().UzTracker.Host); domain != "" {
+		if hash, ok := core.DecodeBTIH(hexHash); ok {
+			hasUz := false
+			for _, tr := range trackers {
+				host := core.AnnounceHost(tr)
+				if host == domain || strings.HasSuffix(host, "."+domain) {
+					hasUz = true
+					break
+				}
+			}
+			if hasUz {
+				if raw, found := s.findRawUzTrackerAnnounce(ctx, hash); found {
+					kept := make([]string, 0, len(trackers)+1)
+					for _, tr := range trackers {
+						host := core.AnnounceHost(tr)
+						if host == domain || strings.HasSuffix(host, "."+domain) {
+							continue
+						}
+						kept = append(kept, tr)
+					}
+					trackers = append(kept, raw)
+					changed = true
+				}
+			}
 		}
 	}
-	if !hasUz {
-		return magnet
-	}
-	raw, found := s.findRawUzTrackerAnnounce(ctx, hash)
-	if !found {
-		return magnet
-	}
-	kept := make([]string, 0, len(trackers)+1)
-	for _, tr := range trackers {
-		host := core.AnnounceHost(tr)
-		if host == domain || strings.HasSuffix(host, "."+domain) {
-			continue
+
+	if pass := s.nnmclubPasskey(); pass != "" {
+		hasNNM := false
+		for _, tr := range trackers {
+			if isNNMClubHost(core.AnnounceHost(tr)) {
+				hasNNM = true
+				break
+			}
 		}
-		kept = append(kept, tr)
+		if hasNNM {
+			raw := strings.TrimRight(nnmclubAnnounceBase, "/") + "/" + url.PathEscape(pass) + "/announce"
+			kept := make([]string, 0, len(trackers)+1)
+			for _, tr := range trackers {
+				if isNNMClubHost(core.AnnounceHost(tr)) {
+					continue
+				}
+				kept = append(kept, tr)
+			}
+			trackers = append(kept, raw)
+			changed = true
+		}
 	}
-	kept = append(kept, raw)
-	if built := core.BuildMagnet(hexHash, name, kept, nil); built != "" {
+
+	if !changed {
+		return magnet
+	}
+	if built := core.BuildMagnet(hexHash, name, trackers, nil); built != "" {
 		return built
 	}
 	return magnet
