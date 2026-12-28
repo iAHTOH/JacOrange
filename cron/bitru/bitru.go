@@ -1,11 +1,14 @@
 package bitru
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"html"
 	"log"
+	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -23,6 +26,18 @@ import (
 )
 
 const trackerName = "bitru"
+
+const bitruDownloadAttempts = 3
+
+var (
+	// Bitru answers rapid download.php requests with HTTP 404 and the page
+	// "Чуть помедленнее!". Three seconds between requests passes consistently.
+	// Variables so tests can disable the sleeps.
+	bitruRequestGap     = 3 * time.Second
+	bitruRateLimitRetry = 3 * time.Second
+)
+
+var errBitruRateLimited = errors.New("bitru rate limited")
 
 var (
 	rowSplitRe       = regexp.MustCompile(`(?i)<div class="b-title"`)
@@ -94,11 +109,30 @@ type Parser struct {
 	tasks       map[string][]Task
 	rateMu      sync.Mutex
 	lastRequest time.Time
+	loginMu     sync.Mutex
+	gate        *core.LoginGate
+	cookieMu    sync.Mutex
+	cookie      string
+	cookieT     time.Time
+	domain      string
 }
 
 func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
-	p := &Parser{Config: cfg, DB: db, DataDir: dataDir, Fetcher: core.NewFetcher(cfg), tasks: map[string][]Task{}}
+	p := &Parser{
+		Config:  cfg,
+		DB:      db,
+		DataDir: dataDir,
+		Fetcher: core.NewFetcher(cfg),
+		tasks:   map[string][]Task{},
+		gate:    core.NewLoginGate(trackerName),
+		domain:  core.DomainFromHost(cfg.Bitru.Host),
+	}
 	_ = p.loadTasks()
+	if saved, savedT := core.DefaultSessionStore().LoadAuth(p.domain); saved != "" {
+		p.cookie = saved
+		p.cookieT = savedT
+		log.Printf("bitru: loaded saved cookie from disk (age=%s)", time.Since(savedT).Round(time.Second))
+	}
 	return p
 }
 
@@ -376,8 +410,9 @@ func (p *Parser) ParseAllTask(ctx context.Context, force bool) (string, error) {
 				// made itself never reached the network, so it is no evidence
 				// that the page is broken and must not spend the cycle's
 				// failure budget. bitru produced zero records across the whole
-				// night of 2026-11-15/16 on exactly this path.
-				if !errors.Is(err, core.ErrFlareCooldown) {
+				// night of 2026-11-15/16 on exactly this path. A rejected login
+				// is likewise not this page's fault.
+				if !errors.Is(err, core.ErrFlareCooldown) && !errors.Is(err, core.ErrNotAuthorized) {
 					p.settle(cycle, cat, task.Page, false)
 				}
 				errs++
@@ -736,20 +771,145 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDet
 	return added, updated, skipped, failed, nil
 }
 
-// rateWait enforces max 4 requests/sec (250ms between requests) to avoid 429/ban
+func (p *Parser) getCookie() string {
+	p.cookieMu.Lock()
+	defer p.cookieMu.Unlock()
+	return p.cookie
+}
+
+func (p *Parser) settings() app.TrackerSettings {
+	s := p.config().Bitru
+	if c := p.getCookie(); c != "" {
+		s.Cookie = core.MergeCookieStrings(s.Cookie, c)
+	}
+	return s
+}
+
+func cookieValue(cookies, name string) string {
+	for _, part := range strings.Split(cookies, ";") {
+		part = strings.TrimSpace(part)
+		k, v, ok := strings.Cut(part, "=")
+		if ok && strings.TrimSpace(k) == name {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func hasBitruAuth(cookies string) bool {
+	uid := cookieValue(cookies, "uid")
+	return uid != "" && uid != "0" && cookieValue(cookies, "pass") != ""
+}
+
+func setCookiesFromHeaders(headers http.Header) string {
+	parts := make([]string, 0, len(headers.Values("Set-Cookie")))
+	for _, line := range headers.Values("Set-Cookie") {
+		if kv := strings.SplitN(line, ";", 2)[0]; strings.TrimSpace(kv) != "" {
+			parts = append(parts, strings.TrimSpace(kv))
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+func (p *Parser) invalidateCookie() {
+	p.cookieMu.Lock()
+	p.cookie = ""
+	p.cookieT = time.Time{}
+	p.cookieMu.Unlock()
+	_ = core.DefaultSessionStore().DeleteAuth(p.domain)
+}
+
+func (p *Parser) ensureLogin(ctx context.Context) error {
+	login := p.config().Bitru.Login
+	if strings.TrimSpace(login.U) == "" || strings.TrimSpace(login.P) == "" {
+		return nil
+	}
+	p.loginMu.Lock()
+	defer p.loginMu.Unlock()
+	if hasBitruAuth(p.settings().Cookie) {
+		return nil
+	}
+	if p.gate != nil {
+		if err := p.gate.HoldOff(); err != nil {
+			return err
+		}
+	}
+	err := p.takeLoginLocked(ctx)
+	if p.gate != nil {
+		err = p.gate.Note(err)
+	}
+	return err
+}
+
+func (p *Parser) takeLoginLocked(ctx context.Context) error {
+	host := strings.TrimRight(strings.TrimSpace(p.config().Bitru.Host), "/")
+	login := p.config().Bitru.Login
+	if host == "" || strings.TrimSpace(login.U) == "" || strings.TrimSpace(login.P) == "" {
+		return fmt.Errorf("bitru: login is not configured: %w", core.ErrNotAuthorized)
+	}
+	loginURL := host + "/takelogin.php"
+	tracker := p.config().Bitru
+	cookie := strings.TrimSpace(tracker.Cookie)
+	if fc, _ := p.Fetcher.GetFlareCookiesContext(ctx, loginURL); fc != "" {
+		cookie = core.MergeCookieStrings(cookie, fc)
+	}
+	tracker.Cookie = cookie
+	form := url.Values{
+		"login":    {login.U},
+		"password": {login.P},
+		"remember": {"1"},
+	}
+	res, err := p.Fetcher.Do(loginURL, tracker, core.FetchOptions{
+		Context:     ctx,
+		Method:      http.MethodPost,
+		Body:        []byte(form.Encode()),
+		ContentType: "application/x-www-form-urlencoded",
+		NoRedirect:  true,
+		ExtraHeaders: map[string]string{
+			"Referer": host + "/",
+			"Origin":  host,
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("bitru: login: %w", err)
+	}
+	fresh := setCookiesFromHeaders(res.Header)
+	if !hasBitruAuth(fresh) {
+		return fmt.Errorf("bitru: login rejected (status %d, cookies [%s]): %w", res.StatusCode, core.CookieNames(fresh), core.ErrNotAuthorized)
+	}
+	merged := core.MergeCookieStrings(cookie, fresh)
+	p.cookieMu.Lock()
+	p.cookie = merged
+	p.cookieT = time.Now()
+	p.cookieMu.Unlock()
+	if err := core.DefaultSessionStore().SaveAuth(p.domain, merged); err != nil {
+		log.Printf("bitru: save session cookie: %v", err)
+	}
+	log.Printf("bitru: login OK, cookies=[%s]", core.CookieNames(merged))
+	return nil
+}
+
+// rateWait keeps download.php under bitru's own "Чуть помедленнее!" limit.
 func (p *Parser) rateWait() {
 	p.rateMu.Lock()
 	defer p.rateMu.Unlock()
 	since := time.Since(p.lastRequest)
-	if since < 500*time.Millisecond {
-		time.Sleep(500*time.Millisecond - since)
+	if since < bitruRequestGap {
+		time.Sleep(bitruRequestGap - since)
 	}
 	p.lastRequest = time.Now()
+}
+
+func isBitruSlowPage(data []byte) bool {
+	return bytes.Contains(data, []byte("Чуть помедленнее"))
 }
 
 func (p *Parser) fetchBrowse(ctx context.Context, cat string, page int) (string, error) {
 	if p.Fetcher == nil {
 		return "", fmt.Errorf("bitru: Fetcher not initialized")
+	}
+	if err := p.ensureLogin(ctx); err != nil {
+		return "", err
 	}
 	if page <= 0 {
 		page = 1
@@ -757,7 +917,7 @@ func (p *Parser) fetchBrowse(ctx context.Context, cat string, page int) (string,
 	urlv := strings.TrimRight(p.config().Bitru.Host, "/") + "/browse.php?tmp=" + cat + "&page=" + strconv.Itoa(page)
 	for attempt := 0; attempt < 2; attempt++ {
 		p.rateWait()
-		body, status, err := p.Fetcher.GetString(urlv, p.config().Bitru)
+		body, status, err := p.Fetcher.GetStringContext(ctx, urlv, p.settings())
 		if err != nil {
 			return "", err
 		}
@@ -820,15 +980,39 @@ func (p *Parser) download(ctx context.Context, rawURL, referer string) ([]byte, 
 	if p.Fetcher == nil {
 		return nil, fmt.Errorf("bitru: Fetcher not initialized")
 	}
-	p.rateWait()
-	data, status, err := p.Fetcher.Download(rawURL, p.config().Bitru)
-	if err != nil {
-		return nil, err
+	tracker := p.settings()
+	for attempt := 0; attempt < bitruDownloadAttempts; attempt++ {
+		p.rateWait()
+		res, err := p.Fetcher.Do(rawURL, tracker, core.FetchOptions{
+			Context:      ctx,
+			Method:       http.MethodGet,
+			ExtraHeaders: map[string]string{"Referer": referer},
+		})
+		if err != nil {
+			return nil, err
+		}
+		if res.StatusCode == http.StatusTooManyRequests || isBitruSlowPage(res.Body) {
+			if attempt+1 < bitruDownloadAttempts {
+				wait := bitruRateLimitRetry * time.Duration(attempt+1)
+				log.Printf("bitru: download throttled status=%d url=%s — retrying in %s", res.StatusCode, rawURL, wait)
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(wait):
+				}
+				continue
+			}
+			return nil, fmt.Errorf("download %s: %w", rawURL, errBitruRateLimited)
+		}
+		if res.StatusCode < 200 || res.StatusCode >= 300 {
+			return nil, fmt.Errorf("download status %d", res.StatusCode)
+		}
+		if len(res.Body) == 0 || res.Body[0] != 'd' {
+			return nil, fmt.Errorf("download %s: expected .torrent, got %d bytes", rawURL, len(res.Body))
+		}
+		return res.Body, nil
 	}
-	if status < 200 || status >= 300 {
-		return nil, fmt.Errorf("download status %d", status)
-	}
-	return data, nil
+	return nil, fmt.Errorf("download %s: %w", rawURL, errBitruRateLimited)
 }
 
 func (p *Parser) loadTasks() error {
@@ -884,9 +1068,18 @@ func (p *Parser) config() *app.Config {
 }
 
 func (p *Parser) UpdateConfig(cfg app.Config) {
+	old := p.config().Bitru
 	c := cfg
 	p.liveConfig.Store(&c)
 	if p.Fetcher != nil {
 		p.Fetcher.UpdateConfig(cfg)
+	}
+	if old.Host != cfg.Bitru.Host || old.Login != cfg.Bitru.Login || old.Cookie != cfg.Bitru.Cookie {
+		p.cookieMu.Lock()
+		p.cookie = ""
+		p.cookieT = time.Time{}
+		p.cookieMu.Unlock()
+		p.domain = core.DomainFromHost(cfg.Bitru.Host)
+		_ = core.DefaultSessionStore().DeleteAuth(p.domain)
 	}
 }

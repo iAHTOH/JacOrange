@@ -53,6 +53,10 @@ type Parser struct {
 	DataDir    string
 	mu         sync.Mutex
 	working    bool
+
+	downloadMu   sync.Mutex
+	lastDownload time.Time
+	downloadGap  time.Duration
 }
 
 type ParseResult struct {
@@ -146,7 +150,7 @@ func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 	if strings.TrimSpace(dataDir) == "" {
 		dataDir = "Data"
 	}
-	return &Parser{Config: cfg, DB: db, DataDir: dataDir, Fetcher: core.NewFetcher(cfg)}
+	return &Parser{Config: cfg, DB: db, DataDir: dataDir, Fetcher: core.NewFetcher(cfg), downloadGap: 3 * time.Second}
 }
 
 func (p *Parser) Parse(ctx context.Context, limit int) (ParseResult, error) {
@@ -275,7 +279,7 @@ func (p *Parser) apiRequestAsync(ctx context.Context, jsonParams map[string]any)
 	// happens inside Fetcher when bitru's fetchmode is "flaresolverr": the
 	// POST is sent via standard HTTP with cookies already obtained from the
 	// shared flare session. Standard mode just sends a plain POST.
-	res, err := p.Fetcher.Do(apiURL, p.config().Bitru, core.FetchOptions{
+	res, err := p.Fetcher.Do(apiURL, p.settings(), core.FetchOptions{
 		Context:     ctx,
 		Method:      http.MethodPost,
 		Body:        []byte(form.Encode()),
@@ -505,6 +509,31 @@ func totalBackoff() time.Duration {
 	return total
 }
 
+func (p *Parser) settings() app.TrackerSettings {
+	s := p.config().Bitru
+	if saved, _ := core.DefaultSessionStore().LoadAuth(core.DomainFromHost(s.Host)); saved != "" {
+		s.Cookie = core.MergeCookieStrings(s.Cookie, saved)
+	}
+	return s
+}
+
+func (p *Parser) waitDownload() {
+	gap := p.downloadGap
+	if gap <= 0 {
+		return
+	}
+	p.downloadMu.Lock()
+	defer p.downloadMu.Unlock()
+	if since := time.Since(p.lastDownload); since < gap {
+		time.Sleep(gap - since)
+	}
+	p.lastDownload = time.Now()
+}
+
+func isBitruSlowPage(data []byte) bool {
+	return bytes.Contains(data, []byte("Чуть помедленнее"))
+}
+
 func (p *Parser) download(ctx context.Context, rawURL, referer string) ([]byte, error) {
 	// Standard HTTP on purpose, piggybacking on whatever clearance the bitru
 	// parser has already cached for this domain.
@@ -515,7 +544,8 @@ func (p *Parser) download(ctx context.Context, rawURL, referer string) ([]byte, 
 	// rutracker (one cold solve per page until the browser stopped responding);
 	// paying it here would be worse. Downloads that cannot be had this pass are
 	// retried on the next one, which is the cheaper trade.
-	tracker := p.config().Bitru
+	p.waitDownload()
+	tracker := p.settings()
 	tracker.FetchMode = "standard"
 	if cookie, _, ok := p.Fetcher.PeekFlareCookies(rawURL); ok && cookie != "" {
 		tracker.Cookie = core.MergeCookieStrings(tracker.Cookie, cookie)
@@ -524,7 +554,7 @@ func (p *Parser) download(ctx context.Context, rawURL, referer string) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
-	if status == http.StatusTooManyRequests {
+	if status == http.StatusTooManyRequests || isBitruSlowPage(data) {
 		return nil, errRateLimited
 	}
 	if status < 200 || status >= 300 {

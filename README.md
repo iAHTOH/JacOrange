@@ -847,6 +847,11 @@ GET /cron/bitru/parsealltask          — parse all discovered tasks
 GET /cron/bitru/parselatest
   pages=N   (default 5) — parse latest N pages only
 ```
+`Bitru.login.u/p` is used: the parser posts the `takelogin.php` form, stores the
+`uid`/`pass` session in `Data/cookie/bitru.org.json` and reuses it for browsing
+and `.torrent` downloads. BitruAPI shares that session. `download.php` requests
+are spaced 3 seconds apart; Bitru's "Чуть помедленнее!" page (HTTP 404) is
+treated as a rate limit and retried after a pause instead of losing the row.
 
 #### BitruAPI
 ```

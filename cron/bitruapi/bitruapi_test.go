@@ -132,6 +132,9 @@ func TestDownloadReportsRateLimitDistinctly(t *testing.T) {
 			// promote 127.0.0.1 to flaresolverr routing and every later test —
 			// on any httptest server — would answer 503.
 			_, _ = w.Write([]byte(`<!DOCTYPE html><html><body>Not a torrent</body></html>`))
+		case "slow":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`<html><body><title>Ошибка - bitru.org</title>Чуть помедленнее!</body></html>`))
 		default:
 			_, _ = w.Write([]byte("d8:announce20:http://t.example/anne"))
 		}
@@ -158,9 +161,37 @@ func TestDownloadReportsRateLimitDistinctly(t *testing.T) {
 		t.Errorf("HTML failure does not say so: %v", err)
 	}
 
+	mode = "slow"
+	if _, err := p.download(ctx, srv.URL+"/api.php?download=1", srv.URL); err == nil {
+		t.Error("the slow-page refusal produced no error")
+	} else if !isRateLimited(err) {
+		t.Errorf("slow-page refusal reported as %v, not as a rate limit", err)
+	}
+
 	mode = "ok"
 	if _, err := p.download(ctx, srv.URL+"/api.php?download=1", srv.URL); err != nil {
 		t.Errorf("a valid torrent was rejected: %v", err)
+	}
+}
+
+func TestDownloadUsesSavedBitruSession(t *testing.T) {
+	core.SetSessionStoreDir(t.TempDir())
+	var gotCookie string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotCookie = r.Header.Get("Cookie")
+		_, _ = w.Write([]byte("d8:announce20:http://t.example/anne"))
+	}))
+	defer srv.Close()
+	domain := core.DomainFromHost(srv.URL)
+	if err := core.DefaultSessionStore().SaveAuth(domain, "uid=9; pass=abc"); err != nil {
+		t.Fatal(err)
+	}
+	p := newTestParser(srv.URL)
+	if _, err := p.download(context.Background(), srv.URL+"/api.php?download=1", srv.URL); err != nil {
+		t.Fatalf("download: %v", err)
+	}
+	if !strings.Contains(gotCookie, "uid=9") || !strings.Contains(gotCookie, "pass=abc") {
+		t.Errorf("cookie = %q, want saved bitru session", core.CookieNames(gotCookie))
 	}
 }
 
