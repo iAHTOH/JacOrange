@@ -683,17 +683,20 @@ SubsPlease:
   log: true
 
 # ── On-Demand Search ──────────────────────────────────────────────────────────
-# Ask the trackers right now when the index cannot answer a query.
+# Ask the trackers right now and store what they find.
 #
 # The index only holds what a parse sweep has already walked past, so a client
-# browsing a fresh release got an empty answer. With this on, the index is
-# still asked first and the trackers are only consulted when it comes back
-# empty; whatever they return is stored, and the next request for that title is
-# an index hit.
+# browsing a fresh release got an empty answer. With this on, Lampa requests
+# (/api/v1.0/torrents, /api/v1.0/qualitys and /api/v2.0/indexers/.../results)
+# return the current index snapshot immediately and refresh it in the
+# background; the next request sees fresh rows, including new trackers.
+# Response caching is bypassed while live search is on so the refreshed index
+# is visible right away. Torznab/Prowlarr still only look up an empty result
+# synchronously and wait up to timeout_ms.
 #
-# timeout_ms is how long the client waits for the first answers. The lookup
-# itself keeps running after that (on its own context) and stores what it
-# finds. cache_seconds memoises one lookup per query; 0 disables the memo.
+# timeout_ms is the synchronous wait budget; a background lookup may run up to
+# twice as long on its own context. cache_seconds memoises one lookup per query
+# (the refresh interval on the next request); 0 disables the memo.
 # trackers: empty = every tracker that supports on-demand search
 # (rutracker, rutor, kinozal, nnmclub).
 #

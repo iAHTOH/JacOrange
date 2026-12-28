@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -441,6 +443,14 @@ func TestJackettSoftRereadWithoutYear(t *testing.T) {
 	}
 }
 
+// funcQuick lets a test block a tracker call and update a fake index when the
+// background lookup finishes.
+type funcQuick func(context.Context, string) (int, error)
+
+func (f funcQuick) QuickSearch(ctx context.Context, query string) (int, error) {
+	return f(ctx, query)
+}
+
 // hookQuick is a tracker that adds a row on demand and tells the test that it
 // did, so a fake index can start answering as the real one would.
 type hookQuick struct {
@@ -466,10 +476,10 @@ func (f *fakeTorrentsDB) TorrentsSearch(p storage.TorrentsParams) ([]storage.Tor
 	return f.rows(p), nil
 }
 
-// The v1.0 endpoint: the index returns garbage for "180", the trackers are
-// asked, and the row they saved (relased=0) is found by the read without the
-// year — the response is that row, not the garbage the first read returned.
-func TestHandleTorrentsAsksTrackersForGarbageAndReadsWithoutYear(t *testing.T) {
+// The v1.0 endpoint returns the current snapshot immediately even when the
+// index only has a substring hit, and asks the trackers in the background. The
+// next request sees the fresh row saved by the lookup.
+func TestHandleTorrentsGarbageReturnsImmediateAndRefreshesInBackground(t *testing.T) {
 	garbage := storage.TorrentDetails{"title": "Veeam Backup 13.0.1.180", "name": "Veeam Backup 13.0.1.180", "originalname": "Veeam Backup", "relased": 2011, "url": "u1", "trackerName": "rutor"}
 	fresh := storage.TorrentDetails{"title": "180 (2011) HDRip", "name": "180", "originalname": "180", "relased": 0, "url": "u2", "trackerName": "rutor"}
 	var done atomic.Bool
@@ -478,7 +488,9 @@ func TestHandleTorrentsAsksTrackersForGarbageAndReadsWithoutYear(t *testing.T) {
 			return []storage.TorrentDetails{garbage}
 		}
 		if p.Relased > 0 {
-			return nil
+			// The newly saved row has relased=0; the strict year query keeps
+			// only the old garbage until the soft read is used below.
+			return []storage.TorrentDetails{garbage}
 		}
 		return []storage.TorrentDetails{fresh}
 	}}
@@ -498,11 +510,315 @@ func TestHandleTorrentsAsksTrackersForGarbageAndReadsWithoutYear(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("response is not a JSON array: %v", err)
 	}
-	if len(out) != 1 || out[0]["title"] != fresh["title"] {
-		t.Errorf("response = %v, want the fresh row only", out)
+	if len(out) != 1 || out[0]["title"] != garbage["title"] {
+		t.Errorf("first response = %v, want the current index snapshot", out)
 	}
+	waitLiveIdle(t, s)
 	if tracker.calls.Load() == 0 {
-		t.Error("the trackers were never asked")
+		t.Error("the trackers were never asked in the background")
+	}
+	// The same URL on the second request sees the fresh row saved with
+	// relased=0: the soft read without the strict year filter surfaces it.
+	second := httptest.NewRecorder()
+	s.handleTorrents(second, httptest.NewRequest("GET", "/api/v1.0/torrents?search=180&relased=2011", nil))
+	var secondOut []map[string]any
+	if err := json.Unmarshal(second.Body.Bytes(), &secondOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(secondOut) != 1 || secondOut[0]["title"] != fresh["title"] {
+		t.Errorf("second response = %v, want the fresh background row", secondOut)
+	}
+}
+
+// Lampa's first request must not wait for trackers when the index already has
+// rows. It gets the current rows immediately, the lookup runs in the
+// background, and the next request sees what the lookup saved.
+func TestHandleTorrentsReturnsExistingRowsAndRefreshesInBackground(t *testing.T) {
+	old := storage.TorrentDetails{"title": "Дюна (2021) BDRip", "name": "Дюна", "originalname": "Dune", "relased": 2021, "url": "u1", "trackerName": "rutor"}
+	fresh := storage.TorrentDetails{"title": "Дюна (2021) WEB-DL", "name": "Дюна", "originalname": "Dune", "relased": 2021, "url": "u2", "trackerName": "rutracker"}
+	var refreshed atomic.Bool
+	db := &fakeTorrentsDB{rows: func(p storage.TorrentsParams) []storage.TorrentDetails {
+		if refreshed.Load() {
+			return []storage.TorrentDetails{old, fresh}
+		}
+		return []storage.TorrentDetails{old}
+	}}
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseNow := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseNow()
+	started := make(chan struct{})
+	var startedOnce sync.Once
+	tracker := funcQuick(func(ctx context.Context, _ string) (int, error) {
+		startedOnce.Do(func() { close(started) })
+		select {
+		case <-release:
+			refreshed.Store(true)
+			return 1, nil
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	})
+	s := &Server{
+		Config: app.Config{LiveSearch: app.LiveSearchSettings{
+			Enable: true, TimeoutMs: 2000, CacheSeconds: 600,
+		}},
+		DB:           db,
+		cache:        newSearchCache(time.Minute, 100),
+		liveOverride: map[string]quickSearcher{"rutor": tracker},
+	}
+	first := httptest.NewRecorder()
+	requestStarted := time.Now()
+	s.handleTorrents(first, httptest.NewRequest("GET", "/api/v1.0/torrents?search=Дюна&relased=2021", nil))
+	if elapsed := time.Since(requestStarted); elapsed > 500*time.Millisecond {
+		t.Fatalf("первый запрос Lampa ждал трекеры %s вместо немедленного ответа", elapsed)
+	}
+	if first.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", first.Code, first.Body.String())
+	}
+	var firstOut []map[string]any
+	if err := json.Unmarshal(first.Body.Bytes(), &firstOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(firstOut) != 1 || firstOut[0]["title"] != old["title"] {
+		t.Fatalf("первый ответ = %v, ждали текущую строку из индекса", firstOut)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("фоновый поиск не запущен, хотя в базе уже были фильмы")
+	}
+	releaseNow()
+	waitLiveIdle(t, s)
+
+	second := httptest.NewRecorder()
+	s.handleTorrents(second, httptest.NewRequest("GET", "/api/v1.0/torrents?search=Дюна&relased=2021", nil))
+	var secondOut []map[string]any
+	if err := json.Unmarshal(second.Body.Bytes(), &secondOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(secondOut) != 2 {
+		t.Fatalf("второй ответ = %v, ждали сохранённые фоновым поиском строки", secondOut)
+	}
+}
+
+// An empty first response is useful too: Lampa should not hold the user for
+// the tracker timeout, and the second request is answered from the refreshed
+// index.
+func TestHandleTorrentsEmptyReturnsImmediateAndUsesBackgroundRefresh(t *testing.T) {
+	fresh := storage.TorrentDetails{"title": "Микки 17 (2025) BDRip", "name": "Микки 17", "originalname": "Mickey 17", "relased": 2025, "url": "u2", "trackerName": "rutracker"}
+	var refreshed atomic.Bool
+	db := &fakeTorrentsDB{rows: func(p storage.TorrentsParams) []storage.TorrentDetails {
+		if refreshed.Load() {
+			return []storage.TorrentDetails{fresh}
+		}
+		return nil
+	}}
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseNow := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseNow()
+	started := make(chan struct{})
+	var startedOnce sync.Once
+	tracker := funcQuick(func(ctx context.Context, _ string) (int, error) {
+		startedOnce.Do(func() { close(started) })
+		select {
+		case <-release:
+			refreshed.Store(true)
+			return 1, nil
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	})
+	s := &Server{
+		Config: app.Config{LiveSearch: app.LiveSearchSettings{
+			Enable: true, TimeoutMs: 2000, CacheSeconds: 600,
+		}},
+		DB:           db,
+		cache:        newSearchCache(time.Minute, 100),
+		liveOverride: map[string]quickSearcher{"rutor": tracker},
+	}
+	path := "/api/v1.0/torrents?search=" + url.QueryEscape("Микки 17") + "&relased=2025"
+	first := httptest.NewRecorder()
+	requestStarted := time.Now()
+	s.handleTorrents(first, httptest.NewRequest("GET", path, nil))
+	if elapsed := time.Since(requestStarted); elapsed > 500*time.Millisecond {
+		t.Fatalf("пустой первый запрос Lampa ждал трекеры %s", elapsed)
+	}
+	if got := first.Body.String(); got != "[]" {
+		t.Fatalf("первый ответ = %q, ждали пустой массив", got)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("фоновый поиск не запущен для пустого результата")
+	}
+	releaseNow()
+	waitLiveIdle(t, s)
+
+	second := httptest.NewRecorder()
+	s.handleTorrents(second, httptest.NewRequest("GET", path, nil))
+	var out []map[string]any
+	if err := json.Unmarshal(second.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 || out[0]["title"] != fresh["title"] {
+		t.Fatalf("второй ответ = %v, ждали строку фонового поиска", out)
+	}
+}
+
+// The Jackett JSON endpoint is the other path Lampa uses. It follows the same
+// stale-while-revalidate rule and must not serve the old cached response once
+// the background lookup has saved new rows.
+func TestHandleJackettReturnsImmediateAndRefreshesInBackground(t *testing.T) {
+	old := storage.TorrentDetails{"title": "Дюна (2021) BDRip 1080p", "name": "Дюна", "originalname": "Дюна", "relased": 2021, "url": "u1", "trackerName": "rutor", "magnet": "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+	fresh := storage.TorrentDetails{"title": "Дюна (2021) WEB-DL 2160p", "name": "Дюна", "originalname": "Дюна", "relased": 2021, "url": "u2", "trackerName": "rutracker", "magnet": "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+	var refreshed atomic.Bool
+	db := &fakeJackettDB{rows: func(p storage.SearchParams) []storage.TorrentDetails {
+		if refreshed.Load() {
+			return []storage.TorrentDetails{old, fresh}
+		}
+		return []storage.TorrentDetails{old}
+	}}
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseNow := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseNow()
+	started := make(chan struct{})
+	var startedOnce sync.Once
+	tracker := funcQuick(func(ctx context.Context, _ string) (int, error) {
+		startedOnce.Do(func() { close(started) })
+		select {
+		case <-release:
+			refreshed.Store(true)
+			return 1, nil
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	})
+	s := &Server{
+		Config: app.Config{LiveSearch: app.LiveSearchSettings{
+			Enable: true, TimeoutMs: 2000, CacheSeconds: 600,
+		}},
+		DB:           db,
+		cache:        newSearchCache(time.Minute, 100),
+		liveOverride: map[string]quickSearcher{"rutor": tracker},
+	}
+	const path = "/api/v2.0/indexers/all/results?Query=Дюна&year=2021"
+	first := httptest.NewRecorder()
+	requestStarted := time.Now()
+	s.handleJackett(first, httptest.NewRequest("GET", path, nil))
+	if elapsed := time.Since(requestStarted); elapsed > 500*time.Millisecond {
+		t.Fatalf("первый запрос Jackett ждал трекеры %s", elapsed)
+	}
+	var firstOut struct {
+		Results []map[string]any `json:"Results"`
+	}
+	if err := json.Unmarshal(first.Body.Bytes(), &firstOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(firstOut.Results) != 1 || firstOut.Results[0]["Title"] != old["title"] {
+		t.Fatalf("первый ответ = %+v, ждали текущую строку", firstOut)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("фоновый поиск Jackett не запущен при непустом индексе")
+	}
+	releaseNow()
+	waitLiveIdle(t, s)
+
+	second := httptest.NewRecorder()
+	s.handleJackett(second, httptest.NewRequest("GET", path, nil))
+	var secondOut struct {
+		Results []map[string]any `json:"Results"`
+	}
+	if err := json.Unmarshal(second.Body.Bytes(), &secondOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(secondOut.Results) != 2 {
+		t.Fatalf("второй ответ = %+v, ждали сохранённые фоновым поиском строки", secondOut)
+	}
+}
+
+// A fresh Jackett row saved with relased=0 must appear on the next request
+// even though Lampa asks with a year. The strict query finds nothing and the
+// local soft read without the year surfaces the background result.
+func TestHandleJackettYearQuerySeesFreshBackgroundRow(t *testing.T) {
+	fresh := storage.TorrentDetails{"title": "Джозефина (2026) WEB-DL", "name": "Джозефина", "originalname": "Josephine", "relased": 0, "url": "u1", "trackerName": "rutor", "magnet": "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+	var refreshed atomic.Bool
+	db := &fakeJackettDB{rows: func(p storage.SearchParams) []storage.TorrentDetails {
+		if !refreshed.Load() || p.Year > 0 {
+			return nil
+		}
+		return []storage.TorrentDetails{fresh}
+	}}
+	tracker := &hookQuick{onCall: func() { refreshed.Store(true) }}
+	s := &Server{
+		Config: app.Config{LiveSearch: app.LiveSearchSettings{
+			Enable: true, TimeoutMs: 2000, CacheSeconds: 600,
+		}},
+		DB:           db,
+		cache:        newSearchCache(time.Minute, 100),
+		liveOverride: map[string]quickSearcher{"rutor": tracker},
+	}
+	path := "/api/v2.0/indexers/all/results?Query=" + url.QueryEscape("Josephine") + "&title=" + url.QueryEscape("Джозефина") + "&year=2026"
+	first := httptest.NewRecorder()
+	s.handleJackett(first, httptest.NewRequest("GET", path, nil))
+	var firstOut struct {
+		Results []map[string]any `json:"Results"`
+	}
+	if err := json.Unmarshal(first.Body.Bytes(), &firstOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(firstOut.Results) != 0 {
+		t.Fatalf("первый ответ = %+v, ждали пустой индекс", firstOut)
+	}
+	waitLiveIdle(t, s)
+	if tracker.calls.Load() == 0 {
+		t.Fatal("фоновый поиск не запущен")
+	}
+	second := httptest.NewRecorder()
+	s.handleJackett(second, httptest.NewRequest("GET", path, nil))
+	var secondOut struct {
+		Results []map[string]any `json:"Results"`
+	}
+	if err := json.Unmarshal(second.Body.Bytes(), &secondOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(secondOut.Results) != 1 || secondOut.Results[0]["Title"] != fresh["title"] {
+		t.Fatalf("второй ответ = %+v, ждали свежую строку без года", secondOut)
+	}
+}
+
+type fakeQualitysDB struct {
+	storage.Store
+}
+
+func (f *fakeQualitysDB) Qualitys(string, string, string, int, int) (map[string]map[int]storage.QualityRowJSON, error) {
+	return map[string]map[int]storage.QualityRowJSON{}, nil
+}
+
+// Lampa's quality table is a title request too: it answers from the index at
+// once and refreshes the title in the background.
+func TestHandleQualitysTriggersBackgroundRefresh(t *testing.T) {
+	tracker := &hookQuick{}
+	s := &Server{
+		Config: app.Config{LiveSearch: app.LiveSearchSettings{
+			Enable: true, TimeoutMs: 2000, CacheSeconds: 600,
+		}},
+		DB:           &fakeQualitysDB{},
+		liveOverride: map[string]quickSearcher{"rutor": tracker},
+	}
+	path := "/api/v1.0/qualitys?name=" + url.QueryEscape("Дюна") + "&originalname=" + url.QueryEscape("Dune")
+	rec := httptest.NewRecorder()
+	s.handleQualitys(rec, httptest.NewRequest("GET", path, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	waitLiveIdle(t, s)
+	if tracker.calls.Load() == 0 {
+		t.Fatal("qualitys не запустил фоновый поиск")
 	}
 }
 

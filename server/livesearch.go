@@ -22,19 +22,21 @@ import (
 //
 // The index only holds what a parse sweep has already walked past. A client
 // asking for a title nobody parsed yet got an empty answer — the request never
-// left the process. Jackett answered the same question by asking the trackers
-// right then, holding the client's request open for a few seconds and keeping
-// whatever came back; this file is that behaviour for jacorange.
+// left the process. Lampa-facing endpoints therefore return the current index
+// immediately and refresh it in the background: the next request gets fresh
+// rows, including rows from configured trackers that had not been parsed yet.
+// Torznab/Prowlarr retain the synchronous empty-result path for client
+// compatibility.
 //
 // The shape matters in three places:
 //
 //   - The searches run on their own context, not the request's. A client that
-//     hangs up after its budget must not cancel a tracker fetch that would
-//     have landed rows in the index: the next caller asks the same question
-//     and the DB answers it in 2ms.
-//   - The caller waits at most liveSearchTimeoutMs. Whatever arrived by then
-//     is already saved (each tracker writes its own rows as it gets them), so
-//     the handler's re-read of the index picks up a partial answer.
+//     hangs up or gets an immediate stale answer must not cancel a tracker
+//     fetch that would have landed rows in the index: the next caller asks the
+//     same question and the DB answers it in milliseconds.
+//   - The synchronous path (Torznab/Prowlarr) waits at most the configured
+//     budget for the first answers. Lampa endpoints never wait: they schedule
+//     the lookup and return the index snapshot straight away.
 //   - One query is asked once per cache window, and never twice at the same
 //     time. Lampa fans a single title out over /api/v1.0/torrents, qualitys
 //     and the Jackett endpoint within milliseconds of each other; without the
@@ -172,14 +174,23 @@ func (s *Server) liveSearch(ctx context.Context, query string) bool {
 	return s.liveSearchQueries(ctx, []string{query})
 }
 
-// liveSearchQueries is liveSearch for a title that arrives in several spellings.
-// Lampa sends Query=Josephine and title=Джозефина: the Russian trackers are
-// asked for the Russian name first and the Latin one after it (orderLiveQueries),
-// and both spellings write into the same index rows, so the caller re-reads once.
-func (s *Server) liveSearchQueries(ctx context.Context, queries []string) bool {
+// liveSearchPlan is one prepared lookup. started is true when this caller
+// created the run and must launch it; false means the same query is already in
+// flight and the caller can wait for (or simply share) that run.
+type liveSearchPlan struct {
+	key     string
+	queries []string
+	run     *liveSearchRun
+	budget  time.Duration
+	started bool
+}
+
+// planLiveSearch applies the enable gate, query normalisation, single-flight
+// and cache window. It returns nil when there is nothing to do.
+func (s *Server) planLiveSearch(queries ...string) *liveSearchPlan {
 	queries = liveQueryList(queries...)
 	if len(queries) == 0 || !s.liveSearchEnabled() {
-		return false
+		return nil
 	}
 	cfg := s.GetConfig()
 	budget := time.Duration(cfg.LiveSearch.TimeoutMs) * time.Millisecond
@@ -187,7 +198,6 @@ func (s *Server) liveSearchQueries(ctx context.Context, queries []string) bool {
 		budget = time.Duration(app.DefaultLiveSearchTimeoutMs) * time.Millisecond
 	}
 	cacheWindow := time.Duration(cfg.LiveSearch.CacheSeconds) * time.Second
-
 	key := liveSearchKey(queries)
 
 	s.live.mu.Lock()
@@ -199,12 +209,12 @@ func (s *Server) liveSearchQueries(ctx context.Context, queries []string) bool {
 	}
 	if run, ok := s.live.inflight[key]; ok {
 		s.live.mu.Unlock()
-		return s.waitLiveSearch(ctx, run, budget)
+		return &liveSearchPlan{key: key, queries: queries, run: run, budget: budget}
 	}
 	if cacheWindow > 0 {
 		if rec, ok := s.live.lastRun[key]; ok && time.Since(rec.when) < liveCacheWindow(rec, cacheWindow) {
 			s.live.mu.Unlock()
-			return false
+			return nil
 		}
 	}
 	run := &liveSearchRun{done: make(chan struct{})}
@@ -222,9 +232,40 @@ func (s *Server) liveSearchQueries(ctx context.Context, queries []string) bool {
 		}
 	}
 	s.live.mu.Unlock()
+	return &liveSearchPlan{key: key, queries: queries, run: run, budget: budget, started: true}
+}
 
-	s.runLiveSearch(key, queries, run)
-	return s.waitLiveSearch(ctx, run, budget)
+// liveSearchQueries is the synchronous form used by clients that expect an
+// empty-result lookup to be filled before the response (Torznab/Prowlarr).
+// Lampa sends Query=Josephine and title=Джозефина: the Russian trackers are
+// asked for the Russian name first and the Latin one after it
+// (orderLiveQueries), and both spellings write into the same index rows, so the
+// caller re-reads once.
+func (s *Server) liveSearchQueries(ctx context.Context, queries []string) bool {
+	plan := s.planLiveSearch(queries...)
+	if plan == nil {
+		return false
+	}
+	if plan.started {
+		s.runLiveSearch(plan.key, plan.queries, plan.run)
+	}
+	return s.waitLiveSearch(ctx, plan.run, plan.budget)
+}
+
+// refreshLiveSearch schedules an on-demand lookup and returns without waiting
+// for the trackers. Lampa handlers use it even when the index already returned
+// rows, so the current response stays instant and the next one sees the fresh
+// index. An already-running lookup is shared (single-flight), and the cache
+// window still prevents a storm from repeated requests.
+func (s *Server) refreshLiveSearch(queries ...string) bool {
+	plan := s.planLiveSearch(queries...)
+	if plan == nil {
+		return false
+	}
+	if plan.started {
+		s.runLiveSearch(plan.key, plan.queries, plan.run)
+	}
+	return true
 }
 
 // liveCacheWindow is how long a finished lookup suppresses the next one for the
@@ -453,43 +494,69 @@ func (s *Server) handleCronQuickSearch(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// jackettSearchWithLive is the shared search path of the three Jackett-shaped
-// endpoints: local index first, then the query fallbacks, and only when both
-// come back empty an on-demand lookup whose rows are read straight after.
-//
-// The order is the point. A query the index can answer is never slowed down,
-// and the trackers are only asked for a title the index genuinely does not
-// hold — which is exactly the case a client sees as "the parser is not
-// answering".
+// jackettLocalSearch reads the local index and applies the cheap query
+// fallbacks when the direct result is missing or not relevant. answered is
+// true when the local index has an answer worth returning unchanged.
+func (s *Server) jackettLocalSearch(ctx context.Context, params storage.SearchParams) (res storage.JackettResult, answered bool, err error) {
+	res, err = s.jackettSearch(ctx, params)
+	if err != nil {
+		return res, false, err
+	}
+	if len(res.Results) > 0 && search.RowsRelevant(res.Results, params.Year, params.Title, params.Query, params.TitleOriginal) {
+		return res, true, nil
+	}
+	for _, fb := range searchFallbacks(params.Query) {
+		retryParams := params
+		retryParams.Query = fb.Query
+		if retryParams.Year == 0 {
+			retryParams.Year = fb.Year
+		}
+		if retry, retryErr := s.jackettSearch(ctx, retryParams); retryErr == nil && len(retry.Results) > 0 {
+			return retry, true, nil
+		}
+	}
+	return res, false, nil
+}
+
+// jackettSearchWithBackgroundRefresh is the Lampa path of the Jackett JSON
+// endpoint: return the current local answer immediately and schedule the
+// tracker refresh in the background. A title the index already knows still
+// gets refreshed, so the next request sees new releases from all configured
+// trackers.
+func (s *Server) jackettSearchWithBackgroundRefresh(ctx context.Context, params storage.SearchParams) (storage.JackettResult, error) {
+	res, answered, err := s.jackettLocalSearch(ctx, params)
+	if err != nil {
+		return res, err
+	}
+	// Freshly saved tracker rows often have relased=0, so the strict year
+	// query would hide them on the next request. Read once without the year
+	// when the strict answer found nothing (the same fallback the synchronous
+	// path uses after a live lookup).
+	if !answered && params.Year > 0 {
+		soft := params
+		soft.Year = 0
+		if live, liveErr := s.jackettSearch(ctx, soft); liveErr == nil && len(live.Results) > 0 {
+			res = live
+		}
+	}
+	s.refreshLiveSearch(params.Title, params.Query, params.TitleOriginal)
+	return res, nil
+}
+
+// jackettSearchWithLive is the synchronous path used by Torznab and Prowlarr:
+// local index first, then the query fallbacks, and only when both come back
+// empty an on-demand lookup whose rows are read straight after. It keeps their
+// existing contract; Lampa's Jackett JSON endpoint uses
+// jackettSearchWithBackgroundRefresh above.
 //
 // "The index can answer" means more than "the index returned rows": rows found
 // by substring are not an answer to "180" (search.RowsRelevant), and a miss in
 // the strict re-read is retried once without the year, because rows a tracker
 // has just handed over often carry relased=0.
 func (s *Server) jackettSearchWithLive(ctx context.Context, params storage.SearchParams) (storage.JackettResult, error) {
-	res, err := s.jackettSearch(ctx, params)
-	if err != nil {
+	res, answered, err := s.jackettLocalSearch(ctx, params)
+	if err != nil || answered {
 		return res, err
-	}
-	tryFallbacks := func() bool {
-		for _, fb := range searchFallbacks(params.Query) {
-			retryParams := params
-			retryParams.Query = fb.Query
-			if retryParams.Year == 0 {
-				retryParams.Year = fb.Year
-			}
-			if retry, retryErr := s.jackettSearch(ctx, retryParams); retryErr == nil && len(retry.Results) > 0 {
-				res = retry
-				return true
-			}
-		}
-		return false
-	}
-	if len(res.Results) > 0 && search.RowsRelevant(res.Results, params.Year, params.Title, params.Query, params.TitleOriginal) {
-		return res, nil
-	}
-	if tryFallbacks() {
-		return res, nil
 	}
 	if !s.liveSearchQueries(ctx, []string{params.Title, params.Query, params.TitleOriginal}) {
 		return res, nil
@@ -506,6 +573,15 @@ func (s *Server) jackettSearchWithLive(ctx context.Context, params storage.Searc
 			return live, nil
 		}
 	}
-	tryFallbacks()
+	for _, fb := range searchFallbacks(params.Query) {
+		retryParams := params
+		retryParams.Query = fb.Query
+		if retryParams.Year == 0 {
+			retryParams.Year = fb.Year
+		}
+		if retry, retryErr := s.jackettSearch(ctx, retryParams); retryErr == nil && len(retry.Results) > 0 {
+			return retry, nil
+		}
+	}
 	return res, nil
 }

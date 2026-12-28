@@ -426,9 +426,11 @@ func parseDurationOr(v string, def time.Duration) time.Duration {
 	return def
 }
 
-// LiveSearchSettings makes a search that finds nothing in the local index go
-// out to the trackers right now — the way Jackett answers a client: ask the
-// sites, put what comes back into the index, answer with it.
+// LiveSearchSettings lets an index miss go out to the trackers right now and
+// puts what comes back into the index. Lampa-facing endpoints always return
+// the current index snapshot immediately and refresh it in the background, so
+// the next request sees fresh rows; Torznab/Prowlarr keep the synchronous
+// empty-result wait for client compatibility.
 //
 // Without this the only way a query exists in the index is if a parse sweep
 // has already walked past it, which for a fresh index means a search for a
@@ -436,13 +438,14 @@ func parseDurationOr(v string, def time.Duration) time.Duration {
 type LiveSearchSettings struct {
 	// Enable turns the on-demand lookup on.
 	Enable bool `json:"enable"`
-	// TimeoutMs is the whole budget a caller waits: the HTTP request is held
-	// open for at most this long while the trackers are asked in parallel.
+	// TimeoutMs is the wait budget for the synchronous Torznab/Prowlarr path.
+	// Lampa endpoints return immediately and use it only to bound the
+	// background lookup (twice this value).
 	TimeoutMs int `json:"timeout_ms"`
-	// CacheSeconds is how long the *same* query is not asked again. A client
-	// (Lampa, Prowlarr) sends the same title to several endpoints in a row —
-	// v1.0/torrents, qualitys, Jackett, torznab — and without this every one
-	// of them would walk into the trackers again.
+	// CacheSeconds is how long the *same* query is not refreshed again. Lampa
+	// sends the same title to several endpoints in a row — v1.0/torrents,
+	// qualitys, Jackett — and without this every one of them would walk into
+	// the trackers again.
 	CacheSeconds int `json:"cache_seconds"`
 	// Trackers lists which trackers answer on-demand searches. Empty means
 	// every tracker that implements QuickSearch.

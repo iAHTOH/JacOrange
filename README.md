@@ -365,36 +365,44 @@ curl -X POST "http://127.0.0.1:9117/admin/update/apply"
 The index only holds what a parse sweep has already walked past. A client asking
 for a title nobody parsed yet — Lampa browsing a fresh release — used to get an
 empty answer, because the request never left the process. With `livesearch`
-enabled the index is still asked first, and only when it comes back empty are
-the trackers searched right then; whatever they return is stored through the
-ordinary save path, so the next request is served from the index in
-milliseconds.
+enabled Lampa endpoints (`/api/v1.0/torrents`, `/api/v1.0/qualitys`,
+`/api/v2.0/indexers/.../results`) return the current index snapshot immediately
+and refresh it in the background. The client does not wait; whatever the
+trackers return is stored through the ordinary save path, so the next request
+sees fresh rows, including new trackers. Lampa responses are not cached while
+`livesearch` is on so the refreshed index is visible right away. Torznab and
+Prowlarr keep the synchronous path: trackers are asked only for an empty result
+and the client waits up to `timeout_ms`.
 
 ```yaml
 livesearch:
   enable: true                 # false (default) = the index is the only answer, as before
-  timeout_ms: 8000             # how long a client waits for the first answers, ms
-  cache_seconds: 600           # one lookup per query per window; 0 disables the memo
+  timeout_ms: 8000             # sync wait budget for Torznab/Prowlarr, ms; background up to 2×
+  cache_seconds: 600           # window between background refreshes of one query; 0 disables the memo
   trackers: ["rutracker", "rutor", "kinozal", "nnmclub"]   # empty = all that support it
 ```
 
 How it behaves:
 
 1. Local search first — `torrents`, the Jackett endpoint, Torznab and Prowlarr
-   all go through the same path. A query the index can answer is never slowed
-   down: a hit costs nothing, and the trackers are not touched.
-2. Only an empty result triggers a lookup. An empty answer is therefore not
-   cached while `livesearch` is on, or the next client to ask would be served
-   the cached `[]` for five minutes.
-3. The lookup runs on its own context, not the request's: a client that hangs
-   up does not cancel a fetch whose rows would have answered the next caller.
-4. One query is asked once per `cache_seconds` window and never twice at the
+   all go through the same path. Lampa always gets the current local snapshot
+   immediately, even when it is empty or already has rows; trackers refresh the
+   database in the background. Lampa responses are not cached while `livesearch`
+   is on, so the next request re-reads the index and sees rows saved by the
+   background lookup.
+2. Torznab and Prowlarr keep the old behaviour: synchronous lookup only for an
+   empty result, with the caller waiting at most `timeout_ms`. With `livesearch`
+   off every endpoint answers from the index and ordinary cache only.
+3. The lookup runs on its own context, not the request's: a client that got its
+   snapshot or hung up does not cancel a fetch whose rows would have answered
+   the next caller.
+4. One query is refreshed once per `cache_seconds` window and never twice at the
    same time — Lampa fans a single title out over several endpoints within
    milliseconds of each other, and each of them would otherwise walk into the
    trackers again.
-5. The caller waits at most `timeout_ms`. Rows that landed by then are returned;
-   fetches still in flight finish and store, so the next request for that title
-   is an index hit.
+5. The background lookup stores rows as each tracker answers; still-running
+   fetches finish (up to `2 × timeout_ms`), so the next request for that title
+   reads an updated index.
 6. Trackers that need a magnet read off the topic/details page fetch those in
    parallel. kinozal's details pages are limited to ~200 views a day by account
    rank — including it means client traffic spends that quota before the sweep

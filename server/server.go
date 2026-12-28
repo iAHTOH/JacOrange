@@ -571,16 +571,22 @@ func (s *Server) handleJackett(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	indexer := m[1]
+	live := s.liveSearchEnabled()
 	// The indexer comes from the path, so it has to be part of the key — two
 	// requests differing only in which tracker they ask for are otherwise the
 	// same key. Exactly this bit the Torznab endpoint live on 2026-11-13.
+	// Lampa refreshes this endpoint in the background, so while live search is
+	// enabled responses are not cached: otherwise the next request would keep
+	// receiving the stale snapshot after the background lookup saved new rows.
 	cacheKey := cacheKeyFor("jackett", strings.ToLower(indexer)+"|"+r.URL.RawQuery)
-	if cached, ok := s.cache.Get(cacheKey); ok {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("X-Cache", "HIT")
-		w.WriteHeader(http.StatusOK)
-		w.Write(cached)
-		return
+	if !live {
+		if cached, ok := s.cache.Get(cacheKey); ok {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("X-Cache", "HIT")
+			w.WriteHeader(http.StatusOK)
+			w.Write(cached)
+			return
+		}
 	}
 	q := r.URL.Query()
 	categoryRaw := firstCategoryValue(q)
@@ -598,9 +604,9 @@ func (s *Server) handleJackett(w http.ResponseWriter, r *http.Request) {
 		CategoryRaw:   categoryRaw,
 		UserAgent:     r.UserAgent(),
 	}
-	// Local index, then the query fallbacks, then — only if both were empty —
-	// an on-demand tracker lookup; see jackettSearchWithLive in livesearch.go.
-	res, err := s.jackettSearchWithLive(r.Context(), params)
+	// Local index and fallbacks immediately; with live search on, the tracker
+	// refresh runs in the background so the next Lampa request gets fresh rows.
+	res, err := s.jackettSearchWithBackgroundRefresh(r.Context(), params)
 	if err != nil {
 		writeCanonicalJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "jacred": true, "Results": []any{}})
 		return
@@ -610,19 +616,25 @@ func (s *Server) handleJackett(w http.ResponseWriter, r *http.Request) {
 		items = filterByTracker(items, indexer)
 	}
 	data := writeCanonicalJSONCached(w, http.StatusOK, map[string]any{"Results": s.buildResults(items, res.RqNum), "jacred": true})
-	if data != nil && (len(items) > 0 || !s.liveSearchEnabled()) {
+	if data != nil && !live {
 		s.cache.Set(cacheKey, data)
 	}
 }
 
 func (s *Server) handleTorrents(w http.ResponseWriter, r *http.Request) {
+	live := s.liveSearchEnabled()
 	cacheKey := cacheKeyFor("torrents", r.URL.RawQuery)
-	if cached, ok := s.cache.Get(cacheKey); ok {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("X-Cache", "HIT")
-		w.WriteHeader(http.StatusOK)
-		w.Write(cached)
-		return
+	// While live search is enabled Lampa gets an immediate index snapshot and
+	// a background refresh; caching that snapshot would hide the fresh rows
+	// from the next request until the five-minute response TTL expired.
+	if !live {
+		if cached, ok := s.cache.Get(cacheKey); ok {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("X-Cache", "HIT")
+			w.WriteHeader(http.StatusOK)
+			w.Write(cached)
+			return
+		}
 	}
 	q := r.URL.Query()
 	search := firstQueryURL(q, "search", "q")
@@ -674,48 +686,22 @@ func (s *Server) handleTorrents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	// Nothing relevant in the index and nothing from the fallbacks: ask the
-	// trackers right now (livesearch.go) and read the index again. This is the
-	// Jackett behaviour — a client's request is held for a few seconds and
-	// whatever the trackers answered is stored and returned.
-	//
-	// "Nothing relevant" rather than "no rows": a substring hit is not an answer
-	// to "180" (searchpkg.RowsRelevant), and settling for it is what made short and
-	// numeric titles look like an empty tracker. Both spellings go to the
-	// trackers — the client sends the Latin name and the Russian title, and the
-	// Russian trackers are asked for the Russian one first.
-	if err == nil && !searchpkg.RowsRelevant(items, params.Relased, search, altname) &&
-		s.liveSearchQueries(r.Context(), []string{search, altname}) {
-		if live, liveErr := s.torrentsSearch(r.Context(), params); liveErr == nil && len(live) > 0 {
-			items = live
-		} else if liveErr == nil {
-			// The strict re-read drops the rows a tracker just handed over:
-			// freshly parsed ones often come with relased=0. One read without
-			// the year filter picks them up.
-			if params.Relased > 0 {
-				soft := params
-				soft.Relased = 0
-				if live, softErr := s.torrentsSearch(r.Context(), soft); softErr == nil && len(live) > 0 {
-					items = live
-				}
-			}
+	// Lampa gets the current index snapshot immediately — even when it is
+	// empty or partial — and the tracker refresh runs in the background. The
+	// next request sees whatever the trackers saved. Single-flight and the
+	// live-search cache window keep repeated requests from storming trackers;
+	// both spellings go out because Lampa sends the Latin and Russian titles.
+	if err == nil && live && params.Relased > 0 && !searchpkg.RowsRelevant(items, params.Relased, search, altname) {
+		// A tracker's fresh row often carries relased=0; without the strict
+		// year filter it is visible on the next request.
+		soft := params
+		soft.Relased = 0
+		if softItems, softErr := s.torrentsSearch(r.Context(), soft); softErr == nil && len(softItems) > 0 {
+			items = softItems
 		}
-		if len(items) == 0 {
-			for _, fb := range searchFallbacks(search) {
-				retryParams := params
-				retryParams.Search = fb.Query
-				if retryParams.Season == 0 {
-					retryParams.Season = fb.Season
-				}
-				if retryParams.Relased == 0 {
-					retryParams.Relased = fb.Year
-				}
-				if retry, retryErr := s.torrentsSearch(r.Context(), retryParams); retryErr == nil && len(retry) > 0 {
-					items = retry
-					break
-				}
-			}
-		}
+	}
+	if err == nil && live {
+		s.refreshLiveSearch(search, altname)
 	}
 	if err != nil {
 		writeCanonicalJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -745,22 +731,29 @@ func (s *Server) handleTorrents(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	data := writeCanonicalJSONCached(w, http.StatusOK, out)
-	// An empty answer is not cached while on-demand search is on: the next
-	// request has to be allowed to go and look again, and a cached [] would
-	// answer it instantly for the next five minutes.
-	if data != nil && (len(items) > 0 || !s.liveSearchEnabled()) {
+	// While live search is on neither an empty nor a populated snapshot is
+	// cached: the background lookup is expected to change it, and the next
+	// Lampa request has to re-read the index.
+	if data != nil && !live {
 		s.cache.Set(cacheKey, data)
 	}
 }
 
 func (s *Server) handleQualitys(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	name := firstQueryURL(q, "name")
+	originalname := firstQueryURL(q, "originalname", "originalName")
 	page := parseOptionalInt(q, "page", 1)
 	take := parseOptionalInt(q, "take", 1000)
-	items, err := s.qualitysSearch(r.Context(), firstQueryURL(q, "name"), firstQueryURL(q, "originalname", "originalName"), firstQueryURL(q, "type"), page, take)
+	items, err := s.qualitysSearch(r.Context(), name, originalname, firstQueryURL(q, "type"), page, take)
 	if err != nil {
 		writeCanonicalJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
+	}
+	// Lampa's quality table is also a title request: return the current table
+	// immediately and refresh that title in the background for the next call.
+	if s.liveSearchEnabled() {
+		s.refreshLiveSearch(name, originalname)
 	}
 	writeCanonicalJSON(w, http.StatusOK, items)
 }
