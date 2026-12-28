@@ -385,11 +385,15 @@ livesearch:
 How it behaves:
 
 1. Local search first — `torrents`, the Jackett endpoint, Torznab and Prowlarr
-   all go through the same path. Lampa always gets the current local snapshot
-   immediately, even when it is empty or already has rows; trackers refresh the
-   database in the background. Lampa responses are not cached while `livesearch`
-   is on, so the next request re-reads the index and sees rows saved by the
-   background lookup.
+   all go through the same path. When the local snapshot has visible rows,
+   Lampa gets it immediately while trackers refresh the database in the
+   background. When nothing is visible (the index is empty or every row was
+   hidden by the dead-torrent filter), the Lampa request does not return an
+   instant `[]`: it waits for the live lookup (up to `timeout_ms`) and returns
+   the fresh rows in that same response; the query cache window does not
+   suppress such an empty refresh. Lampa responses are not cached while
+   `livesearch` is on, so the next request re-reads the index and sees rows
+   saved by the background lookup.
 2. Torznab and Prowlarr keep the old behaviour: synchronous lookup only for an
    empty result, with the caller waiting at most `timeout_ms`. With `livesearch`
    off every endpoint answers from the index and ordinary cache only.

@@ -602,10 +602,10 @@ func TestHandleTorrentsReturnsExistingRowsAndRefreshesInBackground(t *testing.T)
 	}
 }
 
-// An empty first response is useful too: Lampa should not hold the user for
-// the tracker timeout, and the second request is answered from the refreshed
-// index.
-func TestHandleTorrentsEmptyReturnsImmediateAndUsesBackgroundRefresh(t *testing.T) {
+// An empty visible result must not turn into an instant []: Lampa pressed
+// refresh on a title it has nothing to show for, so the request waits for the
+// live lookup and returns the rows it found in the same response.
+func TestHandleTorrentsEmptyWaitsForLiveSearch(t *testing.T) {
 	fresh := storage.TorrentDetails{"title": "Микки 17 (2025) BDRip", "name": "Микки 17", "originalname": "Mickey 17", "relased": 2025, "url": "u2", "trackerName": "rutracker"}
 	var refreshed atomic.Bool
 	db := &fakeTorrentsDB{rows: func(p storage.TorrentsParams) []storage.TorrentDetails {
@@ -639,31 +639,66 @@ func TestHandleTorrentsEmptyReturnsImmediateAndUsesBackgroundRefresh(t *testing.
 		liveOverride: map[string]quickSearcher{"rutor": tracker},
 	}
 	path := "/api/v1.0/torrents?search=" + url.QueryEscape("Микки 17") + "&relased=2025"
-	first := httptest.NewRecorder()
-	requestStarted := time.Now()
-	s.handleTorrents(first, httptest.NewRequest("GET", path, nil))
-	if elapsed := time.Since(requestStarted); elapsed > 500*time.Millisecond {
-		t.Fatalf("пустой первый запрос Lampa ждал трекеры %s", elapsed)
-	}
-	if got := first.Body.String(); got != "[]" {
-		t.Fatalf("первый ответ = %q, ждали пустой массив", got)
-	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		s.handleTorrents(rec, httptest.NewRequest("GET", path, nil))
+		done <- rec
+	}()
 	select {
 	case <-started:
 	case <-time.After(time.Second):
-		t.Fatal("фоновый поиск не запущен для пустого результата")
+		t.Fatal("поиск по трекерам не запущен для пустого результата")
+	}
+	select {
+	case rec := <-done:
+		t.Fatalf("пустой запрос Lampa вернулся до ответа трекеров: %s", rec.Body.String())
+	case <-time.After(50 * time.Millisecond):
 	}
 	releaseNow()
-	waitLiveIdle(t, s)
-
-	second := httptest.NewRecorder()
-	s.handleTorrents(second, httptest.NewRequest("GET", path, nil))
+	var first *httptest.ResponseRecorder
+	select {
+	case first = <-done:
+	case <-time.After(time.Second):
+		t.Fatal("пустой запрос Lampa так и не дождался трекеров")
+	}
+	if first.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", first.Code, first.Body.String())
+	}
 	var out []map[string]any
-	if err := json.Unmarshal(second.Body.Bytes(), &out); err != nil {
+	if err := json.Unmarshal(first.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
 	if len(out) != 1 || out[0]["title"] != fresh["title"] {
-		t.Fatalf("второй ответ = %v, ждали строку фонового поиска", out)
+		t.Fatalf("ответ = %v, ждали строку живого поиска в этом же запросе", out)
+	}
+	waitLiveIdle(t, s)
+}
+
+// A manual refresh of an empty result must actually ask the trackers even
+// when a recent run recorded rows or an empty answer: the cache window exists
+// for warm results, not for turning a refresh into an instant [].
+func TestHandleTorrentsEmptyRefreshBypassesCache(t *testing.T) {
+	tracker := &hookQuick{}
+	s := &Server{
+		Config: app.Config{LiveSearch: app.LiveSearchSettings{
+			Enable: true, TimeoutMs: 300, CacheSeconds: 600,
+		}},
+		DB:           &fakeTorrentsDB{rows: func(storage.TorrentsParams) []storage.TorrentDetails { return nil }},
+		cache:        newSearchCache(time.Minute, 100),
+		liveOverride: map[string]quickSearcher{"rutor": tracker},
+	}
+	path := "/api/v1.0/torrents?search=" + url.QueryEscape("Новый фильм 2099")
+	for i := 0; i < 2; i++ {
+		rec := httptest.NewRecorder()
+		s.handleTorrents(rec, httptest.NewRequest("GET", path, nil))
+		if got := rec.Body.String(); got != "[]" {
+			t.Fatalf("ответ %d = %q, ждали пустой массив", i+1, got)
+		}
+		waitLiveIdle(t, s)
+	}
+	if n := tracker.calls.Load(); n != 2 {
+		t.Errorf("поиск по трекерам вызван %d раз, ждали 2 (обновление пустого списка не должно упираться в кэш)", n)
 	}
 }
 
@@ -741,9 +776,9 @@ func TestHandleJackettReturnsImmediateAndRefreshesInBackground(t *testing.T) {
 	}
 }
 
-// A fresh Jackett row saved with relased=0 must appear on the next request
-// even though Lampa asks with a year. The strict query finds nothing and the
-// local soft read without the year surfaces the background result.
+// A fresh Jackett row saved with relased=0 must appear even though Lampa asks
+// with a year and the local index was empty: the empty-visible request waits
+// for the live lookup and the soft read without the year surfaces it.
 func TestHandleJackettYearQuerySeesFreshBackgroundRow(t *testing.T) {
 	fresh := storage.TorrentDetails{"title": "Джозефина (2026) WEB-DL", "name": "Джозефина", "originalname": "Josephine", "relased": 0, "url": "u1", "trackerName": "rutor", "magnet": "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
 	var refreshed atomic.Bool
@@ -771,23 +806,12 @@ func TestHandleJackettYearQuerySeesFreshBackgroundRow(t *testing.T) {
 	if err := json.Unmarshal(first.Body.Bytes(), &firstOut); err != nil {
 		t.Fatal(err)
 	}
-	if len(firstOut.Results) != 0 {
-		t.Fatalf("первый ответ = %+v, ждали пустой индекс", firstOut)
+	if len(firstOut.Results) != 1 || firstOut.Results[0]["Title"] != fresh["title"] {
+		t.Fatalf("ответ = %+v, ждали свежую строку без года в этом же запросе", firstOut)
 	}
 	waitLiveIdle(t, s)
 	if tracker.calls.Load() == 0 {
-		t.Fatal("фоновый поиск не запущен")
-	}
-	second := httptest.NewRecorder()
-	s.handleJackett(second, httptest.NewRequest("GET", path, nil))
-	var secondOut struct {
-		Results []map[string]any `json:"Results"`
-	}
-	if err := json.Unmarshal(second.Body.Bytes(), &secondOut); err != nil {
-		t.Fatal(err)
-	}
-	if len(secondOut.Results) != 1 || secondOut.Results[0]["Title"] != fresh["title"] {
-		t.Fatalf("второй ответ = %+v, ждали свежую строку без года", secondOut)
+		t.Fatal("поиск по трекерам не запущен")
 	}
 }
 

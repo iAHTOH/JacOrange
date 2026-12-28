@@ -127,6 +127,50 @@ func TestDeadTorrentFilterRecheckCanRestore(t *testing.T) {
 	}
 }
 
+// A dead row hidden by the filter must not turn the refresh into an instant
+// empty answer: the request waits for a forced live lookup and returns its
+// fresh visible rows in the same response.
+func TestHandleTorrentsDeadRowEmptyTriggersLiveSearch(t *testing.T) {
+	deadRow := deadTestItems()[0]
+	fresh := storage.TorrentDetails{
+		"title": "Джуманджи: Великий побег (2026) WEB-DL", "name": "Джуманджи",
+		"originalname": "Jumanji", "relased": 2026, "url": "u2", "trackerName": "uztracker",
+	}
+	var refreshed atomic.Bool
+	db := &fakeTorrentsDB{rows: func(storage.TorrentsParams) []storage.TorrentDetails {
+		if refreshed.Load() {
+			return []storage.TorrentDetails{deadRow, fresh}
+		}
+		return []storage.TorrentDetails{deadRow}
+	}}
+	s := &Server{
+		Config: app.Config{LiveSearch: app.LiveSearchSettings{
+			Enable: true, TimeoutMs: 2000, CacheSeconds: 600,
+		}},
+		DB: db,
+		liveOverride: map[string]quickSearcher{"rutor": &hookQuick{
+			onCall: func() { refreshed.Store(true) },
+		}},
+	}
+	hash, _, _ := core.ParseMagnet(deadRow["magnet"].(string))
+	s.dead.mu.Lock()
+	s.dead.entries = map[string]deadTorrentEntry{
+		hash: {dead: true, nextCheck: time.Now().Add(time.Hour)},
+	}
+	s.dead.mu.Unlock()
+
+	rec := httptest.NewRecorder()
+	s.handleTorrents(rec, httptest.NewRequest("GET", "/api/v1.0/torrents?search=Джуманджи", nil))
+	var out []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 || out[0]["title"] != fresh["title"] {
+		t.Fatalf("ответ = %v, ждали свежую строку после поиска по трекерам", out)
+	}
+	waitLiveIdle(t, s)
+}
+
 func TestHandleTorrentsFiltersDeadOnNextRequest(t *testing.T) {
 	row := deadTestItems()[0]
 	db := &fakeTorrentsDB{rows: func(storage.TorrentsParams) []storage.TorrentDetails {

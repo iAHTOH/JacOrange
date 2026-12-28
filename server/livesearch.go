@@ -35,12 +35,17 @@ import (
 //     fetch that would have landed rows in the index: the next caller asks the
 //     same question and the DB answers it in milliseconds.
 //   - The synchronous path (Torznab/Prowlarr) waits at most the configured
-//     budget for the first answers. Lampa endpoints never wait: they schedule
-//     the lookup and return the index snapshot straight away.
+//     budget for the first answers. Lampa endpoints answer instantly while
+//     there are visible rows; when the local result is empty (including rows
+//     hidden by the dead-torrent filter), the request waits up to the same
+//     budget for a live lookup instead of answering with an empty list before
+//     the trackers have been asked.
 //   - One query is asked once per cache window, and never twice at the same
 //     time. Lampa fans a single title out over /api/v1.0/torrents, qualitys
 //     and the Jackett endpoint within milliseconds of each other; without the
-//     single-flight each of them would walk into the trackers again.
+//     single-flight each of them would walk into the trackers again. An empty
+//     visible result deliberately bypasses the long query cache window: the
+//     user pressed refresh on an empty list, not on an already-answered one.
 
 // quickSearcher is a parser that can look a title up on its tracker right now.
 // Implementations store what they find (they already own the merge/save path)
@@ -54,6 +59,10 @@ type quickSearcher interface {
 // the first one's results instead of duplicating the work.
 type liveSearchRun struct {
 	done chan struct{}
+	// wake gets a non-blocking ping when any tracker saved rows, so a waiting
+	// Lampa request can re-read the index without waiting for the slowest
+	// tracker to time out.
+	wake chan struct{}
 }
 
 // liveSearchRecord is what a lookup left behind: when it started, and whether
@@ -196,6 +205,18 @@ type liveSearchPlan struct {
 // planLiveSearch applies the enable gate, query normalisation, single-flight
 // and cache window. It returns nil when there is nothing to do.
 func (s *Server) planLiveSearch(queries ...string) *liveSearchPlan {
+	return s.planLiveSearchMode(queries, false)
+}
+
+// planLiveSearchForced prepares a lookup for an empty visible Lampa result.
+// Such a request has nothing to show from the index, so the long query cache
+// window must not turn it into an instant []: it still shares an in-flight run
+// and still respects the enable gate.
+func (s *Server) planLiveSearchForced(queries ...string) *liveSearchPlan {
+	return s.planLiveSearchMode(queries, true)
+}
+
+func (s *Server) planLiveSearchMode(queries []string, ignoreCache bool) *liveSearchPlan {
 	queries = liveQueryList(queries...)
 	if len(queries) == 0 || !s.liveSearchEnabled() {
 		return nil
@@ -219,13 +240,13 @@ func (s *Server) planLiveSearch(queries ...string) *liveSearchPlan {
 		s.live.mu.Unlock()
 		return &liveSearchPlan{key: key, queries: queries, run: run, budget: budget}
 	}
-	if cacheWindow > 0 {
+	if !ignoreCache && cacheWindow > 0 {
 		if rec, ok := s.live.lastRun[key]; ok && time.Since(rec.when) < liveCacheWindow(rec, cacheWindow) {
 			s.live.mu.Unlock()
 			return nil
 		}
 	}
-	run := &liveSearchRun{done: make(chan struct{})}
+	run := &liveSearchRun{done: make(chan struct{}), wake: make(chan struct{}, 1)}
 	s.live.inflight[key] = run
 	s.live.lastRun[key] = liveSearchRecord{when: time.Now()}
 	// One entry per distinct query, forever, would be a slow leak on a server
@@ -370,6 +391,37 @@ func (s *Server) waitLiveSearch(ctx context.Context, run *liveSearchRun, budget 
 	return true
 }
 
+// waitLiveSearchRows waits until hasRows reports a visible result, the run
+// finishes, the budget expires, or the client disconnects. After each tracker
+// wake it re-reads the index: one fast tracker is enough to answer Lampa even
+// while a slow tracker is still stuck on a dead peer.
+func (s *Server) waitLiveSearchRows(ctx context.Context, run *liveSearchRun, budget time.Duration, hasRows func() (bool, error)) error {
+	if run == nil {
+		return nil
+	}
+	if budget <= 0 {
+		budget = time.Duration(app.DefaultLiveSearchTimeoutMs) * time.Millisecond
+	}
+	timer := time.NewTimer(budget)
+	defer timer.Stop()
+	for {
+		ok, err := hasRows()
+		if err != nil || ok {
+			return err
+		}
+		select {
+		case <-run.wake:
+		case <-run.done:
+			_, err := hasRows()
+			return err
+		case <-timer.C:
+			return nil
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
 // runLiveSearch fires every configured tracker at once and closes run.done
 // when all of them have answered.
 func (s *Server) runLiveSearch(key string, queries []string, run *liveSearchRun) {
@@ -396,14 +448,19 @@ func (s *Server) runLiveSearch(key string, queries []string, run *liveSearchRun)
 		wg.Add(1)
 		go func(name string, qs quickSearcher) {
 			defer wg.Done()
-			added.Add(s.searchOneTracker(lctx, name, qs, queries))
+			if n := s.searchOneTracker(lctx, name, qs, queries); n > 0 {
+				added.Add(n)
+				select {
+				case run.wake <- struct{}{}:
+				default:
+				}
+			}
 		}(name, qs)
 	}
 
 	s.Background(func() {
 		wg.Wait()
 		cancel()
-		close(run.done)
 		empty := added.Load() == 0
 		s.live.mu.Lock()
 		if empty {
@@ -414,6 +471,9 @@ func (s *Server) runLiveSearch(key string, queries []string, run *liveSearchRun)
 		}
 		delete(s.live.inflight, key)
 		s.live.mu.Unlock()
+		// Clear the bookkeeping before waking waiters so a request that
+		// immediately retries an empty result does not share a finished run.
+		close(run.done)
 	})
 }
 
@@ -527,28 +587,57 @@ func (s *Server) jackettLocalSearch(ctx context.Context, params storage.SearchPa
 }
 
 // jackettSearchWithBackgroundRefresh is the Lampa path of the Jackett JSON
-// endpoint: return the current local answer immediately and schedule the
-// tracker refresh in the background. A title the index already knows still
-// gets refreshed, so the next request sees new releases from all configured
-// trackers.
-func (s *Server) jackettSearchWithBackgroundRefresh(ctx context.Context, params storage.SearchParams) (storage.JackettResult, error) {
-	res, answered, err := s.jackettLocalSearch(ctx, params)
+// endpoint: return visible local rows immediately and schedule the tracker
+// refresh in the background; if filtering leaves nothing to show, wait for the
+// live lookup and return its fresh rows in the same response.
+func (s *Server) jackettSearchWithBackgroundRefresh(ctx context.Context, params storage.SearchParams, filter func([]storage.TorrentDetails) []storage.TorrentDetails) (storage.JackettResult, error) {
+	local := func() (storage.JackettResult, error) {
+		res, answered, err := s.jackettLocalSearch(ctx, params)
+		if err != nil {
+			return res, err
+		}
+		// Freshly saved tracker rows often have relased=0, so the strict year
+		// query would hide them on the next request. Read once without the
+		// year when the strict answer found nothing (the same fallback the
+		// synchronous path uses after a live lookup).
+		if !answered && params.Year > 0 {
+			soft := params
+			soft.Year = 0
+			if live, liveErr := s.jackettSearch(ctx, soft); liveErr == nil && len(live.Results) > 0 {
+				res = live
+			}
+		}
+		if filter != nil {
+			res.Results = filter(res.Results)
+		}
+		return res, nil
+	}
+
+	res, err := local()
 	if err != nil {
 		return res, err
 	}
-	// Freshly saved tracker rows often have relased=0, so the strict year
-	// query would hide them on the next request. Read once without the year
-	// when the strict answer found nothing (the same fallback the synchronous
-	// path uses after a live lookup).
-	if !answered && params.Year > 0 {
-		soft := params
-		soft.Year = 0
-		if live, liveErr := s.jackettSearch(ctx, soft); liveErr == nil && len(live.Results) > 0 {
-			res = live
-		}
+	queries := []string{params.Title, params.Query, params.TitleOriginal}
+	if len(res.Results) > 0 {
+		s.refreshLiveSearch(queries...)
+		return res, nil
 	}
-	s.refreshLiveSearch(params.Title, params.Query, params.TitleOriginal)
-	return res, nil
+	plan := s.planLiveSearchForced(queries...)
+	if plan == nil {
+		return res, nil
+	}
+	if plan.started {
+		s.runLiveSearch(plan.key, plan.queries, plan.run)
+	}
+	err = s.waitLiveSearchRows(ctx, plan.run, plan.budget, func() (bool, error) {
+		fresh, err := local()
+		if err != nil {
+			return false, err
+		}
+		res = fresh
+		return len(fresh.Results) > 0, nil
+	})
+	return res, err
 }
 
 // jackettSearchWithLive is the synchronous path used by Torznab and Prowlarr:

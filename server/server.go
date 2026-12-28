@@ -611,18 +611,23 @@ func (s *Server) handleJackett(w http.ResponseWriter, r *http.Request) {
 	}
 	// Local index and fallbacks immediately; with live search on, the tracker
 	// refresh runs in the background so the next Lampa request gets fresh rows.
-	res, err := s.jackettSearchWithBackgroundRefresh(r.Context(), params)
+	// If that leaves nothing visible, the helper waits for the live lookup and
+	// reads the fresh rows before answering.
+	indexerFilter := !aggregateIndexerNames[strings.ToLower(indexer)]
+	res, err := s.jackettSearchWithBackgroundRefresh(r.Context(), params, func(items []storage.TorrentDetails) []storage.TorrentDetails {
+		if indexerFilter {
+			items = filterByTracker(items, indexer)
+		}
+		if live {
+			items = s.filterDeadTorrents(items)
+		}
+		return items
+	})
 	if err != nil {
 		writeCanonicalJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "jacred": true, "Results": []any{}})
 		return
 	}
 	items := res.Results
-	if !aggregateIndexerNames[strings.ToLower(indexer)] {
-		items = filterByTracker(items, indexer)
-	}
-	if live {
-		items = s.filterDeadTorrents(items)
-	}
 	data := writeCanonicalJSONCached(w, http.StatusOK, map[string]any{"Results": s.buildResults(items, res.RqNum), "jacred": true})
 	if data != nil && !live {
 		s.cache.Set(cacheKey, data)
@@ -671,52 +676,76 @@ func (s *Server) handleTorrents(w http.ResponseWriter, r *http.Request) {
 		Quality:   atoi(firstQueryURL(q, "quality")),
 		Season:    atoi(firstQueryURL(q, "season")),
 	}
-	items, err := s.torrentsSearch(r.Context(), params)
-	if err == nil && len(items) == 0 {
-		// Same fallbacks as the other two search paths (searchfallback.go),
-		// except this endpoint can filter by season *and* by year — so both
-		// numbers are put to work instead of thrown away, and a request for
-		// "Пацаны 2 сезон" stays a request for season 2 rather than widening to
-		// every season. An explicit season=/relased= always wins: that is what
-		// the caller actually asked for, the other is inferred from prose.
-		for _, fb := range searchFallbacks(search) {
-			retryParams := params
-			retryParams.Search = fb.Query
-			if retryParams.Season == 0 {
-				retryParams.Season = fb.Season
-			}
-			if retryParams.Relased == 0 {
-				retryParams.Relased = fb.Year
-			}
-			if retry, retryErr := s.torrentsSearch(r.Context(), retryParams); retryErr == nil && len(retry) > 0 {
-				items = retry
-				break
+	localSearch := func(ctx context.Context) ([]storage.TorrentDetails, error) {
+		items, err := s.torrentsSearch(ctx, params)
+		if err == nil && len(items) == 0 {
+			// Same fallbacks as the other two search paths (searchfallback.go),
+			// except this endpoint can filter by season *and* by year — so both
+			// numbers are put to work instead of thrown away, and a request for
+			// "Пацаны 2 сезон" stays a request for season 2 rather than widening to
+			// every season. An explicit season=/relased= always wins: that is what
+			// the caller actually asked for, the other is inferred from prose.
+			for _, fb := range searchFallbacks(search) {
+				retryParams := params
+				retryParams.Search = fb.Query
+				if retryParams.Season == 0 {
+					retryParams.Season = fb.Season
+				}
+				if retryParams.Relased == 0 {
+					retryParams.Relased = fb.Year
+				}
+				if retry, retryErr := s.torrentsSearch(ctx, retryParams); retryErr == nil && len(retry) > 0 {
+					items = retry
+					break
+				}
 			}
 		}
-	}
-	// Lampa gets the current index snapshot immediately — even when it is
-	// empty or partial — and the tracker refresh runs in the background. The
-	// next request sees whatever the trackers saved. Single-flight and the
-	// live-search cache window keep repeated requests from storming trackers;
-	// both spellings go out because Lampa sends the Latin and Russian titles.
-	if err == nil && live && params.Relased > 0 && !searchpkg.RowsRelevant(items, params.Relased, search, altname) {
-		// A tracker's fresh row often carries relased=0; without the strict
-		// year filter it is visible on the next request.
-		soft := params
-		soft.Relased = 0
-		if softItems, softErr := s.torrentsSearch(r.Context(), soft); softErr == nil && len(softItems) > 0 {
-			items = softItems
+		if err == nil && live && params.Relased > 0 && !searchpkg.RowsRelevant(items, params.Relased, search, altname) {
+			// A tracker's fresh row often carries relased=0; without the strict
+			// year filter it is visible on the next request.
+			soft := params
+			soft.Relased = 0
+			if softItems, softErr := s.torrentsSearch(ctx, soft); softErr == nil && len(softItems) > 0 {
+				items = softItems
+			}
 		}
+		if err == nil && live {
+			items = s.filterDeadTorrents(items)
+		}
+		return items, err
 	}
-	if err == nil && live {
-		s.refreshLiveSearch(search, altname)
-	}
+	items, err := localSearch(r.Context())
 	if err != nil {
 		writeCanonicalJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	// Lampa gets the current visible snapshot immediately when there is
+	// something to show, and the tracker refresh runs in the background. When
+	// the visible result is empty (nothing in the index, or every row was
+	// hidden as dead), wait for the live lookup and return its fresh rows in
+	// this same request instead of immediately answering with an empty list.
 	if live {
-		items = s.filterDeadTorrents(items)
+		if len(items) > 0 {
+			s.refreshLiveSearch(search, altname)
+		} else {
+			plan := s.planLiveSearchForced(search, altname)
+			if plan != nil {
+				if plan.started {
+					s.runLiveSearch(plan.key, plan.queries, plan.run)
+				}
+				if err := s.waitLiveSearchRows(r.Context(), plan.run, plan.budget, func() (bool, error) {
+					fresh, err := localSearch(r.Context())
+					if err != nil {
+						return false, err
+					}
+					items = fresh
+					return len(fresh) > 0, nil
+				}); err != nil {
+					writeCanonicalJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+					return
+				}
+			}
+		}
 	}
 	out := make([]map[string]any, 0, len(items))
 	for _, i := range items {
