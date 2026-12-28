@@ -554,6 +554,7 @@ type Config struct {
 	Toloka          TrackerSettings      `json:"Toloka"`
 	Mazepa          TrackerSettings      `json:"Mazepa"`
 	Rutracker       TrackerSettings      `json:"Rutracker"`
+	RuTrackerRU     TrackerSettings      `json:"RuTrackerRU"`
 	Selezen         TrackerSettings      `json:"Selezen"`
 	Lostfilm        TrackerSettings      `json:"Lostfilm"`
 	Animelayer      TrackerSettings      `json:"Animelayer"`
@@ -565,6 +566,7 @@ type Config struct {
 	Leproduction    TrackerSettings      `json:"Leproduction"`
 	Korsars         TrackerSettings      `json:"Korsars"`
 	Ultradox        TrackerSettings      `json:"Ultradox"`
+	UzTracker       TrackerSettings      `json:"UzTracker"`
 	Viruseproject   TrackerSettings      `json:"Viruseproject"`
 	Anibelka        TrackerSettings      `json:"Anibelka"`
 	SubsPlease      TrackerSettings      `json:"SubsPlease"`

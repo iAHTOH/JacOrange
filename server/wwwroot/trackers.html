@@ -335,7 +335,7 @@
       // Иконки трекеров лежат локально в img/ico и раздаются с суточным кэшем.
       // bitruapi использует логотип bitru; для остальных без отдельного файла
       // сразу показываем нейтральную заглушку, не создавая лишний 404.
-      var TRACKER_ICONS = { bitruapi: 'bitru', rudub: '', subsplease: '' };
+      var TRACKER_ICONS = { bitruapi: 'bitru', rudub: '', subsplease: '', rutrackerru: '', uztracker: '' };
       function trackerIconPath(name) {
         var safe = String(name || '').toLowerCase().replace(/[^a-z0-9_-]/g, '');
         if (Object.prototype.hasOwnProperty.call(TRACKER_ICONS, safe)) safe = TRACKER_ICONS[safe];

@@ -23,11 +23,13 @@ import (
 	"jacorange/cron/rudub"
 	"jacorange/cron/rutor"
 	"jacorange/cron/rutracker"
+	"jacorange/cron/rutrackerru"
 	"jacorange/cron/selezen"
 	"jacorange/cron/subsplease"
 	"jacorange/cron/toloka"
 	"jacorange/cron/torrentby"
 	"jacorange/cron/ultradox"
+	"jacorange/cron/uztracker"
 	"jacorange/cron/viruseproject"
 	"jacorange/storage"
 )
@@ -222,6 +224,12 @@ var parserRuntimeDefs = []parserRuntimeDef{
 			func(s *Server) http.HandlerFunc { return s.handleCronRutrackerParseLatest }),
 	},
 	{
+		Def:    parserDef("rutrackerru"),
+		New:    func(cfg app.Config, db storage.Store, dataDir string) any { return rutrackerru.New(cfg, db, dataDir) },
+		Bind:   func(s *Server, p any) { s.RuTrackerRUParser = p.(*rutrackerru.Parser) },
+		Routes: []parserRoute{route("/cron/rutrackerru/parse", func(s *Server) http.HandlerFunc { return s.handleCronRuTrackerRUParse })},
+	},
+	{
 		Def:  parserDef("selezen"),
 		New:  func(cfg app.Config, db storage.Store, dataDir string) any { return selezen.New(cfg, db, dataDir) },
 		Bind: func(s *Server, p any) { s.SelezenParser = p.(*selezen.Parser) },
@@ -269,6 +277,12 @@ var parserRuntimeDefs = []parserRuntimeDef{
 			func(s *Server) http.HandlerFunc { return s.handleCronUltradoxUpdateTasksParse },
 			func(s *Server) http.HandlerFunc { return s.handleCronUltradoxParseAllTask },
 			func(s *Server) http.HandlerFunc { return s.handleCronUltradoxParseLatest }),
+	},
+	{
+		Def:    parserDef("uztracker"),
+		New:    func(cfg app.Config, db storage.Store, dataDir string) any { return uztracker.New(cfg, db, dataDir) },
+		Bind:   func(s *Server, p any) { s.UzTrackerParser = p.(*uztracker.Parser) },
+		Routes: []parserRoute{route("/cron/uztracker/parse", func(s *Server) http.HandlerFunc { return s.handleCronUzTrackerParse })},
 	},
 	{
 		Def:    parserDef("viruseproject"),

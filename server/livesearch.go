@@ -82,7 +82,7 @@ var liveSearchEmptyCacheWindow = 60 * time.Second
 // in a stable order so the log lines and the config filter do not depend on
 // map iteration.
 func (s *Server) liveSearchTrackers() []string {
-	return []string{"kinozal", "nnmclub", "rutracker", "rutor"}
+	return []string{"kinozal", "nnmclub", "rutracker", "rutrackerru", "rutor", "uztracker"}
 }
 
 // liveSearcher returns the parser behind a tracker name, or nil when that
@@ -101,6 +101,14 @@ func (s *Server) liveSearcher(name string) quickSearcher {
 	case "rutracker":
 		if s.RutrackerParser != nil {
 			return s.RutrackerParser
+		}
+	case "rutrackerru":
+		if s.RuTrackerRUParser != nil {
+			return s.RuTrackerRUParser
+		}
+	case "uztracker":
+		if s.UzTrackerParser != nil {
+			return s.UzTrackerParser
 		}
 	case "kinozal":
 		if s.KinozalParser != nil {

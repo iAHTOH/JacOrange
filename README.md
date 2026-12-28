@@ -1,6 +1,6 @@
 # JacOrange
 
-A multi-tracker torrent aggregator in a single Go binary. 25 parsers cover 24
+A multi-tracker torrent aggregator in a single Go binary. 27 parsers cover 26
 trackers — mostly Russian and Ukrainian, plus one English-language anime release
 group — feeding one database behind search, sync and stats APIs, with
 a Jackett-compatible endpoint for clients that expect one.
@@ -581,13 +581,13 @@ Multi-category parsers also include `"by_category": [...]`.
 
 ### Parsing Strategies
 
-There are five distinct parsing strategies across the 25 parsers:
+There are five distinct parsing strategies across the 27 parsers:
 
 #### 1. Single-page (`page=N`)
 
 Parse exactly one page. Default is page 0 (most recent) for most trackers; Bitru defaults to page 1.
 
-**Trackers:** Rutor, Selezen, Bitru, Kinozal, NNMClub, RuTracker, TorrentBy, Toloka, Korsars, Ultradox, Anibelka
+**Trackers:** Rutor, Selezen, Bitru, Kinozal, NNMClub, RuTracker, RuTracker.RU, UzTracker, TorrentBy, Toloka, Korsars, Ultradox, Anibelka
 
 > Note: Rutor, Bitru, Kinozal, NNMClub, RuTracker, TorrentBy, Toloka also support task-based parsing (see §4 below). The `parse?page=N` endpoint is available as a single-page fallback.
 
@@ -1653,14 +1653,14 @@ When `web: true`, five pages are served. The UI assets (HTML, icons, manifest) a
 | `/` | `index.html` — torrent search (Kinopoisk / IMDB / title), filters, magnet links, TorrServer launcher |
 | `/stats` | `stats.html` — per-tracker statistics dashboard (new/updated/checked counts, last run time) |
 | `/settings` | `settings.html` — editor for the full `init.yaml` config (server, logging, sync, trackers, proxies) |
-| `/trackers` | `trackers.html` — health of all 25 parsers: last run, route, authorization, run-now |
+| `/trackers` | `trackers.html` — health of all 27 parsers: last run, route, authorization, run-now |
 | `/schedule` | `schedule.html` — editor for the `crontab` file, with a run button per rule (see [Cron Examples](#cron-examples)) |
 | `/opensearch.xml` | OpenSearch description, so the browser can search this instance from its address bar |
 | `/login` | `login.html` — the login and forced password change form (see [Panel Account](#panel-account-login)) |
 
 Every panel page and `/admin/*` requires the login (a single account, the administrator) while `auth.enable: true`, which is the default.
 
-The Settings page talks to `/admin/config` (GET to load, POST to save) and is local-only (`127.0.0.1` / RFC1918 / link-local / ULA). On save the server writes `init.yaml` atomically, re-parses it with the same loader used on startup, and calls `UpdateConfig` to apply new values to the running server, DB, and all 25 parsers — no restart needed.
+The Settings page talks to `/admin/config` (GET to load, POST to save) and is local-only (`127.0.0.1` / RFC1918 / link-local / ULA). On save the server writes `init.yaml` atomically, re-parses it with the same loader used on startup, and calls `UpdateConfig` to apply new values to the running server, DB, and all 27 parsers — no restart needed.
 
 ### `GET /admin/config`
 

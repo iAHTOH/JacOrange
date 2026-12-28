@@ -457,6 +457,34 @@ Rutracker:
     u: ""
     p: ""
 
+# ── RuTracker.RU ──────────────────────────────────────────────────────────────
+# Public TorrentPier II tracker (NOT rutracker.org — different site).
+# Account is optional; login u/p or cookie can be supplied if the site starts
+# requiring a session. The site may be blocked by an ISP filter: enable
+# useproxy with a matching globalproxy rule when direct access is unavailable.
+# Supports: parse?page=N and on-demand live search.
+
+RuTrackerRU:
+  host: "http://rutracker.ru"
+  parseDelay: 7000
+  login:
+    u: ""
+    p: ""
+
+# ── UzTracker ─────────────────────────────────────────────────────────────────
+# Semi-private TorrentPier II tracker. Login is REQUIRED. Cloudflare challenge
+# is handled by the external Byparr/FlareSolverr service; the login form uses
+# its _token CSRF field. Saved sessions are reused until the site rejects them,
+# then the parser logs in again once and retries.
+# Supports: parse?page=N and on-demand live search.
+
+UzTracker:
+  host: "https://uztracker.me"
+  parseDelay: 7000
+  login:
+    u: ""
+    p: ""
+
 # ── Selezen ───────────────────────────────────────────────────────────────────
 # Auth: login optional  |  CF-protected
 # The host below is the built-in default; the site has also been reachable as

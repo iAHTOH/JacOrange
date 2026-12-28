@@ -42,11 +42,13 @@ import (
 	"jacorange/cron/rudub"
 	"jacorange/cron/rutor"
 	"jacorange/cron/rutracker"
+	"jacorange/cron/rutrackerru"
 	"jacorange/cron/selezen"
 	"jacorange/cron/subsplease"
 	"jacorange/cron/toloka"
 	"jacorange/cron/torrentby"
 	"jacorange/cron/ultradox"
+	"jacorange/cron/uztracker"
 	"jacorange/cron/viruseproject"
 	"sync"
 	"sync/atomic"
@@ -118,6 +120,8 @@ type Server struct {
 	NNMClubParser       *nnmclub.Parser
 	LostfilmParser      *lostfilm.Parser
 	RutrackerParser     *rutracker.Parser
+	RuTrackerRUParser   *rutrackerru.Parser
+	UzTrackerParser     *uztracker.Parser
 	KinozalParser       *kinozal.Parser
 	TolokaParser        *toloka.Parser
 	SelezenParser       *selezen.Parser
@@ -1163,6 +1167,32 @@ func (s *Server) handleCronKorsarsParseLatest(w http.ResponseWriter, r *http.Req
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "text": textRes})
+}
+
+func (s *Server) handleCronRuTrackerRUParse(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	res, err := s.RuTrackerRUParser.Parse(cronCtx(r), parseOptionalInt(r.URL.Query(), "page", 0))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "status": cronErrorStatus(err, res.Status)})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": res.Status, "fetched": res.Fetched, "added": res.Added, "updated": res.Updated, "skipped": res.Skipped, "failed": res.Failed, "text": fmt.Sprintf("fetched=%d +%d ~%d =%d failed=%d", res.Fetched, res.Added, res.Updated, res.Skipped, res.Failed)})
+}
+
+func (s *Server) handleCronUzTrackerParse(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	res, err := s.UzTrackerParser.Parse(cronCtx(r), parseOptionalInt(r.URL.Query(), "page", 0))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "status": cronErrorStatus(err, res.Status)})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": res.Status, "fetched": res.Fetched, "added": res.Added, "updated": res.Updated, "skipped": res.Skipped, "failed": res.Failed, "text": fmt.Sprintf("fetched=%d +%d ~%d =%d failed=%d", res.Fetched, res.Added, res.Updated, res.Skipped, res.Failed)})
 }
 
 func (s *Server) handleCronUltradoxParse(w http.ResponseWriter, r *http.Request) {

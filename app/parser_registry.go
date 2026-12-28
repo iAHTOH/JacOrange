@@ -43,11 +43,13 @@ var parserDefs = []ParserDef{
 	{Name: "rudub", Section: "Rudub", Default: trackerDefaults("https://rudub.world", 8, 7000, false), Config: func(c *Config) *TrackerSettings { return &c.Rudub }},
 	{Name: "rutor", Section: "Rutor", Default: trackerDefaults("https://rutor.is", 8, 7000, false), Config: func(c *Config) *TrackerSettings { return &c.Rutor }},
 	{Name: "rutracker", Section: "Rutracker", Default: trackerDefaults("https://rutracker.org", 8, 7000, false), Config: func(c *Config) *TrackerSettings { return &c.Rutracker }},
+	{Name: "rutrackerru", Section: "RuTrackerRU", Aliases: []string{"rutracker-ru"}, Default: trackerDefaults("http://rutracker.ru", 8, 7000, false), Config: func(c *Config) *TrackerSettings { return &c.RuTrackerRU }},
 	{Name: "selezen", Section: "Selezen", Default: trackerDefaults("https://use.selezen.club", 8, 7000, false), Config: func(c *Config) *TrackerSettings { return &c.Selezen }},
 	{Name: "subsplease", Section: "SubsPlease", Default: trackerDefaults("https://subsplease.org", 30, 1000, false), Config: func(c *Config) *TrackerSettings { return &c.SubsPlease }},
 	{Name: "toloka", Section: "Toloka", Default: trackerDefaults("https://toloka.to", 8, 7000, false), Config: func(c *Config) *TrackerSettings { return &c.Toloka }},
 	{Name: "torrentby", Section: "TorrentBy", Default: trackerDefaults("https://torrent.by", 8, 7000, true), Config: func(c *Config) *TrackerSettings { return &c.TorrentBy }},
 	{Name: "ultradox", Section: "Ultradox", Default: trackerDefaults("https://ultradox.vip", 8, 7000, false), Config: func(c *Config) *TrackerSettings { return &c.Ultradox }},
+	{Name: "uztracker", Section: "UzTracker", Default: trackerDefaults("https://uztracker.me", 8, 7000, false), Config: func(c *Config) *TrackerSettings { return &c.UzTracker }},
 	{Name: "viruseproject", Section: "Viruseproject", Default: trackerDefaults("https://viruseproject.tv", 8, 7000, false), Config: func(c *Config) *TrackerSettings { return &c.Viruseproject }},
 }
 
