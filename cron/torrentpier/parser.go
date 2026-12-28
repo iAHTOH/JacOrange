@@ -702,22 +702,45 @@ func parseRows(body, host string, typesFn func(string) []string) []storage.Torre
 	return out
 }
 
-func (p *Parser) resolveMagnet(ctx context.Context, item storage.TorrentDetails) bool {
-	if strings.TrimSpace(asString(item["magnet"])) != "" {
-		delete(item, "_dl")
-		return true
+// magnetNeedsTorrentDownload сообщает, что magnet из разметки трекера
+// испорчен и info-hash надо брать из .torrent. UzTracker иногда отдаёт в
+// magnet-ссылке сырые байты info-hash, прогнанные через UTF-8 с заменой
+// невалидных последовательностей на U+FFFD (EF BF BD): такая строка всё ещё
+// выглядит как 40 hex-символов, но хэш неверный и TorrServer не может найти
+// пиров. Невалидный/неполный xt ловим тем же условием.
+func magnetNeedsTorrentDownload(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false
 	}
+	hexHash, _, _ := core.ParseMagnet(raw)
+	if hexHash == "" {
+		return strings.Contains(strings.ToLower(raw), "urn:btih:")
+	}
+	return strings.Contains(strings.ToLower(hexHash), "efbfbd")
+}
+
+func (p *Parser) resolveMagnet(ctx context.Context, item storage.TorrentDetails) bool {
+	magnet := strings.TrimSpace(asString(item["magnet"]))
 	dl := strings.TrimSpace(asString(item["_dl"]))
 	delete(item, "_dl")
+	if magnet != "" && !(dl != "" && magnetNeedsTorrentDownload(magnet)) {
+		return true
+	}
 	if dl == "" {
+		// Нет ни magnet, ни .torrent — либо magnet испорчен, а ссылки на
+		// .torrent нет: сохранять строку с неверным info-hash нельзя.
 		return false
+	}
+	if magnet != "" {
+		log.Printf("%s: magnet hash is corrupted, fetching .torrent from %s", p.opts.Name, dl)
 	}
 	data, err := p.fetchBytes(ctx, dl)
 	if err != nil {
 		log.Printf("%s: download magnet failed url=%s: %v", p.opts.Name, dl, err)
 		return false
 	}
-	magnet, err := core.TorrentBytesToMagnetErr(data)
+	magnet, err = core.TorrentBytesToMagnetErr(data)
 	if err != nil || strings.TrimSpace(magnet) == "" {
 		log.Printf("%s: torrent from %s did not yield a magnet: %v", p.opts.Name, dl, err)
 		return false

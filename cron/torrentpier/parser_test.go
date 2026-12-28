@@ -113,6 +113,24 @@ func TestParseRowsUzTrackerNewMarkup(t *testing.T) {
 	}
 }
 
+func TestMagnetNeedsTorrentDownload(t *testing.T) {
+	cases := []struct {
+		magnet string
+		want   bool
+	}{
+		{"magnet:?xt=urn:btih:11488e68e65fb090d7d5a7ee39d85bbc07507e7c&dn=Le+Mans", false},
+		// UzTracker отдаёт такой хэш из-за потери невалидного UTF-8.
+		{"magnet:?xt=urn:btih:1148efbfbd68efbfbd5fefbfbdefbfbdefbfbdd5&dn=Le+Mans", true},
+		{"magnet:?xt=urn:btih:not-a-valid-hash&dn=Le+Mans", true},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := magnetNeedsTorrentDownload(tc.magnet); got != tc.want {
+			t.Errorf("magnetNeedsTorrentDownload(%q) = %v, want %v", tc.magnet, got, tc.want)
+		}
+	}
+}
+
 func TestParseRowsTorrentPier(t *testing.T) {
 	items := parseRows(torRowsFixture, "https://example.test", testTypes)
 	if len(items) != 2 {
