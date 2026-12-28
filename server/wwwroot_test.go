@@ -362,6 +362,23 @@ func TestTrackersPageOwnsTrackerSettings(t *testing.T) {
 	}
 }
 
+// У каждого трекера на /trackers перед названием должна быть его иконка из
+// локального набора img/ico (как в таблице /stats), с запасной заглушкой для
+// трекеров без отдельного файла.
+func TestTrackersPageShowsLocalTrackerIcons(t *testing.T) {
+	page := readWWW(t, "trackers.html")
+	for _, want := range []string{
+		`trackerIconPath`,
+		`./img/ico/`,
+		`tracker-icon`,
+		`tracker-icon--fallback`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("trackers.html: иконки трекеров потеряли %q", want)
+		}
+	}
+}
+
 func TestSettingsListsEveryConfigurableTracker(t *testing.T) {
 	// Секции трекеров теперь читает и сохраняет /trackers (см. выше), поэтому
 	// список из settings.html ушёл; тест оставлен, чтобы поймать возврат
