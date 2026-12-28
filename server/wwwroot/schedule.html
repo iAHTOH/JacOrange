@@ -38,7 +38,7 @@
   <style>
     .sc-row {
       display: grid;
-      grid-template-columns: 40px 185px minmax(220px, 1fr) 124px 88px 76px;
+      grid-template-columns: 48px 185px minmax(220px, 1fr) 124px 88px 76px;
       gap: 12px;
       align-items: center;
       padding: 8px 18px;
@@ -71,6 +71,7 @@
     }
 
     .sc-blank { height: 8px; }
+    .sc-c-toggle { display: flex; align-items: center; min-height: 44px; }
 
     .sc-input {
       width: 100%;
@@ -159,7 +160,7 @@
 
     @media (max-width: 900px) {
       .sc-row {
-        grid-template-columns: 34px 1fr auto;
+        grid-template-columns: 48px minmax(0, 1fr) auto;
         grid-template-areas:
           "tog sched acts"
           "tog url   url"
@@ -309,8 +310,8 @@
           return '' +
             '<div class="sc-row' + (e.disabled ? ' sc-off' : '') + '" data-i="' + i + '">' +
               '<div class="sc-c-toggle">' +
-                '<input type="checkbox" data-act="toggle" data-i="' + i + '"' + (e.disabled ? '' : ' checked') +
-                  ' title="Включить или выключить задачу" aria-label="Включить задачу" />' +
+                '<input type="checkbox" role="switch" data-act="toggle" data-i="' + i + '"' + (e.disabled ? '' : ' checked') +
+                  ' title="Включить или выключить задачу" aria-label="Задача ' + esc(shortLabel(e.url)) + '" />' +
               '</div>' +
               '<div class="sc-c-sched">' +
                 '<input class="sc-input" data-act="spec" data-i="' + i + '" value="' + esc(e.spec) + '"' +
@@ -368,7 +369,7 @@
             } else if (!state.enabled) {
               setNote('warn', 'Встроенный планировщик выключен — этот файл выполняет системный cron. ' +
                 'Правки здесь меняют тот же файл. Чтобы задачи выполнял сам jacorange, включите <code>scheduler</code> в ' +
-                '<a class="underline" href="/settings">настройках</a> и уберите запись из системного cron.');
+                '<a class="underline" href="/settings#scheduler">настройках автоматического сбора</a> и уберите запись из системного cron.');
             } else {
               setNote(null);
             }

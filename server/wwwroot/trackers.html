@@ -469,21 +469,20 @@
       // объект обратно. reqMinute в нём намеренно нет — код его не читает, а
       // значение из init.yaml приходит в черновике и возвращается как есть.
       var FIELDS = [
-        { k: 'host', label: 'host', hint: 'Домен трекера, без схемы' },
-        { k: 'alias', label: 'alias', hint: 'Заменяет host в запросах, если задан' },
-        { k: 'fetchmode', label: 'fetchmode', kind: 'select',
-          options: [['', 'standard (по умолчанию)'], ['flaresolverr', 'flaresolverr']] },
-        { k: 'parseDelay', label: 'parseDelay (мс)', kind: 'number',
+        { k: 'host', label: 'Адрес трекера', hint: 'Основной адрес сайта трекера' },
+        { k: 'alias', label: 'Зеркало трекера', hint: 'Заменяет основной адрес в запросах, если задано' },
+        { k: 'fetchmode', label: 'Способ подключения', kind: 'select',
+          options: [['', 'Напрямую (по умолчанию)'], ['flaresolverr', 'Через Byparr / FlareSolverr']] },
+        { k: 'parseDelay', label: 'Пауза между запросами, мс', kind: 'number',
           hint: 'Пауза между запросами внутри одного прогона парсера' },
-        { k: 'useproxy', label: 'useproxy', kind: 'checkbox' },
-        { k: 'insecureSkipVerify', label: 'insecureSkipVerify', kind: 'checkbox',
-          hint: 'Не проверять TLS-сертификат' },
-        { k: 'log', label: 'log', kind: 'checkbox' },
-        { k: 'login.u', label: 'login.u' },
-        { k: 'login.p', label: 'login.p', kind: 'password' },
-        { k: 'cookie', label: 'cookie', wide: true },
-        { k: 'useragent', label: 'useragent', wide: true,
-          hint: 'Переопределяет User-Agent в обычном режиме: cf_clearance привязан к тому UA, которым её выдали' }
+        { k: 'login.u', label: 'Логин на трекере' },
+        { k: 'login.p', label: 'Пароль на трекере', kind: 'password' },
+        { k: 'useproxy', label: 'Использовать прокси', kind: 'checkbox' },
+        { k: 'log', label: 'Вести журнал парсера', kind: 'checkbox' },
+        { k: 'insecureSkipVerify', label: 'Пропускать проверку TLS-сертификата', kind: 'checkbox' },
+        { k: 'cookie', label: 'Cookie сессии', wide: true },
+        { k: 'useragent', label: 'User-Agent браузера', wide: true,
+          hint: 'Для cookie Cloudflare укажите User-Agent браузера, в котором получили эту cookie' }
       ];
 
       function getPath(obj, path) {
@@ -504,8 +503,9 @@
         var id = 'tkf_' + f.k.replace('.', '_');
         if (f.kind === 'checkbox') {
           return '<div class="checkbox-row">' +
-            '<input type="checkbox" id="' + id + '" data-field="' + f.k + '"' + (val ? ' checked' : '') + '/>' +
-            '<label for="' + id + '"' + (f.hint ? ' title="' + esc(f.hint) + '"' : '') + '>' + esc(f.label) + '</label>' +
+            '<input type="checkbox" role="switch" id="' + id + '" data-field="' + f.k + '"' + (val ? ' checked' : '') + '/>' +
+            '<label for="' + id + '"' + (f.hint ? ' title="' + esc(f.hint) + '"' : '') + '>' + esc(f.label) +
+              '<code class="setting-key" aria-hidden="true">' + esc(f.k) + '</code></label>' +
             '</div>';
         }
         var input;
@@ -522,8 +522,9 @@
         }
         return '<div' + (f.wide ? ' class="col-span-full"' : '') + '>' +
           '<label class="field-label" for="' + id + '"' +
-            (f.hint ? ' title="' + esc(f.hint) + '"' : '') + '>' + esc(f.label) + '</label>' +
-          input + '</div>';
+            (f.hint ? ' title="' + esc(f.hint) + '"' : '') + '>' + esc(f.label) +
+            '<code class="setting-key" aria-hidden="true">' + esc(f.k) + '</code></label>' +
+          input + (f.hint ? '<p class="field-hint">' + esc(f.hint) + '</p>' : '') + '</div>';
       }
 
       function panelHTML() {

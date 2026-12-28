@@ -36,105 +36,86 @@
   <script defer src="./assets/app.js"></script>
 
 
-  <style>
-
-    
-
-    
-
-    
-
-    
-
-    details.section { background: var(--surface); border: 1px solid var(--surface-border); border-radius: 1rem; box-shadow: var(--shadow-sm); transition: border-color 150ms; }
-    details.section summary { list-style: none; cursor: pointer; padding: 1rem 1.25rem; display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; font-weight: 600; color: var(--text); user-select: none; }
-    details.section summary::-webkit-details-marker { display: none; }
-    details.section summary .chevron { transition: transform 200ms; flex-shrink: 0; }
-    details.section[open] summary .chevron { transform: rotate(90deg); }
-    details.section .body { padding: 0 1.25rem 1.25rem; }
-
-    .tracker-card { border: 1px solid var(--surface-border); border-radius: 0.75rem; padding: 1rem; }
-    :root.dark .tracker-card { background: var(--surface-2); }
-
-    #saveBar {
-      position: sticky;
-      bottom: 0;
-      background: linear-gradient(to top, var(--bg) 80%, transparent);
-      padding: 1rem 0 0.5rem;
-      z-index: 20;
-    }
-
-    .toast {
-      position: fixed;
-      bottom: 1.25rem;
-      left: 50%;
-      transform: translateX(-50%);
-      padding: 0.625rem 1rem;
-      border-radius: 0.75rem;
-      font-size: 0.875rem;
-      font-weight: 500;
-      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
-      z-index: 50;
-      opacity: 0;
-      transition: opacity 200ms, transform 200ms;
-      pointer-events: none;
-    }
-    .toast.show { opacity: 1; transform: translateX(-50%) translateY(-8px); }
-    .toast.success { background: var(--st-ok); color: white; }
-    .toast.error { background: var(--st-err); color: white; }
-  </style>
 </head>
 
-<body class="min-h-screen text-gray-900 dark:text-gray-100 font-sans">
-  <!-- Filled in by assets/app.js — one navigation for all three pages. -->
+<body class="settings-page min-h-screen text-gray-900 dark:text-gray-100 font-sans">
+  <!-- Общая навигация заполняется из assets/app.js. -->
   <header id="appHeader" data-page="settings"></header>
-  <div id="app" class="max-w-6xl mx-auto px-3 sm:px-4 md:px-6 py-4 sm:py-6">
+  <div id="app" class="settings-app">
     <main>
-      <header class="mb-4 sm:mb-6 animate-slide-up">
-        <div class="flex items-center justify-between gap-3">
-          <div class="flex items-center gap-3 sm:gap-4 min-w-0 flex-1">
-            <div class="min-w-0">
-              <h1
-                class="text-xl sm:text-2xl font-bold bg-gradient-to-r from-red-400 to-amber-400 bg-clip-text text-transparent truncate">
-                Настройки
-              </h1>
-              <p class="text-xs sm:text-sm text-gray-500 dark:text-gray-400 mt-0.5 hidden sm:block">
-                Параметры <code class="font-mono">init.yaml</code> и трекеров
-              </p>
-            </div>
-          </div>
+      <header class="settings-heading">
+        <div>
+          <h1>Настройки</h1>
+          <p>Поиск, подключения и работа вашего сервера.</p>
         </div>
+        <a class="settings-doc-link" href="/docs">Документация</a>
       </header>
 
-      <div id="loadingState" class="flex items-center justify-center py-16">
-        <div class="w-8 h-8 border-2 border-blue-500 border-t-transparent rounded-full spinner"></div>
+      <div class="settings-search">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
+        <label class="sr-only" for="settingsSearch">Найти настройку</label>
+        <input id="settingsSearch" type="search" placeholder="Найти настройку: прокси, пароль, memlimit…" autocomplete="off" disabled/>
+        <button type="button" id="clearSearchBtn" hidden>Очистить</button>
       </div>
 
-      <form id="settingsForm" class="hidden space-y-4 animate-slide-up">
+      <div id="loadingState" class="flex items-center justify-center py-16" role="status">
+        <div class="w-8 h-8 border-2 border-blue-500 border-t-transparent rounded-full spinner"></div>
+        <span class="sr-only">Загрузка настроек…</span>
+      </div>
+
+      <div id="settingsWorkspace" class="settings-workspace" hidden>
+        <aside class="settings-sidebar">
+          <nav class="settings-nav" aria-label="Разделы настроек">
+            <a href="#search" data-category="search" aria-current="true"><span>Поиск и сбор</span><small>Выдача, расписание, анализ</small></a>
+            <a href="#network" data-category="network"><span>Подключения</span><small>Сервер, прокси, Cloudflare</small></a>
+            <a href="#data" data-category="data"><span>Хранилище и обмен</span><small>PostgreSQL, синхронизация</small></a>
+            <a href="#p2p" data-category="p2p"><span>P2P-сеть</span><small>DHT, сбор раздач, подписки</small></a>
+            <a href="#access" data-category="access"><span>Доступ</span><small>Учётная запись и API</small></a>
+            <a href="#maintenance" data-category="maintenance"><span>Обслуживание</span><small>Обновления, копии, ресурсы</small></a>
+          </nav>
+          <a class="settings-trackers-link" href="/trackers">
+            <span>Настроить трекеры</span>
+            <small>Адреса, пароли и параметры каждого источника</small>
+          </a>
+        </aside>
+
+      <form id="settingsForm" class="settings-content" novalidate>
+        <header class="settings-category-heading">
+          <h2 id="categoryTitle" tabindex="-1">Поиск и сбор</h2>
+          <p id="categoryDescription">Результаты поиска и автоматическое пополнение базы.</p>
+        </header>
+        <p id="searchResultsStatus" class="settings-search-status" role="status" hidden></p>
+        <div id="settingsEmpty" class="settings-empty" hidden>
+          <h3>Настройка не найдена</h3>
+          <p>Попробуйте другое название или ключ из init.yaml.</p>
+          <button type="button" id="resetSearchBtn" class="settings-secondary">Показать раздел</button>
+        </div>
+
         <!-- Server -->
-        <details class="section" open>
+        <details class="section" id="server" data-category="network" open>
           <summary>
-            <span>Сервер</span>
+            <span>Адрес сервера<small>Где JacOrange принимает подключения</small></span>
             <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
           </summary>
-          <div class="body grid-fields">
-            <div><label class="field-label">listenip</label><input class="field-input" data-path="listenip"/></div>
-            <div><label class="field-label">listenport</label><input type="number" class="field-input" data-path="listenport"/></div>
-            <div><label class="field-label">apikey</label><input class="field-input" data-path="apikey"/></div>
-            <div><label class="field-label">devkey</label><input class="field-input" data-path="devkey"/></div>
+          <div class="body space-y-4">
+            <p class="settings-note">Изменения адреса и порта вступят в силу после перезапуска JacOrange.</p>
+            <div class="grid-fields">
+              <div><label class="field-label">IP-адрес</label><input class="field-input" data-path="listenip"/><p class="field-hint">Пусто или any — все сетевые интерфейсы.</p></div>
+              <div><label class="field-label">Порт HTTP</label><input type="number" class="field-input" data-path="listenport" min="1" max="65535"/></div>
+            </div>
           </div>
         </details>
 
         <!-- Scheduler -->
-        <details class="section">
+        <details class="section" id="scheduler" data-category="search">
           <summary>
-            <span>Расписание задач</span>
+            <span>Автоматический сбор<small>Запуск обходов трекеров по расписанию</small></span>
             <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
           </summary>
           <div class="body">
             <div class="checkbox-row">
-              <input type="checkbox" id="cb_scheduler" data-path="scheduler"/>
-              <label for="cb_scheduler" title="Выполнять задачи из файла расписания внутри jacorange, без системного cron. Читается на каждом тике, поэтому действует в течение минуты — перезапуск не нужен.">scheduler — выполнять расписание внутри jacorange</label>
+              <input type="checkbox" role="switch" id="cb_scheduler" data-path="scheduler"/>
+              <label for="cb_scheduler">Выполнять расписание внутри JacOrange</label>
             </div>
             <p class="text-xs text-gray-500 dark:text-gray-400 mt-2 mb-3 leading-relaxed">
               Включайте только после того, как уберёте запись из системного cron: иначе каждая задача выполнится дважды.
@@ -142,30 +123,38 @@
             </p>
             <div class="grid-fields">
               <div>
-                <label class="field-label" title="Путь к файлу расписания относительно рабочего каталога. Это тот же файл, который читал бы системный cron.">schedulerfile</label>
+                <label class="field-label">Файл расписания</label>
                 <input class="field-input" data-path="schedulerfile" placeholder="crontab"/>
+                <p class="field-hint">Путь относительно рабочего каталога сервера.</p>
               </div>
             </div>
           </div>
         </details>
 
         <!-- Database / merge -->
-        <details class="section">
+        <details class="section" id="results" data-category="search" open>
           <summary>
-            <span>База данных и дедупликация</span>
+            <span>Результаты поиска<small>Объединение одинаковых раздач и выбор источников</small></span>
             <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
           </summary>
-          <div class="body grid-fields">
-            <div class="checkbox-row"><input type="checkbox" id="cb_mergeduplicates" data-path="mergeduplicates"/><label for="cb_mergeduplicates">mergeduplicates</label></div>
-            <div class="checkbox-row"><input type="checkbox" id="cb_mergenumduplicates" data-path="mergenumduplicates"/><label for="cb_mergenumduplicates">mergenumduplicates</label></div>
-            <div><label class="field-label">maxreadfile</label><input type="number" class="field-input" data-path="maxreadfile"/></div>
+          <div class="body space-y-4">
+            <div class="checkbox-row"><input type="checkbox" role="switch" id="cb_mergeduplicates" data-path="mergeduplicates"/><label for="cb_mergeduplicates">Объединять одинаковые раздачи при поиске по названию</label></div>
+            <div class="checkbox-row"><input type="checkbox" role="switch" id="cb_mergenumduplicates" data-path="mergenumduplicates"/><label for="cb_mergenumduplicates">Объединять одинаковые раздачи при поиске по ID</label></div>
+            <div class="grid-fields">
+              <div><label class="field-label">Лимит ключей индекса на запрос</label><input type="number" class="field-input" data-path="maxreadfile" min="0"/><p class="field-hint">0 — без ограничения. Большой лимит увеличивает объём поиска.</p></div>
+              <div>
+                <label class="field-label">Отключённые трекеры</label>
+                <textarea class="field-textarea" data-path="disable_trackers" data-type="lines" rows="2" placeholder="По одному имени на строку"></textarea>
+                <p class="field-hint">Исключаются из обходов и выдачи. Параметры отдельных источников — на странице <a href="/trackers">Трекеры</a>.</p>
+              </div>
+            </div>
           </div>
         </details>
 
         <!-- PostgreSQL -->
-        <details class="section">
+        <details class="section" id="database" data-category="data" open>
           <summary>
-            <span>PostgreSQL (хранилище)</span>
+            <span>База данных<small>Подключение к PostgreSQL</small></span>
             <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
           </summary>
           <div class="body space-y-4">
@@ -175,228 +164,206 @@
             </p>
             <div class="grid-fields">
               <div>
-                <label class="field-label" title="Строка подключения libpq, напр. postgres://user:pass@localhost:5432/jacorange?sslmode=disable">dsn</label>
-                <input class="field-input" data-path="postgres.dsn" placeholder="postgres://user:pass@localhost:5432/jacorange?sslmode=disable"/>
+                <label class="field-label">Строка подключения</label>
+                <input class="field-input" type="password" autocomplete="off" data-path="postgres.dsn" placeholder="postgres://localhost:5432/jacorange"/>
               </div>
               <div>
-                <label class="field-label" title="Максимальный размер пула соединений (0 = по умолчанию pgx: 4 × CPU).">max_conns</label>
-                <input type="number" class="field-input" data-path="postgres.max_conns" min="1" placeholder="15"/>
+                <label class="field-label">Максимум соединений</label>
+                <input type="number" class="field-input" data-path="postgres.max_conns" min="0" placeholder="15"/>
+                <p class="field-hint">0 — автоматический размер пула.</p>
               </div>
             </div>
           </div>
         </details>
 
         <!-- Logging -->
-        <details class="section">
+        <details class="section" id="logging" data-category="maintenance">
           <summary>
-            <span>Логирование</span>
+            <span>Журналы и статистика<small>Диагностика работы сервера</small></span>
             <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
           </summary>
           <div class="body grid-fields">
-            <div class="checkbox-row"><input type="checkbox" id="cb_log" data-path="log"/><label for="cb_log">log</label></div>
-            <div class="checkbox-row"><input type="checkbox" id="cb_logparsers" data-path="logParsers"/><label for="cb_logparsers">logParsers</label></div>
+            <div class="checkbox-row"><input type="checkbox" role="switch" id="cb_log" data-path="log"/><label for="cb_log">Сохранять журнал сервера в файл</label></div>
+            <div class="checkbox-row"><input type="checkbox" role="switch" id="cb_logparsers" data-path="logParsers"/><label for="cb_logparsers">Вести журналы парсеров</label></div>
+            <div><label class="field-label">Обновление статистики, мин</label><input type="number" class="field-input" data-path="timeStatsUpdate" min="0"/></div>
           </div>
         </details>
 
         <!-- Public API -->
-        <details class="section">
+        <details class="section" id="api" data-category="access" open>
           <summary>
-            <span>Публичные эндпоинты</span>
+            <span>Доступ к API<small>Ключи для клиентов и служебных запросов</small></span>
             <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
           </summary>
           <div class="body grid-fields">
-            <div class="checkbox-row"><input type="checkbox" id="cb_openstats" data-path="openstats"/><label for="cb_openstats">openstats</label></div>
-            <div class="checkbox-row"><input type="checkbox" id="cb_opensync" data-path="opensync"/><label for="cb_opensync">opensync</label></div>
-            <div class="checkbox-row"><input type="checkbox" id="cb_opensync_v1" data-path="opensync_v1"/><label for="cb_opensync_v1">opensync_v1</label></div>
-            <div class="checkbox-row"><input type="checkbox" id="cb_web" data-path="web"/><label for="cb_web">web</label></div>
-          </div>
-        </details>
-
-        <!-- Timing -->
-        <details class="section">
-          <summary>
-            <span>Интервалы (мин)</span>
-            <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
-          </summary>
-          <div class="body grid-fields">
-            <div><label class="field-label">timeStatsUpdate</label><input type="number" class="field-input" data-path="timeStatsUpdate"/></div>
+            <div><label class="field-label">Ключ API</label><input type="password" autocomplete="off" class="field-input" data-path="apikey"/><p class="field-hint">Для Lampa и других клиентов поиска.</p></div>
+            <div><label class="field-label">Ключ служебных запросов</label><input type="password" autocomplete="off" class="field-input" data-path="devkey"/><p class="field-hint">Для задач cron, диагностики и обслуживания.</p></div>
+            <div class="checkbox-row"><input type="checkbox" role="switch" id="cb_openstats" data-path="openstats"/><label for="cb_openstats">Разрешить API статистики</label></div>
+            <div class="checkbox-row"><input type="checkbox" role="switch" id="cb_web" data-path="web"/><label for="cb_web">Флаг веб-интерфейса (совместимость)</label></div>
           </div>
         </details>
 
         <!-- Sync -->
-        <details class="section">
+        <details class="section" id="sync" data-category="data">
           <summary>
-            <span>Синхронизация</span>
+            <span>Синхронизация<small>Обмен записями с другими серверами</small></span>
             <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
           </summary>
           <div class="body space-y-4">
             <div class="grid-fields">
-              <div><label class="field-label">syncapi</label><input class="field-input" data-path="syncapi"/></div>
-              <div class="checkbox-row"><input type="checkbox" id="cb_syncsport" data-path="syncsport"/><label for="cb_syncsport">syncsport</label></div>
-              <div class="checkbox-row"><input type="checkbox" id="cb_syncspidr" data-path="syncspidr"/><label for="cb_syncspidr">syncspidr</label></div>
+              <div><label class="field-label">Адрес сервера-источника</label><input class="field-input" data-path="syncapi"/></div>
+              <div class="checkbox-row"><input type="checkbox" role="switch" id="cb_syncsport" data-path="syncsport"/><label for="cb_syncsport">Синхронизировать спортивные раздачи</label></div>
+              <div class="checkbox-row"><input type="checkbox" role="switch" id="cb_syncspidr" data-path="syncspidr"/><label for="cb_syncspidr">Синхронизировать данные Spidr</label></div>
             </div>
             <div>
-              <label class="field-label">synctrackers (по одному на строку)</label>
+              <label class="field-label">Трекеры для синхронизации</label>
               <textarea class="field-textarea" data-path="synctrackers" data-type="lines" rows="3"></textarea>
+              <p class="field-hint">По одному имени на строку.</p>
             </div>
-            <div>
-              <label class="field-label">disable_trackers (по одному на строку)</label>
-              <textarea class="field-textarea" data-path="disable_trackers" data-type="lines" rows="3"></textarea>
+            <div class="grid-fields">
+              <div class="checkbox-row"><input type="checkbox" role="switch" id="cb_opensync" data-path="opensync"/><label for="cb_opensync">Разрешить выгрузку базы через API синхронизации</label></div>
+              <div class="checkbox-row"><input type="checkbox" role="switch" id="cb_opensync_v1" data-path="opensync_v1"/><label for="cb_opensync_v1">Разрешить старый протокол синхронизации (v1)</label></div>
             </div>
           </div>
         </details>
 
         <!-- Tracks -->
-        <details class="section">
+        <details class="section" id="media" data-category="search">
           <summary>
-            <span>Tracks (нативный анализ через ffprobe)</span>
+            <span>Анализ медиа<small>Языки, озвучки и характеристики видео</small></span>
             <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
           </summary>
           <div class="body space-y-4">
             <p class="text-sm text-gray-500 dark:text-gray-400">
-              Подсистема качает только head/tail крупнейшего видеофайла раздачи в RAM
-              через встроенный BitTorrent-клиент (anacrolix/torrent) и анализирует
-              его локальным <code>ffprobe</code>, чтобы у торрентов появлялись поля
-              <code>ffprobe</code>, <code>languages</code> и студии озвучки из
-              <code>stream.tags.title</code>. Внешний TorrServer не нужен —
-              требуется только бинарь <code>ffprobe</code> в <code>PATH</code>.
-              Категории <code>sport</code>, <code>tvshow</code>, <code>docuserial</code> пропускаются.
+              JacOrange загружает фрагменты видео и определяет языки, озвучки и кодеки
+              через ffprobe. Включение анализа применяется после перезапуска.
             </p>
             <div class="grid-fields">
               <div class="checkbox-row">
-                <input type="checkbox" id="cb_tracks" data-path="tracks"/>
-                <label for="cb_tracks" title="Запустить 5 фоновых воркеров (день / месяц / год / старые / обновления)">tracks — включить анализ</label>
+                <input type="checkbox" role="switch" id="cb_tracks" data-path="tracks"/>
+                <label for="cb_tracks">Анализировать медиафайлы</label>
               </div>
               <div class="checkbox-row">
-                <input type="checkbox" id="cb_trackslog" data-path="trackslog"/>
-                <label for="cb_trackslog" title="Подробные логи добавления/анализа торрентов">trackslog — verbose-лог</label>
+                <input type="checkbox" role="switch" id="cb_trackslog" data-path="trackslog"/>
+                <label for="cb_trackslog">Подробный журнал анализа</label>
               </div>
               <div>
-                <label class="field-label" title="0 — все 5 воркеров; 1 — пропускать year (typetask 3) и old (typetask 4)">tracksmod (0 = полный, 1 = без year/old)</label>
-                <input type="number" class="field-input" data-path="tracksmod" min="0" max="1"/>
+                <label class="field-label">Глубина анализа</label>
+                <select class="field-input" data-path="tracksmod" data-type="number">
+                  <option value="0">Вся база</option>
+                  <option value="1">Только свежие раздачи и обновления</option>
+                </select>
               </div>
               <div>
-                <label class="field-label" title="Зарезервировано (раньше — пауза между add и ffp/&lt;hash&gt; в TorrServer; нативный анализатор не использует)">tracksdelay (мс, не используется)</label>
-                <input type="number" class="field-input" data-path="tracksdelay" min="0"/>
-              </div>
-              <div>
-                <label class="field-label" title="Сколько раз пытаться проанализировать раздачу до пометки skip (ffprobe_tryingdata ≥ N)">tracksatempt — макс попыток (по умолчанию 5)</label>
+                <label class="field-label">Максимум попыток на раздачу</label>
                 <input type="number" class="field-input" data-path="tracksatempt" min="1"/>
               </div>
               <div>
-                <label class="field-label" title="Deprecated: использовалось для категории в TorrServer; нативный анализатор не использует, поле сохранено для обратной совместимости init.yaml">trackscategory <span class="text-amber-600 dark:text-amber-400">(deprecated)</span></label>
-                <input class="field-input" data-path="trackscategory" placeholder="jacorange"/>
-              </div>
-              <div>
-                <label class="field-label" title="Интервал между прогонами day-окна (typetask 1)">tracksinterval.task0 — интервал day-окна (мин)</label>
+                <label class="field-label">Проверка новых раздач, мин</label>
                 <input type="number" class="field-input" data-path="tracksinterval.task0" min="1"/>
               </div>
               <div>
-                <label class="field-label" title="Интервал между прогонами month / year / old / updates окон (typetask 2-5)">tracksinterval.task1 — интервал прочих окон (мин)</label>
+                <label class="field-label">Проверка остальной базы, мин</label>
                 <input type="number" class="field-input" data-path="tracksinterval.task1" min="1"/>
               </div>
             </div>
-            <div>
-              <label class="field-label" title="Deprecated: список TorrServer-серверов; нативный анализатор не использует, поле сохранено для обратной совместимости init.yaml">tsuri — TorrServer URLs <span class="text-amber-600 dark:text-amber-400">(deprecated)</span></label>
-              <textarea class="field-textarea" data-path="tsuri" data-type="lines" rows="3" placeholder="http://127.0.0.1:8090"></textarea>
-            </div>
+            <details class="settings-legacy">
+              <summary>Совместимость со старыми конфигурациями</summary>
+              <p class="field-hint">Эти параметры сохраняются в init.yaml, но не используются текущим анализатором.</p>
+              <div class="grid-fields">
+                <div><label class="field-label">Задержка TorrServer, мс</label><input type="number" class="field-input" data-path="tracksdelay" min="0"/></div>
+                <div><label class="field-label">Категория TorrServer</label><input class="field-input" data-path="trackscategory"/></div>
+              </div>
+              <div><label class="field-label">Адреса TorrServer</label><textarea class="field-textarea" data-path="tsuri" data-type="lines" rows="2"></textarea></div>
+            </details>
           </div>
         </details>
 
         <!-- Runtime -->
-        <details class="section">
+        <details class="section" id="resources" data-category="maintenance">
           <summary>
-            <span>Runtime (память, GC)</span>
+            <span>Ресурсы сервера<small>Память и сборка мусора</small></span>
             <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
           </summary>
           <div class="body grid-fields">
-            <div><label class="field-label">memlimit (МБ, 0 = без лимита)</label><input type="number" class="field-input" data-path="memlimit"/></div>
-            <div><label class="field-label">gcpercent</label><input type="number" class="field-input" data-path="gcpercent"/></div>
+            <div><label class="field-label">Ориентир использования памяти, МБ</label><input type="number" class="field-input" data-path="memlimit" min="0"/><p class="field-hint">0 — без ограничения. Применяется после перезапуска.</p></div>
+            <div><label class="field-label">Порог сборки мусора, %</label><input type="number" class="field-input" data-path="gcpercent" min="0"/><p class="field-hint">Меньше — чаще очистка памяти. 0 — значение по умолчанию (50%).</p></div>
           </div>
         </details>
 
         <!-- FlareSolverr / Byparr -->
-        <details class="section">
+        <details class="section" id="cloudflare" data-category="network">
           <summary>
-            <span>flaresolverr — внешний обход Cloudflare (Byparr)</span>
+            <span>Доступ через Cloudflare<small>Внешний сервис Byparr / FlareSolverr</small></span>
             <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
           </summary>
           <div class="body space-y-4">
             <p class="text-sm text-gray-500 dark:text-gray-400">
-              Челленджи Cloudflare решает <strong>внешний сервис</strong> (Byparr или
-              FlareSolverr) — jacorange обращается к нему по HTTP (<code>POST /v1</code>) и
-              больше не запускает браузер, Xvfb и драйверы сам. Cookies и User-Agent из
-              ответа кэшируются по домену, поэтому следующие запросы идут напрямую по HTTP
-              (с учётом <code>globalproxy</code>), пока сессия валидна.
+              Помогает подключаться к трекерам с проверкой Cloudflare.
+              Адрес, время ожидания и параллельность применяются после перезапуска.
             </p>
             <p class="text-sm text-gray-500 dark:text-gray-400">
-              Список CF-доменов определяется <strong>на лету</strong>: любой домен, ответивший
-              челленджем, запоминается в <code>Data/temp/cf_auto.json</code> (TTL 30 дней),
-              так что <code>fetchmode: flaresolverr</code> — только подсказка. Фактическую
-              маршрутизацию смотрите на
-              <a href="/admin/cf-domains" class="text-blue-600 dark:text-blue-400 hover:underline">/admin/cf-domains</a>.
+              Защищённые домены определяются автоматически.
+              <a href="/admin/cf-domains" class="text-blue-600 dark:text-blue-400 hover:underline">Посмотреть список доменов</a>.
             </p>
             <div class="grid-fields">
               <div class="checkbox-row">
-                <input type="checkbox" id="cb_fs_enable" data-path="flaresolverr.enable" data-default="true"/>
-                <label for="cb_fs_enable" title="Выключено — CF-защищённые трекеры не опрашиваются вовсе (запросы к ним получат 503).">enable — использовать внешний сервис</label>
+                <input type="checkbox" role="switch" id="cb_fs_enable" data-path="flaresolverr.enable" data-default="true"/>
+                <label for="cb_fs_enable" title="При отключении защищённые Cloudflare трекеры не опрашиваются.">Использовать сервис Cloudflare</label>
               </div>
               <div>
-                <label class="field-label" title="Полный адрес эндпоинта /v1. Хост без пути тоже принимается — /v1 допишется.">url</label>
+                <label class="field-label">Адрес сервиса</label>
                 <input class="field-input" data-path="flaresolverr.url" placeholder="http://flaresolverr:8191/v1"/>
               </div>
               <div>
-                <label class="field-label" title="maxTimeout в каждом запросе к сервису, миллисекунды.">max_timeout (мс)</label>
+                <label class="field-label">Время ожидания, мс</label>
                 <input type="number" class="field-input" data-path="flaresolverr.max_timeout" min="1000" step="1000" placeholder="90000"/>
               </div>
               <div>
-                <label class="field-label" title="Сколько решений может идти одновременно: 1 — строго по одному, 0 — по умолчанию 2. Применяется при старте.">max_concurrent_solves (0 = 2)</label>
+                <label class="field-label">Одновременные проверки</label>
                 <input type="number" class="field-input" data-path="flaresolverr.max_concurrent_solves" min="0" max="1" placeholder="0"/>
+                <p class="field-hint">0 — две проверки; 1 — строго по одной.</p>
               </div>
             </div>
           </div>
         </details>
 
         <!-- Самообновление (OTA) из GitHub Releases -->
-        <details class="section">
+        <details class="section" id="updates" data-category="maintenance" open>
           <summary>
-            <span>update — самообновление из GitHub Releases</span>
+            <span>Обновления JacOrange<small>Версия приложения и автоматическая установка</small></span>
             <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
           </summary>
           <div class="body space-y-4">
             <p class="text-sm text-gray-500 dark:text-gray-400">
-              jacorange раз в <code>check_interval</code> спрашивает релизы
-              <code>iAHTOH/JacOrange</code> на GitHub и сравнивает тег с версией сборки.
-              Скачанный файл сверяется с <code>checksums.txt</code> того же релиза.
-              В контейнере с смонтированным <code>/var/run/docker.sock</code> обновление
-              идёт через Docker: helper тянет новый образ и пересоздаёт compose-сервис.
-              На хосте бинарник заменяется на месте, процесс перезапускается сам.
-              В контейнере без сокета остаётся только уведомление.
+              Проверка новых версий в GitHub Releases. Установка перезапускает приложение.
+              Для обновления контейнера нужен доступ к <code>/var/run/docker.sock</code>.
             </p>
             <div class="grid-fields">
               <div class="checkbox-row">
-                <input type="checkbox" id="cb_up_enable" data-path="update.enable" data-default="false"/>
-                <label for="cb_up_enable" title="Выключено — фоновая проверка не идёт, панель узнает о релизе только по кнопке «Проверить».">enable — проверять релизы в фоне</label>
+                <input type="checkbox" role="switch" id="cb_up_enable" data-path="update.enable" data-default="false"/>
+                <label for="cb_up_enable">Проверять обновления автоматически</label>
               </div>
               <div>
-                <label class="field-label" title="Пауза между фоновыми проверками, формат Go: 6h, 30m. Меньше минуты прижимается к минуте — это квота GitHub API.">check_interval</label>
+                <label class="field-label">Интервал проверки</label>
                 <input class="field-input" data-path="update.check_interval" placeholder="6h"/>
+                <p class="field-hint">Например, 6h — 6 часов, 30m — 30 минут.</p>
               </div>
               <div class="checkbox-row">
-                <input type="checkbox" id="cb_up_pre" data-path="update.prerelease" data-default="false"/>
-                <label for="cb_up_pre" title="Учитывать alpha/beta/rc-релизы.">prerelease</label>
+                <input type="checkbox" role="switch" id="cb_up_pre" data-path="update.prerelease" data-default="false"/>
+                <label for="cb_up_pre">Предлагать предварительные версии (alpha, beta, rc)</label>
               </div>
               <div>
-                <label class="field-label" title="Токен GitHub: анонимно API даёт 60 запросов в час на IP, с токеном лимит выше. Нужен и для приватного форка.">github_token</label>
+                <label class="field-label">Токен GitHub</label>
                 <input class="field-input" data-path="update.github_token" type="password" autocomplete="off" placeholder="необязательно"/>
               </div>
               <div class="checkbox-row">
-                <input type="checkbox" id="cb_up_docker" data-path="update.docker" data-default="true"/>
-                <label for="cb_up_docker" title="Разрешить пересоздание контейнера через Docker-сокет. Выключено — в контейнере остаётся только уведомление.">docker — обновлять контейнер (Docker OTA)</label>
+                <input type="checkbox" role="switch" id="cb_up_docker" data-path="update.docker" data-default="true"/>
+                <label for="cb_up_docker">Разрешить обновление Docker-контейнера</label>
               </div>
               <div class="checkbox-row">
-                <input type="checkbox" id="cb_up_auto" data-path="update.auto" data-default="false"/>
-                <label for="cb_up_auto" title="Устанавливать новый релиз без спроса, в окно 03:00–05:00 по локальному времени. Версия, на которой установка не удалась, не повторяется.">auto — ставить ночью без спроса (03:00–05:00)</label>
+                <input type="checkbox" role="switch" id="cb_up_auto" data-path="update.auto" data-default="false"/>
+                <label for="cb_up_auto">Устанавливать автоматически ночью, с 03:00 до 05:00</label>
               </div>
             </div>
 
@@ -420,98 +387,101 @@
         </details>
 
         <!-- P2P: DHT + spider + BEP 44 federation -->
-        <details class="section">
+        <details class="section" id="p2p-node" data-category="p2p" open>
           <summary>
-            <span>p2p — DHT-узел, спайдер метаданных и федерация (BEP 44)</span>
+            <span>Узел и обмен раздачами<small>Поиск в DHT и подписки на другие узлы</small></span>
             <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
           </summary>
           <div class="body space-y-4">
             <p class="text-sm text-gray-500 dark:text-gray-400">
-              Собственный <strong>DHT-узел</strong>: находит раздачи, которых нет ни на одном
-              трекере, забирает по <code>ut_metadata</code> только info-hash и пишет их в ту же
-              таблицу, что и парсеры. <strong>Федерация</strong> обменивается дельтами через
-              подписанные Ed25519 записи BEP 44, а сами дельты едут торрентами.
-              Работает поверх PostgreSQL: btih-ключ это то, чем адресуется торрент,
-              которого не видел ни один трекер. Переключатель <code>enable</code> поднимает и
-              гасит узел сразу после сохранения, перезапуск не нужен; смена порта, адреса,
-              каталога состояния и интервалов пересобирает узел на месте.
+              Узел находит раздачи в DHT и обменивается записями с другими серверами.
+              Нужен доступный извне UDP-порт. Изменения применяются после сохранения.
             </p>
             <div class="grid-fields">
               <div class="checkbox-row">
-                <input type="checkbox" id="cb_p2p_enable" data-path="p2p.enable"/>
-                <label for="cb_p2p_enable" title="Включает DHT-узел, спайдер и федерацию. Нужен проброшенный UDP-порт.">enable — поднять узел</label>
+                <input type="checkbox" role="switch" id="cb_p2p_enable" data-path="p2p.enable"/>
+                <label for="cb_p2p_enable">Включить P2P-узел</label>
               </div>
               <div>
-                <label class="field-label" title="UDP-порт DHT-узла. Он же попадает в announce и в x.pe= магнитов.">listen_port</label>
-                <input type="number" class="field-input" data-path="p2p.listen_port" min="1" max="65535" placeholder="6881"/>
+                <label class="field-label">UDP-порт узла</label>
+                <input type="number" class="field-input" data-path="p2p.listen_port" min="0" max="65535" placeholder="6881"/>
+                <p class="field-hint">0 — порт по умолчанию: 6881.</p>
               </div>
               <div>
-                <label class="field-label" title="Что видит интернет: host:port. Пусто — определить через STUN и по ответам узлов DHT.">external_addr</label>
+                <label class="field-label">Внешний адрес</label>
                 <input class="field-input" data-path="p2p.external_addr" placeholder="1.2.3.4:6881"/>
+                <p class="field-hint">Адрес:порт. Пусто — определить автоматически.</p>
               </div>
               <div>
-                <label class="field-label" title="Сколько пиров держать в памяти (infohash → адреса).">max_peers_cache</label>
-                <input type="number" class="field-input" data-path="p2p.max_peers_cache" min="1000" step="1000" placeholder="500000"/>
+                <label class="field-label">Размер кэша пиров</label>
+                <input type="number" class="field-input" data-path="p2p.max_peers_cache" min="0" placeholder="500000"/>
+                <p class="field-hint">0 — до 500 000 записей.</p>
               </div>
               <div>
-                <label class="field-label" title="Каталог состояния: ключ узла, таблица маршрутизации, курсор публикации, бандлы.">state_dir</label>
+                <label class="field-label">Каталог состояния узла</label>
                 <input class="field-input" data-path="p2p.state_dir" placeholder="Data/p2p"/>
               </div>
             </div>
 
-            <p class="text-sm font-semibold text-gray-700 dark:text-gray-300">spider — ut_metadata</p>
+            <h3 class="settings-subheading">Сбор метаданных</h3>
             <div class="grid-fields">
               <div class="checkbox-row">
-                <input type="checkbox" id="cb_p2p_spider_enable" data-path="p2p.spider.enable"/>
-                <label for="cb_p2p_spider_enable">enable</label>
+                <input type="checkbox" role="switch" id="cb_p2p_spider_enable" data-path="p2p.spider.enable"/>
+                <label for="cb_p2p_spider_enable">Собирать раздачи из DHT</label>
               </div>
               <div>
-                <label class="field-label" title="Сколько infohash-ов разрешается одновременно.">workers</label>
-                <input type="number" class="field-input" data-path="p2p.spider.workers" min="1" max="200" placeholder="25"/>
+                <label class="field-label">Параллельные обработчики</label>
+                <input type="number" class="field-input" data-path="p2p.spider.workers" min="0" max="200" placeholder="25"/>
+                <p class="field-hint">0 — 25 обработчиков.</p>
               </div>
               <div>
-                <label class="field-label" title="Ёмкость очереди infohash-ов, увиденных в DHT-трафике.">queue_size</label>
-                <input type="number" class="field-input" data-path="p2p.spider.queue_size" min="16" placeholder="4096"/>
+                <label class="field-label">Размер очереди раздач</label>
+                <input type="number" class="field-input" data-path="p2p.spider.queue_size" min="0" placeholder="4096"/>
+                <p class="field-hint">0 — очередь на 4096 раздач.</p>
               </div>
               <div>
-                <label class="field-label" title="Сколько загрузок метаданных идёт одновременно.">max_concurrent</label>
-                <input type="number" class="field-input" data-path="p2p.spider.max_concurrent" min="1" placeholder="25"/>
+                <label class="field-label">Одновременные загрузки метаданных</label>
+                <input type="number" class="field-input" data-path="p2p.spider.max_concurrent" min="0" placeholder="25"/>
+                <p class="field-hint">0 — по числу обработчиков.</p>
               </div>
               <div>
-                <label class="field-label" title="Сколько ждать info-hash у свары. Формат Go duration: 30s, 1m.">metadata_timeout</label>
+                <label class="field-label">Время ожидания метаданных</label>
                 <input class="field-input" data-path="p2p.spider.metadata_timeout" placeholder="30s"/>
+                <p class="field-hint">Например, 30s — 30 секунд, 1m — 1 минута.</p>
               </div>
             </div>
 
-            <p class="text-sm font-semibold text-gray-700 dark:text-gray-300">federation — BEP 44</p>
+            <h3 class="settings-subheading">Обмен между узлами</h3>
             <div class="grid-fields">
               <div class="checkbox-row">
-                <input type="checkbox" id="cb_p2p_fed_enable" data-path="p2p.federation.enable"/>
-                <label for="cb_p2p_fed_enable" title="Публиковать свои дельты и забирать дельты подписок.">enable</label>
+                <input type="checkbox" role="switch" id="cb_p2p_fed_enable" data-path="p2p.federation.enable"/>
+                <label for="cb_p2p_fed_enable">Обмениваться записями с другими узлами</label>
               </div>
               <div>
-                <label class="field-label" title="Как часто публиковать новую дельту (и переобъявлять прошлую, если новых записей нет).">publish_interval</label>
+                <label class="field-label">Интервал публикации</label>
                 <input class="field-input" data-path="p2p.federation.publish_interval" placeholder="15m"/>
               </div>
               <div>
-                <label class="field-label" title="Как часто опрашивать подписки.">subscribe_interval</label>
+                <label class="field-label">Интервал проверки подписок</label>
                 <input class="field-input" data-path="p2p.federation.subscribe_interval" placeholder="5m"/>
               </div>
               <div>
-                <label class="field-label" title="Сколько записей копить до публикации бандла.">items_per_bundle</label>
-                <input type="number" class="field-input" data-path="p2p.federation.items_per_bundle" min="1" placeholder="500"/>
+                <label class="field-label">Записей в одном пакете</label>
+                <input type="number" class="field-input" data-path="p2p.federation.items_per_bundle" min="0" placeholder="500"/>
+                <p class="field-hint">0 — 500 записей.</p>
               </div>
               <div>
-                <label class="field-label" title="Сколько живёт опубликованный бандл на диске.">bundle_ttl</label>
+                <label class="field-label">Срок хранения пакета</label>
                 <input class="field-input" data-path="p2p.federation.bundle_ttl" placeholder="24h"/>
               </div>
             </div>
             <div>
-              <label class="field-label" title="Публичные ключи узлов (hex, по одному на строку), на которые подписаться при старте. Действующее состояние подписок — ниже, в таблице p2p_peers.">bootstrap_peers (hex-ключи, по одному на строку)</label>
+              <label class="field-label">Начальные подписки</label>
               <textarea class="field-textarea" data-path="p2p.federation.bootstrap_peers" data-type="lines" rows="2"></textarea>
+              <p class="field-hint">Публичные ключи узлов в hex, по одному на строку. Активные подписки — ниже.</p>
             </div>
 
-            <p class="text-sm font-semibold text-gray-700 dark:text-gray-300">Состояние узла</p>
+            <h3 class="settings-subheading">Состояние узла</h3>
             <div id="p2pStatus" class="text-xs font-mono text-gray-600 dark:text-gray-400 leading-relaxed">загрузка…</div>
             <div class="flex flex-wrap gap-2 items-center">
               <button type="button" id="p2pPortBtn"
@@ -525,22 +495,23 @@
               <span id="p2pPortResult" class="text-xs"></span>
             </div>
 
-            <p class="text-sm font-semibold text-gray-700 dark:text-gray-300">Подписки (p2p_peers)</p>
+            <h3 class="settings-subheading">Подписки</h3>
+            <p class="field-hint">Добавление и удаление подписки применяется сразу.</p>
             <div id="p2pPeers" class="space-y-2 text-sm"></div>
             <div class="grid-fields">
               <div>
-                <label class="field-label" title="Публичный ключ узла из его настроек (раздел p2p, 64 hex-символа).">публичный ключ</label>
+                <label class="field-label" for="p2pPeerKey">Публичный ключ узла</label>
                 <input id="p2pPeerKey" class="field-input" placeholder="hex, 64 символа"/>
               </div>
               <div>
-                <label class="field-label">имя</label>
+                <label class="field-label" for="p2pPeerName">Название подписки</label>
                 <input id="p2pPeerName" class="field-input" placeholder="например, home-seed"/>
               </div>
               <div>
-                <label class="field-label" title="1 — принимать только записи с трекером (проверяемые), 2 — принимать всё, что подписал пир.">trust_level</label>
+                <label class="field-label" for="p2pPeerTrust">Какие записи принимать</label>
                 <select id="p2pPeerTrust" class="field-input">
-                  <option value="1">1 — только записи с трекером</option>
-                  <option value="2">2 — всё, что подписано</option>
+                  <option value="1">Только записи с трекером</option>
+                  <option value="2">Все подписанные записи</option>
                 </select>
               </div>
             </div>
@@ -552,12 +523,14 @@
         </details>
 
         <!-- Global Proxy -->
-        <details class="section">
+        <details class="section" id="proxies" data-category="network">
           <summary>
-            <span>Глобальные прокси</span>
+            <span>Прокси для трекеров<small>Маршруты подключения к сайтам</small></span>
             <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
           </summary>
           <div class="body space-y-3">
+            <p class="field-hint">Задайте адреса прокси и правило выбора сайтов. Использование прокси включается в настройках каждого <a href="/trackers">трекера</a>.</p>
+            <p id="proxyEmpty" class="settings-note">Прокси не добавлены. Трекеры подключаются напрямую.</p>
             <div id="proxyContainer" class="space-y-3"></div>
             <button type="button" id="addProxyBtn"
               class="inline-flex items-center gap-1.5 px-3 h-9 rounded-lg bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-300 text-sm font-medium transition-colors">
@@ -568,24 +541,22 @@
         </details>
 
         <!-- Settings backup -->
-        <details class="section">
+        <details class="section" id="backup" data-category="maintenance">
           <summary>
-            <span>Бэкап настроек</span>
+            <span>Резервная копия<small>Сохранение и восстановление настроек</small></span>
             <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
           </summary>
           <div class="body">
             <p class="text-xs text-gray-500 dark:text-gray-400 mb-3 leading-relaxed">
-              Выгружает то, что нельзя воссоздать: <code>init.yaml</code>, файл расписания с его комментариями,
-              реестр CF-доменов, карты задач и курсоры обхода. Это килобайты.
-              Сама база в архив не входит — у неё есть атомарная запись и ежедневные снапшоты,
-              а записи возвращают парсеры.
+              Архив включает сохранённые настройки, расписание, список доменов Cloudflare и прогресс обходов.
+              База раздач PostgreSQL в архив не входит.
             </p>
             <div class="checkbox-row">
-              <input type="checkbox" id="cb_backupCreds"/>
-              <label for="cb_backupCreds" title="Пароли трекеров лежат в init.yaml открытым текстом, а в Data/cookie — действующие сессии, включая cf_clearance.">включить пароли и сессии в архив</label>
+              <input type="checkbox" role="switch" id="cb_backupCreds"/>
+              <label for="cb_backupCreds">Включить пароли и сессии в архив</label>
             </div>
             <p id="backupCredsWarn" class="text-xs text-amber-600 dark:text-amber-500 mt-2 mb-3 leading-relaxed hidden">
-              Такой файл — носитель действующих credentials. Храните его там же, где пароли, а не в загрузках.
+              Архив содержит данные для входа. Храните его в защищённом месте.
             </p>
             <div class="flex flex-wrap items-center gap-3 mt-3">
               <button type="button" id="backupDownloadBtn"
@@ -593,7 +564,7 @@
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
                 Скачать архив
               </button>
-              <input type="file" id="backupFile" accept=".gz,.tgz,application/gzip" class="field-input max-w-xs"/>
+              <input type="file" id="backupFile" aria-label="Архив для восстановления" accept=".gz,.tgz,application/gzip" class="field-input max-w-xs"/>
               <button type="button" id="backupRestoreBtn"
                 class="inline-flex items-center gap-1.5 px-4 h-10 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
@@ -608,25 +579,10 @@
           </div>
         </details>
 
-        <div id="saveBar" class="flex flex-wrap items-center gap-3 justify-end">
-          <span id="saveStatus" class="text-sm text-gray-500 dark:text-gray-400 flex-1 min-w-0"></span>
-          <button type="button" id="reloadBtn"
-            class="inline-flex items-center gap-1.5 px-4 h-10 rounded-lg bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 text-sm font-medium transition-colors">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-            Перечитать
-          </button>
-          <button type="submit" id="saveBtn"
-            class="inline-flex items-center gap-1.5 px-5 h-10 rounded-lg bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white text-sm font-semibold shadow shadow-blue-900/20 disabled:opacity-50 disabled:cursor-not-allowed transition-colors">
-            <svg id="saveIcon" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V3"/></svg>
-            Сохранить
-          </button>
-        </div>
-      </form>
-
       <!-- Учётная запись: одна, администратор (server/auth.go) -->
-      <details class="section mt-4 animate-slide-up" id="accountSection">
+      <details class="section" id="accountSection" data-category="access">
         <summary>
-          <span>Учётная запись</span>
+          <span>Учётная запись<small>Пароль администратора и текущий сеанс</small></span>
           <svg class="chevron w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
         </summary>
         <div class="body space-y-3">
@@ -643,11 +599,11 @@
           <div id="accChangeWrap" class="hidden space-y-2 pt-2 border-t border-gray-200 dark:border-gray-700">
             <div class="text-sm font-semibold">Смена пароля</div>
             <div class="grid-fields">
-              <div><label class="field-label" for="accCurrent">текущий пароль</label>
+              <div><label class="field-label" for="accCurrent">Текущий пароль</label>
                 <input id="accCurrent" type="password" class="field-input" autocomplete="current-password"/></div>
-              <div><label class="field-label" for="accNew">новый пароль</label>
+              <div><label class="field-label" for="accNew">Новый пароль</label>
                 <input id="accNew" type="password" class="field-input" autocomplete="new-password"/></div>
-              <div><label class="field-label" for="accNew2">повторите</label>
+              <div><label class="field-label" for="accNew2">Повторите новый пароль</label>
                 <input id="accNew2" type="password" class="field-input" autocomplete="new-password"/></div>
             </div>
             <button type="button" id="accSaveBtn"
@@ -657,11 +613,25 @@
             <div id="accMsg" class="text-xs"></div>
           </div>
           <div id="accEnvNote" class="hidden text-xs text-gray-500 dark:text-gray-400">
-            Пароль задан в <code class="font-mono">docker-compose</code> (переменная
-            <code class="font-mono">JACORANGE_AUTH_PASSWORD</code>) — меняйте его там, из панели он не меняется.
+            Пароль задаётся переменной окружения <code>JACORANGE_AUTH_PASSWORD</code>.
+            Измените её в окружении сервера.
           </div>
         </div>
       </details>
+
+        <div id="saveBar">
+          <div class="settings-save-state">
+            <span id="saveStatus" role="status" aria-live="polite">Нет несохранённых изменений</span>
+            <small>Сохранение действует для всех разделов</small>
+          </div>
+          <button type="button" id="reloadBtn" class="settings-secondary" disabled>Отменить изменения</button>
+          <button type="submit" id="saveBtn" class="settings-primary" disabled>
+            <svg id="saveIcon" width="17" height="17" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V3"/></svg>
+            Сохранить изменения
+          </button>
+        </div>
+      </form>
+      </div>
     </main>
   </div>
 
@@ -680,6 +650,149 @@
       const saveStatus = document.getElementById('saveStatus');
       const addProxyBtn = document.getElementById('addProxyBtn');
       const toastEl = document.getElementById('toast');
+      const workspace = document.getElementById('settingsWorkspace');
+      const searchInput = document.getElementById('settingsSearch');
+      const categoryLinks = Array.from(document.querySelectorAll('.settings-nav a'));
+      const sections = Array.from(formEl.querySelectorAll('details.section'));
+      const descriptions = {
+        search: 'Результаты поиска и автоматическое пополнение базы.',
+        network: 'Адрес сервера и подключение к сайтам трекеров.',
+        data: 'Хранение раздач и синхронизация с другими серверами.',
+        p2p: 'Поиск раздач без трекеров и обмен записями между узлами.',
+        access: 'Учётная запись администратора и доступ приложений.',
+        maintenance: 'Обновления, резервные копии и использование ресурсов.'
+      };
+      // Порядок задаётся по задачам пользователя, независимо от расположения
+      // служебных панелей в разметке.
+      const sectionOrder = ['results', 'scheduler', 'media', 'server', 'proxies', 'cloudflare',
+        'database', 'sync', 'p2p-node', 'accountSection', 'api', 'updates', 'backup', 'logging', 'resources'];
+      sectionOrder.forEach(id => formEl.insertBefore(document.getElementById(id), document.getElementById('saveBar')));
+      let activeCategory = 'search';
+      let searchOpenState = null;
+      let savedValues = null;
+      let busy = false;
+      let toastTimer;
+
+      function prepareFields(root) {
+        root.querySelectorAll('[data-path], [data-px]').forEach(el => {
+          const key = el.dataset.path || el.dataset.k;
+          if (!el.id) el.id = 'setting_' + (el.dataset.path || ('proxy_' + el.dataset.px + '_' + key)).replaceAll('.', '_');
+          const label = el.parentElement.querySelector('label');
+          if (!label || label.dataset.prepared) return;
+          label.htmlFor = el.id;
+          label.dataset.prepared = 'true';
+          const code = document.createElement('code');
+          code.className = 'setting-key';
+          code.setAttribute('aria-hidden', 'true');
+          code.textContent = key;
+          label.appendChild(code);
+          const hint = el.parentElement.querySelector('.field-hint');
+          if (hint) {
+            hint.id = el.id + '_hint';
+            el.setAttribute('aria-describedby', hint.id);
+          }
+          if (el.type !== 'password') return;
+          const wrap = document.createElement('div');
+          wrap.className = 'settings-secret';
+          el.before(wrap);
+          wrap.appendChild(el);
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = 'Показать';
+          const name = label.firstChild.textContent.trim();
+          button.setAttribute('aria-label', 'Показать: ' + name);
+          button.setAttribute('aria-controls', el.id);
+          button.setAttribute('aria-pressed', 'false');
+          button.addEventListener('click', () => {
+            const show = el.type === 'password';
+            el.type = show ? 'text' : 'password';
+            button.textContent = show ? 'Скрыть' : 'Показать';
+            button.setAttribute('aria-label', (show ? 'Скрыть: ' : 'Показать: ') + name);
+            button.setAttribute('aria-pressed', String(show));
+          });
+          wrap.appendChild(button);
+        });
+      }
+
+      function normalizeSearch(text) {
+        return text.toLocaleLowerCase('ru').replaceAll('ё', 'е');
+      }
+
+      function filterSections() {
+        const query = normalizeSearch(searchInput.value.trim());
+        const terms = query.split(/\s+/).filter(Boolean);
+        if (query && !searchOpenState) {
+          searchOpenState = new Map(Array.from(formEl.querySelectorAll('details'), el => [el, el.open]));
+        } else if (!query && searchOpenState) {
+          searchOpenState.forEach((open, el) => { el.open = open; });
+          searchOpenState = null;
+        }
+        let matches = 0;
+        sections.forEach(section => {
+          const text = normalizeSearch(section.textContent);
+          const visible = query ? terms.every(term => text.includes(term)) : section.dataset.category === activeCategory;
+          section.hidden = !visible;
+          if (visible) matches++;
+          if (query && visible) {
+            section.open = true;
+            section.querySelectorAll('details').forEach(el => { el.open = true; });
+          }
+          section.querySelectorAll('label').forEach(label => {
+            const match = query && terms.every(term => normalizeSearch(label.textContent).includes(term));
+            label.classList.toggle('settings-match', !!match);
+          });
+        });
+        categoryLinks.forEach(link => {
+          if (!query && link.dataset.category === activeCategory) link.setAttribute('aria-current', 'true');
+          else link.removeAttribute('aria-current');
+        });
+        const current = categoryLinks.find(link => link.dataset.category === activeCategory);
+        document.getElementById('categoryTitle').textContent = query ? 'Результаты поиска' : current.querySelector('span').textContent;
+        document.getElementById('categoryDescription').textContent = query ? 'По всем разделам настроек, включая технические ключи.' : descriptions[activeCategory];
+        const status = document.getElementById('searchResultsStatus');
+        status.hidden = !query;
+        status.textContent = query ? 'Найдено разделов: ' + matches : '';
+        document.getElementById('settingsEmpty').hidden = !query || matches > 0;
+        document.getElementById('clearSearchBtn').hidden = !query;
+      }
+
+      function showCategory(category, focus) {
+        activeCategory = descriptions[category] ? category : 'search';
+        searchInput.value = '';
+        filterSections();
+        if (focus) {
+          const heading = document.getElementById('categoryTitle');
+          heading.focus({ preventScroll: true });
+          heading.scrollIntoView({ block: 'nearest' });
+        }
+      }
+
+      function followHash(focus) {
+        const id = location.hash.slice(1);
+        const section = sections.find(el => el.id === id);
+        showCategory(section ? section.dataset.category : id, focus);
+        if (section) section.open = true;
+      }
+
+      categoryLinks.forEach(link => link.addEventListener('click', event => {
+        event.preventDefault();
+        if (location.hash !== link.hash) history.pushState(null, '', link.hash);
+        showCategory(link.dataset.category, true);
+      }));
+      window.addEventListener('hashchange', () => followHash(true));
+      searchInput.addEventListener('input', filterSections);
+      function clearSearch() {
+        searchInput.value = '';
+        filterSections();
+        searchInput.focus();
+      }
+      document.getElementById('clearSearchBtn').addEventListener('click', clearSearch);
+      document.getElementById('resetSearchBtn').addEventListener('click', clearSearch);
+      searchInput.addEventListener('keydown', event => {
+        if (event.key === 'Escape') clearSearch();
+      });
+      prepareFields(formEl);
+      followHash(false);
 
       function getByPath(obj, path) {
         return path.split('.').reduce((a, k) => (a == null ? a : a[k]), obj);
@@ -694,9 +807,10 @@
         cur[parts[parts.length - 1]] = value;
       }
       function showToast(msg, kind) {
+        clearTimeout(toastTimer);
         toastEl.textContent = msg;
         toastEl.className = 'toast show ' + (kind || 'success');
-        setTimeout(() => { toastEl.className = 'toast'; }, 2500);
+        toastTimer = setTimeout(() => { toastEl.className = 'toast'; }, 3500);
       }
       function escapeHtml(s) {
         return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -712,20 +826,27 @@
               <button type="button" class="text-xs text-red-600 dark:text-red-400 hover:underline" data-remove-proxy="${i}">Удалить</button>
             </div>
             <div class="grid-fields">
-              <div><label class="field-label">pattern (regex)</label><input class="field-input" data-px="${i}" data-k="pattern" value="${escapeHtml(p.pattern || '')}"/></div>
-              <div class="checkbox-row"><input type="checkbox" id="cb_px${i}_auth" data-px="${i}" data-k="useAuth" ${p.useAuth ? 'checked' : ''}/><label for="cb_px${i}_auth">useAuth</label></div>
-              <div class="checkbox-row"><input type="checkbox" id="cb_px${i}_bypass" data-px="${i}" data-k="BypassOnLocal" ${p.BypassOnLocal ? 'checked' : ''}/><label for="cb_px${i}_bypass">BypassOnLocal</label></div>
-              <div><label class="field-label">username</label><input class="field-input" data-px="${i}" data-k="username" value="${escapeHtml(p.username || '')}"/></div>
-              <div><label class="field-label">password</label><input type="password" class="field-input" data-px="${i}" data-k="password" value="${escapeHtml(p.password || '')}"/></div>
+              <div><label class="field-label">Правило выбора сайтов</label><input class="field-input" data-px="${i}" data-k="pattern" value="${escapeHtml(p.pattern || '')}"/><p class="field-hint">Регулярное выражение для адресов трекеров.</p></div>
+              <div class="checkbox-row"><input type="checkbox" role="switch" id="cb_px${i}_auth" data-px="${i}" data-k="useAuth" ${p.useAuth ? 'checked' : ''}/><label for="cb_px${i}_auth">Использовать логин и пароль</label></div>
+              <div class="checkbox-row"><input type="checkbox" role="switch" id="cb_px${i}_bypass" data-px="${i}" data-k="BypassOnLocal" ${p.BypassOnLocal ? 'checked' : ''}/><label for="cb_px${i}_bypass">Локальные адреса — без прокси</label></div>
+              <div><label class="field-label">Логин прокси</label><input class="field-input" autocomplete="off" data-px="${i}" data-k="username" value="${escapeHtml(p.username || '')}"/></div>
+              <div><label class="field-label">Пароль прокси</label><input type="password" autocomplete="off" class="field-input" data-px="${i}" data-k="password" value="${escapeHtml(p.password || '')}"/></div>
             </div>
             <div class="mt-3">
-              <label class="field-label">list (по одной прокси на строку)</label>
-              <textarea class="field-textarea" data-px="${i}" data-k="list" rows="3">${escapeHtml(listLines)}</textarea>
+              <label class="field-label">Адреса прокси</label>
+              <textarea class="field-textarea" data-px="${i}" data-k="list" rows="3" placeholder="socks5://127.0.0.1:1080">${escapeHtml(listLines)}</textarea>
+              <p class="field-hint">По одному адресу на строку.</p>
             </div>
           </div>`;
       }
 
       let config = {};
+
+      function renderProxies(proxies) {
+        proxyEl.innerHTML = proxies.map((p, i) => proxyCard(i, p)).join('');
+        document.getElementById('proxyEmpty').hidden = proxies.length > 0;
+        prepareFields(proxyEl);
+      }
 
       function render(cfg) {
         config = cfg || {};
@@ -757,7 +878,7 @@
         });
         // Proxies
         const proxies = Array.isArray(cfg.globalproxy) ? cfg.globalproxy : [];
-        proxyEl.innerHTML = proxies.map((p, i) => proxyCard(i, p)).join('');
+        renderProxies(proxies);
       }
 
       function collect() {
@@ -767,7 +888,7 @@
           const path = el.dataset.path;
           let v;
           if (el.type === 'checkbox') v = !!el.checked;
-          else if (el.type === 'number') v = el.value === '' ? 0 : Number(el.value);
+          else if (el.type === 'number' || el.dataset.type === 'number') v = el.value === '' ? 0 : Number(el.value);
           else if (el.dataset.type === 'lines') v = el.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
           else v = el.value;
           setByPath(out, path, v);
@@ -789,22 +910,73 @@
         return out;
       }
 
+      function updateDirty() {
+        if (!savedValues || busy) return;
+        const current = collect();
+        let count = 0;
+        formEl.querySelectorAll('[data-path]').forEach(el => {
+          if (JSON.stringify(getByPath(current, el.dataset.path)) !== JSON.stringify(getByPath(savedValues, el.dataset.path))) count++;
+        });
+        if (JSON.stringify(current.globalproxy) !== JSON.stringify(savedValues.globalproxy)) count++;
+        saveStatus.textContent = count ? 'Несохранённых изменений: ' + count : 'Нет несохранённых изменений';
+        document.getElementById('saveBar').classList.toggle('is-dirty', count > 0);
+        saveBtn.disabled = count === 0;
+        reloadBtn.disabled = count === 0;
+      }
+      formEl.addEventListener('input', event => {
+        if (event.target.matches('[data-path], [data-px]')) updateDirty();
+      });
+      formEl.addEventListener('change', event => {
+        if (event.target.matches('[data-path], [data-px]')) updateDirty();
+      });
+
       async function load() {
-        loadingEl.classList.remove('hidden');
-        formEl.classList.add('hidden');
+        if (!savedValues) loadingEl.classList.remove('hidden');
+        busy = true;
+        formEl.inert = true;
+        saveBtn.disabled = true;
+        reloadBtn.disabled = true;
         try {
           const r = await fetch('/admin/config');
           if (!r.ok) throw new Error('HTTP ' + r.status);
           const cfg = await r.json();
           render(cfg);
+          savedValues = collect();
           loadingEl.classList.add('hidden');
-          formEl.classList.remove('hidden');
+          workspace.hidden = false;
+          searchInput.disabled = false;
+          filterSections();
+          return true;
         } catch (e) {
-          loadingEl.innerHTML = '<div class="text-red-500">Не удалось загрузить конфиг: ' + escapeHtml(e.message) + '</div>';
+          if (!savedValues) {
+            loadingEl.innerHTML = '<div class="settings-load-error"><p>Не удалось загрузить настройки: ' + escapeHtml(e.message) + '</p><button type="button" class="settings-secondary">Повторить загрузку</button></div>';
+            loadingEl.querySelector('button').addEventListener('click', load);
+          } else {
+            showToast('Не удалось перечитать настройки: ' + e.message, 'error');
+          }
+          return false;
+        } finally {
+          busy = false;
+          formEl.inert = false;
+          updateDirty();
         }
       }
 
       async function save() {
+        if (busy) return;
+        const invalid = formEl.querySelector(':invalid');
+        if (invalid) {
+          const section = invalid.closest('details.section');
+          if (section) showCategory(section.dataset.category, false);
+          for (let parent = invalid.parentElement; parent && parent !== formEl; parent = parent.parentElement) {
+            if (parent.tagName === 'DETAILS') parent.open = true;
+          }
+          invalid.focus();
+          invalid.reportValidity();
+          return;
+        }
+        busy = true;
+        formEl.inert = true;
         saveBtn.disabled = true;
         saveStatus.textContent = 'Сохранение…';
         try {
@@ -818,14 +990,17 @@
           if (!r.ok || !js.ok) {
             throw new Error(js.error || ('HTTP ' + r.status));
           }
-          saveStatus.textContent = 'Сохранено, конфиг перечитан';
           showToast('Настройки сохранены', 'success');
-          await load();
+          const loaded = await load();
+          if (loaded) saveStatus.textContent = 'Изменения сохранены';
         } catch (e) {
-          saveStatus.textContent = '';
+          busy = false;
+          updateDirty();
+          saveStatus.textContent = 'Не удалось сохранить. Изменения остались в форме.';
           showToast('Ошибка: ' + e.message, 'error');
         } finally {
-          saveBtn.disabled = false;
+          busy = false;
+          formEl.inert = false;
         }
       }
 
@@ -883,7 +1058,9 @@
         px.push({ pattern: '', useAuth: false, BypassOnLocal: false, username: '', password: '', list: [] });
         cur.globalproxy = px;
         config = cur;
-        proxyEl.innerHTML = px.map((p, i) => proxyCard(i, p)).join('');
+        renderProxies(px);
+        updateDirty();
+        proxyEl.lastElementChild.querySelector('input').focus();
       });
       proxyEl.addEventListener('click', e => {
         const btn = e.target.closest('[data-remove-proxy]');
@@ -892,7 +1069,8 @@
         const cur = collect();
         cur.globalproxy.splice(idx, 1);
         config = cur;
-        proxyEl.innerHTML = cur.globalproxy.map((p, i) => proxyCard(i, p)).join('');
+        renderProxies(cur.globalproxy);
+        updateDirty();
       });
 
 
@@ -1283,20 +1461,21 @@
           if (!r.ok) return;
           const st = await r.json();
           accLogin.textContent = st.login || '—';
-          const sources = { env: 'пароль из docker-compose', config: 'пароль из init.yaml', default: 'пароль по умолчанию — смените его' };
-          accSource.textContent = st.enabled === false ? '(вход выключен: auth.enable = false)' : '(' + (sources[st.source] || st.source) + ')';
+          const sources = { env: 'пароль из окружения сервера', config: 'пароль из настроек', default: 'пароль по умолчанию — смените его' };
+          accSource.textContent = st.enabled === false ? '(вход в панель выключен)' : '(' + (sources[st.source] || st.source) + ')';
+          document.getElementById('accLogoutBtn').hidden = !st.enabled || !st.authenticated;
           if (st.can_change) {
             accChangeWrap.classList.remove('hidden');
             accEnvNote.classList.add('hidden');
           } else {
             accChangeWrap.classList.add('hidden');
-            accEnvNote.classList.remove('hidden');
+            accEnvNote.classList.toggle('hidden', st.source !== 'env');
           }
         } catch (e) { /* панель работает и без этой карточки */ }
       }
 
       const accErrors = {
-        password_from_env: 'Пароль задан в docker-compose — меняйте там.',
+        password_from_env: 'Измените пароль в переменной окружения JACORANGE_AUTH_PASSWORD.',
         wrong_current: 'Текущий пароль неверен.',
         password_empty: 'Пароль не может быть пустым.',
         password_equals_login: 'Пароль не должен совпадать с логином.',
