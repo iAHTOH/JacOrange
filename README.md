@@ -39,6 +39,7 @@ bundled browser) and the P2P module.
 
 ## Table of Contents
 
+- [Screenshots](#screenshots)
 - [Quick Start](#quick-start)
 - [Configuration](#configuration)
 - [Web UI](#web-ui)
@@ -58,6 +59,12 @@ bundled browser) and the P2P module.
 - [Releases (CI)](#releases-ci)
 
 ---
+
+## Screenshots
+
+![JacOrange UI: torrent search, trackers, stats and settings](screenshots/collage.png)
+
+<sub>Individual screenshots: [search](screenshots/search.png) · [trackers](screenshots/trackers.png) · [stats](screenshots/stats.png) · [settings](screenshots/settings.png)</sub>
 
 ## Quick Start
 
