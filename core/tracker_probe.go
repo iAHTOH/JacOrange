@@ -84,6 +84,15 @@ func ProbeTrackerHealth(ctx context.Context, magnet string) TrackerHealth {
 			// резолвятся и ничего не говорят о раздаче.
 			continue
 		}
+		if nnmclubTrackerHost(host) && !nnmclubHasUsablePasskey(u) {
+			// NNMClub/xbt требует account passkey. Гостевой .torrent несёт
+			// dummy-ключ ffffffff…, а inline-магнит портала — вообще без
+			// ключа; на такой announce трекер отвечает «unregistered torrent
+			// pass» даже для живой раздачи. Такой опрос ничего не доказывает
+			// и не должен приводить к скрытию строки.
+			unknown++
+			continue
+		}
 		if probed >= trackerProbeMaxTrack {
 			continue
 		}
@@ -197,6 +206,14 @@ func classifyAnnounceResponse(r announceProbeResponse) announceProbeResult {
 }
 
 func isUnregisteredReason(reason string) bool {
+	// xbt-трекеры (NNMClub и др.) отвечают «unregistered torrent pass», когда
+	// не подошёл passkey (гостевой/фиктивный/отозванный). Это ошибка
+	// авторизации, а не доказательство, что раздачи нет: живая раздача с
+	// гостевым .torrent получает именно этот ответ. Настоящее удаление —
+	// «unregistered torrent» / «torrent not registered».
+	if strings.Contains(reason, "unregistered torrent pass") {
+		return false
+	}
 	for _, phrase := range []string{
 		"unregistered torrent",
 		"torrent not registered",
@@ -211,6 +228,73 @@ func isUnregisteredReason(reason string) bool {
 		}
 	}
 	return false
+}
+
+// nnmclubTrackerHost reports whether host is one of NNMClub's announce
+// endpoints (bt.searchtor.to, bt02.nnm-club.cc, ...). Their HTTP announce
+// needs the account passkey to answer; without it xbt refuses every hash with
+// "unregistered torrent pass".
+func nnmclubTrackerHost(host string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	for _, suffix := range []string{
+		"searchtor.to",
+		"nnm-club.cc",
+		"nnm-club.ru",
+		"nnm-club.me",
+		"nnm-club.to",
+		"nnm-club.name",
+		"nnm-club.tv",
+		"nnm-club.info",
+		"nnmclub.to",
+	} {
+		if host == suffix || strings.HasSuffix(host, "."+suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// nnmclubHasUsablePasskey checks both announce URL forms NNMClub has used:
+// /<passkey>/announce and announce?uk=<passkey>. Guest .torrent downloads
+// carry a dummy key starting with ffffffff (or all f/0), which the tracker
+// rejects; treating it as a credential would only produce a false dead
+// verdict.
+func nnmclubHasUsablePasskey(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	q := u.Query()
+	for _, name := range []string{"uk", "pk", "passkey"} {
+		if nnmclubPasskeyUsable(q.Get(name)) {
+			return true
+		}
+	}
+	for _, seg := range strings.Split(u.Path, "/") {
+		if len(seg) == 32 && nnmclubPasskeyUsable(seg) {
+			return true
+		}
+	}
+	return false
+}
+
+func nnmclubPasskeyUsable(key string) bool {
+	key = strings.ToLower(strings.TrimSpace(key))
+	if key == "" {
+		return false
+	}
+	if strings.HasPrefix(key, "ffffffff") {
+		return false
+	}
+	allZero, allF := true, true
+	for _, r := range key {
+		if r != '0' {
+			allZero = false
+		}
+		if r != 'f' {
+			allF = false
+		}
+	}
+	return !allZero && !allF
 }
 
 func hasAnnouncePeers(v any) bool {

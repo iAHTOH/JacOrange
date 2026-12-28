@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -24,10 +25,18 @@ func TestProbeTrackerHealth(t *testing.T) {
 		want   TrackerHealth
 	}{
 		{
-			name:   "unregistered is dead",
+			name:   "unregistered torrent is dead",
+			status: http.StatusOK,
+			body:   bencodeFailure("unregistered torrent"),
+			want:   TrackerDead,
+		},
+		{
+			// xbt returns this when the passkey is guest/dummy/revoked; a
+			// live NNMClub torrent downloaded as a guest gets the same answer.
+			name:   "unregistered torrent pass is an auth error, not dead",
 			status: http.StatusOK,
 			body:   bencodeFailure("unregistered torrent pass"),
-			want:   TrackerDead,
+			want:   TrackerUnknown,
 		},
 		{
 			name:   "torrent not registered is dead",
@@ -152,5 +161,44 @@ func TestProbeTrackerHealthSkipsRetrackerLocal(t *testing.T) {
 		"&tr=" + strings.ReplaceAll("http://retracker.local/announce", ":", "%3A")
 	if got := ProbeTrackerHealth(context.Background(), magnet); got != TrackerUnknown {
 		t.Fatalf("retracker.local = %v, want TrackerUnknown", got)
+	}
+}
+
+func TestNNMClubPasskeyUsability(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want bool
+	}{
+		{"http://bt.searchtor.to/0123456789abcdef0123456789abcdef/announce", true},
+		{"http://bt02.nnm-club.cc:2710/0123456789abcdef0123456789abcdef/announce", true},
+		{"http://bt.searchtor.to/announce?uk=0123456789abcdef0123456789abcdef", true},
+		{"http://bt.searchtor.to/ffffffff4f019e432076afabe3bca3fd/announce", false},
+		{"http://bt.searchtor.to/ffffffffffffffffffffffffffffffff/announce", false},
+		{"http://bt.searchtor.to/00000000000000000000000000000000/announce", false},
+		{"http://bt.searchtor.to/announce", false},
+		{"http://bt.searchtor.to/announce?uk=ffffffff4f019e432076afabe3bca3fd", false},
+	}
+	for _, c := range cases {
+		u, err := url.Parse(c.raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := nnmclubHasUsablePasskey(u); got != c.want {
+			t.Errorf("nnmclubHasUsablePasskey(%q) = %v, want %v", c.raw, got, c.want)
+		}
+		if c.want && !nnmclubTrackerHost(u.Hostname()) {
+			t.Errorf("nnmclubTrackerHost(%q) = false", u.Hostname())
+		}
+	}
+	if nnmclubTrackerHost("tracker.example") {
+		t.Error("ordinary tracker was classified as NNMClub")
+	}
+
+	// A guest NNMClub magnet with only a dummy passkey must not be probed
+	// (and must not be called dead) at all.
+	magnet := BuildMagnet("419bb13194ca0b2866032d49ce1f24b4433ec3cc", "x",
+		[]string{"http://bt.searchtor.to/ffffffff4f019e432076afabe3bca3fd/announce"}, nil)
+	if got := ProbeTrackerHealth(context.Background(), magnet); got != TrackerUnknown {
+		t.Fatalf("dummy NNMClub passkey verdict = %v, want TrackerUnknown", got)
 	}
 }
