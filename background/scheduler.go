@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -48,6 +49,12 @@ type Scheduler struct {
 	// needing a restart — and the page can report the real state rather than
 	// whatever was true when the process launched.
 	enabled func() bool
+	// apiKey/devKey supply the local-surface credentials when the server is
+	// running with auth enabled. The scheduler talks to its own listener over
+	// loopback, and that surface requires a session/devkey/apikey regardless
+	// of IP — without this every scheduled job answered 401.
+	apiKey func() string
+	devKey func() string
 
 	mu      sync.Mutex
 	jobs    []*job
@@ -85,6 +92,47 @@ func NewScheduler(path, base string, enabled func() bool) *Scheduler {
 		// bounded by the run guard below, not by a clock.
 		client: &http.Client{},
 	}
+}
+
+// SetCredentials wires the key getters used for loopback requests. Either
+// getter may be nil or return an empty string; with both empty the scheduler
+// leaves URLs untouched (tests, or a server with auth and keys off).
+func (s *Scheduler) SetCredentials(apiKey, devKey func() string) {
+	s.apiKey = apiKey
+	s.devKey = devKey
+}
+
+// withAuth adds the configured local-surface key to a job URL, but only when
+// the URL points at the scheduler's own listener and carries no key already.
+// A crontab entry for some other host must not leak the process's key.
+func (s *Scheduler) withAuth(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	base, err := url.Parse(s.baseURL)
+	if err != nil || !strings.EqualFold(u.Host, base.Host) {
+		return raw
+	}
+	q := u.Query()
+	if q.Get("apikey") != "" || q.Get("devkey") != "" {
+		return raw
+	}
+	if s.devKey != nil {
+		if key := strings.TrimSpace(s.devKey()); key != "" {
+			q.Set("devkey", key)
+			u.RawQuery = q.Encode()
+			return u.String()
+		}
+	}
+	if s.apiKey != nil {
+		if key := strings.TrimSpace(s.apiKey()); key != "" {
+			q.Set("apikey", key)
+			u.RawQuery = q.Encode()
+			return u.String()
+		}
+	}
+	return raw
 }
 
 // Run ticks once a minute, on the minute, until ctx is cancelled. It runs even
@@ -164,13 +212,14 @@ func (s *Scheduler) tick(ctx context.Context, now time.Time) {
 
 func (s *Scheduler) fire(ctx context.Context, j *job) {
 	started := time.Now()
-	url := j.url
-	if strings.HasPrefix(url, "/") {
-		url = s.baseURL + url
+	rawURL := j.url
+	if strings.HasPrefix(rawURL, "/") {
+		rawURL = s.baseURL + rawURL
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	requestURL := s.withAuth(rawURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
-		log.Printf("scheduler: %s: %v", url, err)
+		log.Printf("scheduler: %s: %v", j.url, err)
 		return
 	}
 	resp, err := s.client.Do(req)
@@ -178,7 +227,7 @@ func (s *Scheduler) fire(ctx context.Context, j *job) {
 		if ctx.Err() != nil {
 			return // shutting down
 		}
-		log.Printf("scheduler: %s failed after %s: %v", url, took(started), err)
+		log.Printf("scheduler: %s failed after %s: %v", j.url, took(started), err)
 		return
 	}
 	defer resp.Body.Close()
@@ -187,8 +236,9 @@ func (s *Scheduler) fire(ctx context.Context, j *job) {
 
 	// The endpoint already logs what it did; this line exists so a failure is
 	// attributable to the schedule rather than looking like a stray request.
+	// Log j.url, never requestURL: the latter carries the authentication key.
 	if resp.StatusCode >= 400 {
-		log.Printf("scheduler: %s answered %d after %s: %s", url, resp.StatusCode, took(started), strings.TrimSpace(string(body)))
+		log.Printf("scheduler: %s answered %d after %s: %s", j.url, resp.StatusCode, took(started), strings.TrimSpace(string(body)))
 	}
 }
 

@@ -215,6 +215,54 @@ func TestJobFiresOverLoopbackHTTP(t *testing.T) {
 	}
 }
 
+// With auth enabled, /cron/* requires a session, devkey or apikey even from
+// loopback. The in-process scheduler must authenticate its own jobs or every
+// rule answers 401; the key belongs only on its own listener's URLs.
+func TestSchedulerAddsCredentialsToOwnListenerOnly(t *testing.T) {
+	s := NewScheduler("", "http://127.0.0.1:9117", nil)
+	s.SetCredentials(func() string { return "api-secret" }, func() string { return "dev-secret" })
+
+	if got := s.withAuth("http://127.0.0.1:9117/cron/kinozal/parse?limit_page=2"); got != "http://127.0.0.1:9117/cron/kinozal/parse?devkey=dev-secret&limit_page=2" {
+		t.Errorf("own listener URL = %q, want devkey appended and existing query kept", got)
+	}
+	if got := s.withAuth("http://127.0.0.1:9117/cron/kinozal/parse?apikey=custom"); got != "http://127.0.0.1:9117/cron/kinozal/parse?apikey=custom" {
+		t.Errorf("explicit key was rewritten: %q", got)
+	}
+	if got := s.withAuth("http://example.invalid/cron/kinozal/parse"); got != "http://example.invalid/cron/kinozal/parse" {
+		t.Errorf("external URL got a key: %q", got)
+	}
+
+	s.SetCredentials(func() string { return "api-secret" }, func() string { return "" })
+	if got := s.withAuth("http://127.0.0.1:9117/cron/kinozal/parse"); got != "http://127.0.0.1:9117/cron/kinozal/parse?apikey=api-secret" {
+		t.Errorf("own listener URL = %q, want apikey appended", got)
+	}
+}
+
+func TestJobCarriesCredentialsOverLoopbackHTTP(t *testing.T) {
+	var gotPath, gotKey string
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotKey = r.URL.Query().Get("apikey")
+		w.Write([]byte(`{"status":"ok"}`))
+		close(done)
+	}))
+	defer srv.Close()
+
+	s := NewScheduler("", srv.URL, nil)
+	s.SetCredentials(func() string { return "api-secret" }, func() string { return "" })
+	j := &job{url: srv.URL + "/cron/kinozal/parse?limit_page=2", schedule: mustSchedule(t, "* * * * *")}
+	s.fire(t.Context(), j)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the job never fired")
+	}
+	if gotPath != "/cron/kinozal/parse" || gotKey != "api-secret" {
+		t.Errorf("path=%q apikey=%q, want the job with the configured key", gotPath, gotKey)
+	}
+}
+
 // An edited file is picked up without a restart; an unreadable one leaves the
 // previous jobs alone rather than emptying the schedule.
 func TestReloadPicksUpEditsAndKeepsJobsOnError(t *testing.T) {

@@ -261,6 +261,10 @@ func run() int {
 	// something the process is not doing.
 	sched := background.NewScheduler(file, "http://127.0.0.1:"+strconv.Itoa(cfg.ListenPort),
 		func() bool { return srv.GetConfig().Scheduler })
+	sched.SetCredentials(
+		func() string { return srv.GetConfig().APIKey },
+		func() string { return srv.GetConfig().DevKey },
+	)
 	srv.SetScheduler(sched)
 	runBG("scheduler", func() { sched.Run(ctx) })
 
