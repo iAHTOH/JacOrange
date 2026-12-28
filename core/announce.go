@@ -43,6 +43,7 @@ var openTrackers = map[string]struct{}{
 	"coppersurfer.tk":               {},
 	"tracker.ilibr.org":             {},
 	"tracker.internetwarriors.net":  {},
+	"tracker2.itzmx.com":            {},
 	"9.rarbg.to":                    {},
 	"tracker.coppersurfer.tk":       {},
 }

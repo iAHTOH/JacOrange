@@ -128,6 +128,11 @@ func (db *DB) finishSearch(items []storage.TorrentDetails) []storage.TorrentDeta
 		// трекера, чтобы TorrServer и dead-фильтр могли с ними работать.
 		trackers = core.CleanAnnounceList(append(trackers,
 			core.FallbackAnnouncesForTrackers(asString(item["trackerName"]))...))
+		// Even when the record carries announce URLs of its own tracker, those
+		// may be private-passkey URLs stripped of credentials (NNMClub) or
+		// passkey-protected without any public tracker (Kinozal). Appending
+		// open trackers gives TorrServer a working way to fetch metadata.
+		trackers = core.CleanAnnounceList(append(trackers, core.PublicFallbackAnnounces()...))
 		if built := core.BuildMagnet(hexHash, name, trackers, peers); built != "" {
 			item["magnet"] = built
 		}

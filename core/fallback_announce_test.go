@@ -9,7 +9,11 @@ func TestWithFallbackAnnounces(t *testing.T) {
 	const hash = "705850c94f7d9a3130ad3cf813f3b2ba7543c9be"
 	bare := "magnet:?xt=urn:btih:" + hash
 	got := WithFallbackAnnounces(bare, "nnmclub")
-	for _, want := range []string{"tr=http%3A%2F%2Fbt.searchtor.to%2Fannounce", "tr=http%3A%2F%2Fbt02.nnm-club.cc%3A2710%2Fannounce"} {
+	for _, want := range []string{
+		"tr=http%3A%2F%2Fbt.searchtor.to%2Fannounce",
+		"tr=http%3A%2F%2Fbt02.nnm-club.cc%3A2710%2Fannounce",
+		"tr=http%3A%2F%2Ftracker.internetwarriors.net%3A1337%2Fannounce",
+	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("WithFallbackAnnounces(%q) = %q, missing %q", bare, got, want)
 		}

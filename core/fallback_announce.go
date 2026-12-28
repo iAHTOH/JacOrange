@@ -2,6 +2,26 @@ package core
 
 import "strings"
 
+// publicFallbackAnnounces — небольшая стабильная выборка открытых трекеров.
+// Нужна для раздач NNMClub/Kinozal: их собственные announce требуют passkey
+// (или отдают «unregistered torrent pass» для гостевого ключа), а очищенный
+// magnet для клиента остаётся без рабочего трекера. TorrServer тогда не может
+// получить metadata. Эти трекеры принимают любой info_hash и реально отвечают
+// пирами для популярных раздач.
+var publicFallbackAnnounces = []string{
+	"http://tracker.internetwarriors.net:1337/announce",
+	"http://tracker2.itzmx.com:6961/announce",
+	"udp://tracker.opentrackr.org:1337/announce",
+	"udp://open.stealth.si:80/announce",
+}
+
+// PublicFallbackAnnounces returns a copy of the open-tracker fallback list.
+func PublicFallbackAnnounces() []string {
+	out := make([]string, len(publicFallbackAnnounces))
+	copy(out, publicFallbackAnnounces)
+	return out
+}
+
 // fallbackAnnounces — публичные announce-URL известных трекеров, для которых
 // запись может хранить «голый» magnet (только xt=urn:btih:...).
 //
@@ -24,17 +44,27 @@ var fallbackAnnounces = map[string][]string{
 func FallbackAnnouncesForTrackers(trackerNames string) []string {
 	var out []string
 	seen := map[string]struct{}{}
+	add := func(tr string) {
+		if _, ok := seen[tr]; ok {
+			return
+		}
+		seen[tr] = struct{}{}
+		out = append(out, tr)
+	}
+	matched := false
 	for _, raw := range strings.Split(trackerNames, ",") {
 		name := strings.ToLower(strings.TrimSpace(raw))
 		if name == "" {
 			continue
 		}
 		for _, tr := range fallbackAnnounces[name] {
-			if _, ok := seen[tr]; ok {
-				continue
-			}
-			seen[tr] = struct{}{}
-			out = append(out, tr)
+			matched = true
+			add(tr)
+		}
+	}
+	if matched {
+		for _, tr := range publicFallbackAnnounces {
+			add(tr)
 		}
 	}
 	return out
