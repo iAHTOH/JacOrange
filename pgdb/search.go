@@ -81,6 +81,14 @@ func (db *DB) QualitysContext(ctx context.Context, name, originalname, typ strin
 	return search.QualitysWithContext(ctx, db, name, originalname, typ, page, take)
 }
 
+// QualitysFiltered is QualitysContext with a caller-supplied bucket filter
+// (used by the server's dead-torrent filter).
+func (db *DB) QualitysFiltered(ctx context.Context, name, originalname, typ string, page, take int, filter search.BucketFilter) (map[string]map[int]storage.QualityRowJSON, error) {
+	ctx, cancel := search.WithTimeout(ctx, db.GetConfig())
+	defer cancel()
+	return search.QualitysWithContextFilter(ctx, db, name, originalname, typ, page, take, filter)
+}
+
 // finishSearch turns the per-tracker records a search produced into the items
 // the client sees.
 //

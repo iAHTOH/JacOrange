@@ -126,16 +126,19 @@ func (s *Server) handleTorznab(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	live := s.liveSearchEnabled()
 	// The indexer is part of the key, not just the query string. It comes
 	// from the *path*, so two requests differing only in which tracker they
 	// ask for are otherwise identical keys — found live on 2026-11-13, where
 	// /indexers/kinozal/... was served the cached /indexers/all/... feed and
 	// the tracker filter looked like it did nothing.
 	cacheKey := cacheKeyFor("torznab", strings.ToLower(indexer)+"|"+r.URL.RawQuery)
-	if cached, ok := s.cache.Get(cacheKey); ok {
-		w.Header().Set("X-Cache", "HIT")
-		writeXML(w, string(cached))
-		return
+	if !live {
+		if cached, ok := s.cache.Get(cacheKey); ok {
+			w.Header().Set("X-Cache", "HIT")
+			writeXML(w, string(cached))
+			return
+		}
 	}
 
 	params := storage.SearchParams{
@@ -163,6 +166,11 @@ func (s *Server) handleTorznab(w http.ResponseWriter, r *http.Request) {
 	if !aggregateIndexerNames[strings.ToLower(indexer)] {
 		items = filterByTracker(items, indexer)
 	}
+	// Hide torrents the dead filter already judged dead and let the same filter
+	// schedule probes for rows whose verdict is still unknown.
+	if live {
+		items = s.filterDeadTorrents(items)
+	}
 	// Drop what a client cannot act on, and do it before the window so that
 	// `total` describes what is actually on offer. Taken from PR #1: a details
 	// page is not a downloadable enclosure, and emitting one as <link> hands
@@ -174,7 +182,7 @@ func (s *Server) handleTorznab(w http.ResponseWriter, r *http.Request) {
 
 	cat := assignedCategory(t, q)
 	body := torznabRSS(s.torznabItems(items, res.RqNum, cat, cfg.Torznab.EnrichTitles), origin, apiURL, offset, total)
-	if total > 0 || !s.liveSearchEnabled() {
+	if !live {
 		s.cache.Set(cacheKey, []byte(body))
 	}
 	writeXML(w, body)

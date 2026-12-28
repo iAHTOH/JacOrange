@@ -66,8 +66,58 @@ func (s *Server) filterDeadTorrents(items []storage.TorrentDetails) []storage.To
 	if len(items) == 0 {
 		return items
 	}
-	now := time.Now()
+	keep := s.deadTorrentVisibility(items)
 	out := make([]storage.TorrentDetails, 0, len(items))
+	for i, item := range items {
+		if keep[i] {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+// filterDeadBucket applies the same verdicts to one storage bucket (map keyed
+// by posting url) while preserving its keys.
+func (s *Server) filterDeadBucket(bucket map[string]storage.TorrentDetails) map[string]storage.TorrentDetails {
+	if len(bucket) == 0 {
+		return bucket
+	}
+	keys := make([]string, 0, len(bucket))
+	items := make([]storage.TorrentDetails, 0, len(bucket))
+	for key, item := range bucket {
+		keys = append(keys, key)
+		items = append(items, item)
+	}
+	keep := s.deadTorrentVisibility(items)
+	out := make(map[string]storage.TorrentDetails, len(bucket))
+	for i, key := range keys {
+		if keep[i] {
+			out[key] = items[i]
+		}
+	}
+	return out
+}
+
+// filterDeadBuckets filters the map returned by OpenReadMany.
+func (s *Server) filterDeadBuckets(buckets map[string]map[string]storage.TorrentDetails) map[string]map[string]storage.TorrentDetails {
+	if len(buckets) == 0 {
+		return buckets
+	}
+	out := make(map[string]map[string]storage.TorrentDetails, len(buckets))
+	for key, bucket := range buckets {
+		filtered := s.filterDeadBucket(bucket)
+		if len(filtered) > 0 {
+			out[key] = filtered
+		}
+	}
+	return out
+}
+
+// deadTorrentVisibility decides which rows may be shown now and schedules
+// background probes for unknown or stale verdicts.
+func (s *Server) deadTorrentVisibility(items []storage.TorrentDetails) []bool {
+	now := time.Now()
+	keep := make([]bool, len(items))
 	var tasks []deadProbeTask
 
 	s.dead.mu.Lock()
@@ -77,11 +127,11 @@ func (s *Server) filterDeadTorrents(items []storage.TorrentDetails) []storage.To
 	if s.dead.inflight == nil {
 		s.dead.inflight = make(map[string]struct{})
 	}
-	for _, item := range items {
+	for i, item := range items {
 		magnet := asString(item["magnet"])
 		hash, _, trackers := core.ParseMagnet(magnet)
 		if hash == "" {
-			out = append(out, item)
+			keep[i] = true
 			continue
 		}
 		sig := strings.Join(trackers, "\x00")
@@ -99,7 +149,7 @@ func (s *Server) filterDeadTorrents(items []storage.TorrentDetails) []storage.To
 			}
 			continue
 		}
-		out = append(out, item)
+		keep[i] = true
 		due := !seen || sigChanged || !now.Before(entry.nextCheck)
 		if due {
 			if _, busy := s.dead.inflight[hash]; !busy && len(tasks) < deadTorrentProbesPerReq {
@@ -122,7 +172,7 @@ func (s *Server) filterDeadTorrents(items []storage.TorrentDetails) []storage.To
 	for _, task := range tasks {
 		s.scheduleDeadProbe(task)
 	}
-	return out
+	return keep
 }
 
 func (s *Server) scheduleDeadProbe(task deadProbeTask) {

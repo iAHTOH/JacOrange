@@ -173,7 +173,16 @@ type qualitysContextDB interface {
 	QualitysContext(context.Context, string, string, string, int, int) (map[string]map[int]storage.QualityRowJSON, error)
 }
 
+type qualitysFilterDB interface {
+	QualitysFiltered(ctx context.Context, name, originalname, typ string, page, take int, filter search.BucketFilter) (map[string]map[int]storage.QualityRowJSON, error)
+}
+
 func (s *Server) qualitysSearch(ctx context.Context, name, originalname, typ string, page, take int) (map[string]map[int]storage.QualityRowJSON, error) {
+	if s.liveSearchEnabled() {
+		if db, ok := s.DB.(qualitysFilterDB); ok {
+			return db.QualitysFiltered(ctx, name, originalname, typ, page, take, s.filterDeadBuckets)
+		}
+	}
 	if db, ok := s.DB.(qualitysContextDB); ok {
 		return db.QualitysContext(ctx, name, originalname, typ, page, take)
 	}
@@ -348,7 +357,9 @@ func liveSearchKey(queries []string) string {
 // russianFirstTrackers are the trackers whose search box expects the Russian
 // spelling of a title: asking them for "Josephine" while the client also said
 // "Джозефина" only brings back Josephine Odhil and Tape Five.
-var russianFirstTrackers = map[string]bool{"rutracker": true, "nnmclub": true}
+var russianFirstTrackers = map[string]bool{
+	"rutracker": true, "nnmclub": true, "uztracker": true, "rutrackerru": true,
+}
 
 // looksRussian reports whether the string carries Cyrillic letters.
 func looksRussian(s string) bool {
@@ -391,10 +402,11 @@ func (s *Server) waitLiveSearch(ctx context.Context, run *liveSearchRun, budget 
 	return true
 }
 
-// waitLiveSearchRows waits until hasRows reports a visible result, the run
-// finishes, the budget expires, or the client disconnects. After each tracker
-// wake it re-reads the index: one fast tracker is enough to answer Lampa even
-// while a slow tracker is still stuck on a dead peer.
+// waitLiveSearchRows waits for all trackers of the run to answer, the budget
+// to expire, or the client to disconnect. Every tracker wake refreshes the
+// visible rows, but the response is not cut short by the first fast tracker:
+// on a cold search "only nnmclub" was the common result a few seconds before
+// rutracker and the others finished with their rows.
 func (s *Server) waitLiveSearchRows(ctx context.Context, run *liveSearchRun, budget time.Duration, hasRows func() (bool, error)) error {
 	if run == nil {
 		return nil
@@ -405,8 +417,7 @@ func (s *Server) waitLiveSearchRows(ctx context.Context, run *liveSearchRun, bud
 	timer := time.NewTimer(budget)
 	defer timer.Stop()
 	for {
-		ok, err := hasRows()
-		if err != nil || ok {
+		if _, err := hasRows(); err != nil {
 			return err
 		}
 		select {
@@ -415,7 +426,8 @@ func (s *Server) waitLiveSearchRows(ctx context.Context, run *liveSearchRun, bud
 			_, err := hasRows()
 			return err
 		case <-timer.C:
-			return nil
+			_, err := hasRows()
+			return err
 		case <-ctx.Done():
 			return nil
 		}

@@ -133,3 +133,22 @@ func TestRowsRelevantMatchesOriginalName(t *testing.T) {
 		t.Error("the original name was not compared")
 	}
 }
+
+func TestRowMatchesQueryFiltersNoisySearchResults(t *testing.T) {
+	greenMile := row("Зеленая миля / The Green Mile (1999) BDRip 1080p", "Зеленая миля", "The Green Mile", 1999)
+	coyote := row("Хитрый койот / Coyote vs. Acme (Дэйв Грин / Dave Green) [2026]", "Хитрый койот", "Coyote vs. Acme", 2026)
+	oneMile := row("Одна миля: Глава первая / One Mile: Chapter One (2026)", "Одна миля: Глава первая", "One Mile: Chapter One", 2026)
+	greenGold := row("Зелень и золото / Green and Gold (2025)", "Зелень и золото", "Green and Gold", 2025)
+
+	if !RowMatchesQuery(greenMile, "The Green Mile") {
+		t.Error("the real The Green Mile row was rejected")
+	}
+	if !RowMatchesQuery(greenMile, "Зелёная миля") {
+		t.Error("ё/е normalization failed for the Russian query")
+	}
+	for _, candidate := range []storage.TorrentDetails{coyote, oneMile, greenGold} {
+		if RowMatchesQuery(candidate, "The Green Mile") {
+			t.Errorf("irrelevant row %q matched The Green Mile", candidate["title"])
+		}
+	}
+}

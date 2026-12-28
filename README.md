@@ -397,7 +397,7 @@ livesearch:
   enable: true                 # false (default) = the index is the only answer, as before
   timeout_ms: 8000             # client wait budget, ms; background work has a separate budget
   cache_seconds: 600           # window between background refreshes of one query; 0 disables the memo
-  trackers: ["rutracker", "kinozal", "nnmclub", "bitru"]   # empty = all that support it
+  trackers: ["rutracker", "rutrackerru", "nnmclub", "kinozal", "bitru", "uztracker"]   # empty = all that support it
 ```
 
 How it behaves:
@@ -460,7 +460,10 @@ How it behaves:
    next request no longer includes that row. The verdict lives in memory only
    (alive — 30 min, dead — 6 h, unknown — 5 min), the database is untouched and
    there is no full scan. A UDP tracker or an unknown answer (Cloudflare,
-   passkey, network error) keeps the row visible.
+   passkey, network error) keeps the row visible. The filter applies to every
+   search output — Lampa, Jackett, Torznab, Prowlarr and `/api/v1.0/qualitys`;
+   while `livesearch` is on, Torznab/Prowlarr responses are not cached so a
+   hidden row cannot return from a stale cache.
 
 9. **UzTracker and its passkey for Lampa.** Magnets served to Lampa get a local
    JacOrange announce proxy (`/tracker/uztracker/announce`). TorrServer

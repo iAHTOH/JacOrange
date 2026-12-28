@@ -23,6 +23,7 @@ import (
 	"jacorange/app"
 	"jacorange/core"
 	"jacorange/internal/convert"
+	"jacorange/search"
 	"jacorange/storage"
 )
 
@@ -890,8 +891,16 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 	for i := range items {
 		items[i]["trackerName"] = p.opts.Name
 	}
+	rawRows := len(items)
+	relevant := make([]storage.TorrentDetails, 0, len(items))
+	for _, item := range items {
+		if search.RowMatchesQuery(item, query) {
+			relevant = append(relevant, item)
+		}
+	}
+	items = relevant
 	if len(items) == 0 {
-		log.Printf("%s: quicksearch query=%q parsed 0 rows", p.opts.Name, query)
+		log.Printf("%s: quicksearch query=%q parsed %d rows, 0 relevant", p.opts.Name, query, rawRows)
 		return 0, nil
 	}
 	if len(items) > liveSearchRows {

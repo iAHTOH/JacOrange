@@ -431,6 +431,10 @@ func (s *Store) QualitysContext(ctx context.Context, name, originalname, typ str
 	return search.QualitysWithContext(ctx, s, name, originalname, typ, page, take)
 }
 
+func (s *Store) QualitysFiltered(ctx context.Context, name, originalname, typ string, page, take int, filter search.BucketFilter) (map[string]map[int]storage.QualityRowJSON, error) {
+	return search.QualitysWithContextFilter(ctx, s, name, originalname, typ, page, take, filter)
+}
+
 func magnetMatches(stored, target string) bool {
 	stored = strings.TrimSpace(stored)
 	target = strings.TrimSpace(target)

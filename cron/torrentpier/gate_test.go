@@ -14,6 +14,47 @@ import (
 	"jacorange/internal/teststore"
 )
 
+// UzTracker's search matches individual words/transliterations: a request for
+// "The Green Mile" returns green dresses and Green Day. QuickSearch must keep
+// only rows relevant to the query instead of saving the whole noisy page.
+func TestQuickSearchDropsIrrelevantTrackerSearchRows(t *testing.T) {
+	core.SetSessionStoreDir(t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/tracker" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(uzNewMarkupFixture))
+	}))
+	defer srv.Close()
+	cfg := app.DefaultConfig()
+	cfg.UzTracker.Host = srv.URL
+	cfg.FlareSolverr.Enable = false
+	db := teststore.New(cfg, t.TempDir())
+	p := New(Options{
+		Name: "uztracker", SearchPath: "tracker", Types: testTypes,
+		Settings: func(c *app.Config) *app.TrackerSettings { return &c.UzTracker },
+	}, cfg, db, t.TempDir())
+
+	added, err := p.QuickSearch(context.Background(), "The Green Mile")
+	if err != nil {
+		t.Fatalf("QuickSearch noisy query: %v", err)
+	}
+	if added != 0 {
+		t.Fatalf("added = %d, want 0 irrelevant rows", added)
+	}
+	if bucket, err := db.OpenReadOrEmpty(db.KeyDb("Фильм", "Film")); err != nil || len(bucket) != 0 {
+		t.Fatalf("irrelevant row was stored: bucket=%d err=%v", len(bucket), err)
+	}
+	added, err = p.QuickSearch(context.Background(), "Фильм")
+	if err != nil {
+		t.Fatalf("QuickSearch matching query: %v", err)
+	}
+	if added != 1 {
+		t.Fatalf("added = %d, want 1 for the matching query", added)
+	}
+}
+
 func TestQuickSearchRateLimitStopsDownloadsAndKeepsReadyRows(t *testing.T) {
 	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
 		t.Run(http.StatusText(status), func(t *testing.T) {

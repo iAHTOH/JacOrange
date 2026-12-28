@@ -736,7 +736,7 @@ livesearch:
   enable: true
   timeout_ms: 8000
   cache_seconds: 600
-  trackers: ["rutracker", "kinozal", "nnmclub", "bitru"]
+  trackers: ["rutracker", "rutrackerru", "nnmclub", "kinozal", "bitru", "uztracker"]
 
 # ── Proxy ─────────────────────────────────────────────────────────────────────
 # Route specific tracker requests through a proxy.

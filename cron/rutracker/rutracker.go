@@ -1672,10 +1672,11 @@ func isDisabled(list []string, name string) bool {
 }
 
 // liveSearchRows caps what one on-demand search stores. Every rutracker row
-// costs a topic fetch for its magnet, so this is a wall-clock decision: a
-// dozen rows fit the client's budget, fifty do not, and the sweep will pick
-// the rest up anyway.
-const liveSearchRows = 12
+// costs a topic fetch for its magnet, and through the slow proxy one wave of
+// four fetches can already take 20-40 seconds. A client waiting for the cold
+// search (60 s Lampa budget) needs rutracker back in that first response, so
+// one wave is stored now and the rest is left for the sweep.
+const liveSearchRows = 4
 
 // liveSearchSerialCat is the rutracker category used as the fallback for a
 // search row with no forum link: it carries the serial types, so a title with

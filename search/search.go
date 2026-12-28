@@ -304,7 +304,17 @@ func QualitysWith(src storage.BucketSource, name, originalname, typ string, page
 	return QualitysWithContext(context.Background(), src, name, originalname, typ, page, take)
 }
 
+// BucketFilter lets a caller remove unusable records (for example dead
+// torrents) before the quality table is aggregated.
+type BucketFilter func(map[string]map[string]storage.TorrentDetails) map[string]map[string]storage.TorrentDetails
+
 func QualitysWithContext(ctx context.Context, src storage.BucketSource, name, originalname, typ string, page, take int) (map[string]map[int]storage.QualityRowJSON, error) {
+	return QualitysWithContextFilter(ctx, src, name, originalname, typ, page, take, nil)
+}
+
+// QualitysWithContextFilter is QualitysWithContext with an optional bucket
+// filter applied after reading the buckets and before aggregation.
+func QualitysWithContextFilter(ctx context.Context, src storage.BucketSource, name, originalname, typ string, page, take int, filter BucketFilter) (map[string]map[int]storage.QualityRowJSON, error) {
 	ctx, cancel := WithTimeout(ctx, src.GetConfig())
 	defer cancel()
 	if err := ctx.Err(); err != nil {
@@ -339,6 +349,9 @@ func QualitysWithContext(ctx context.Context, src storage.BucketSource, name, or
 	buckets, err := src.OpenReadMany(ctx, keys)
 	if err != nil {
 		return nil, err
+	}
+	if filter != nil {
+		buckets = filter(buckets)
 	}
 	result := map[string]map[int]*QualityRow{}
 	for _, key := range keys {
@@ -646,6 +659,42 @@ func RowsRelevant(rows []storage.TorrentDetails, year int, queries ...string) bo
 		}
 	}
 	return false
+}
+
+var queryStopWords = map[string]struct{}{
+	"the": {}, "a": {}, "an": {}, "of": {}, "and": {}, "or": {}, "in": {}, "on": {}, "to": {},
+	"и": {}, "в": {}, "во": {}, "на": {}, "с": {}, "со": {}, "по": {}, "для": {},
+}
+
+// RowMatchesQuery reports whether a row's names contain every meaningful word
+// of the query. It is used to filter noisy search pages of trackers whose
+// engine matches individual words or transliterations (UzTracker turns "The
+// Green Mile" into a page of green dresses and Green Day): storing those rows
+// as the answer to the query would pollute the index and hide the real match.
+func RowMatchesQuery(row storage.TorrentDetails, query string) bool {
+	list := nameTokenList(query)
+	want := make(map[string]struct{}, len(list))
+	for _, token := range list {
+		if _, stop := queryStopWords[token]; stop {
+			continue
+		}
+		want[token] = struct{}{}
+	}
+	if len(want) == 0 {
+		for _, token := range list {
+			want[token] = struct{}{}
+		}
+	}
+	if len(want) == 0 {
+		return true
+	}
+	got := nameTokenSet(asString(row["title"]) + " " + asString(row["name"]) + " " + asString(row["originalname"]))
+	for token := range want {
+		if _, ok := got[token]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // leadingNameToken is the first word of the row's name (the original one when

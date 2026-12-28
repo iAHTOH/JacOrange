@@ -3,7 +3,10 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -201,6 +204,117 @@ func TestDeadTorrentFilterReprobesWhenMagnetTrackersChange(t *testing.T) {
 	if n := calls.Load(); n != 1 {
 		t.Errorf("probe calls = %d, want 1", n)
 	}
+}
+
+func castroTestRow(hash, title, tracker, urlv string) storage.TorrentDetails {
+	return storage.TorrentDetails{
+		"title":        title,
+		"name":         "Убить Кастро",
+		"originalname": "Killing Castro",
+		"relased":      2026,
+		"types":        []string{"movie"},
+		"trackerName":  tracker,
+		"url":          urlv,
+		"magnet":       "magnet:?xt=urn:btih:" + hash,
+		"size":         float64(1024),
+		"createTime":   "2026-12-28T09:00:00Z",
+		"updateTime":   "2026-12-28T09:00:00Z",
+	}
+}
+
+func seedCastroRows(t *testing.T, s *Server, rows []storage.TorrentDetails, dead map[string]bool) {
+	t.Helper()
+	cfg := s.GetConfig()
+	cfg.LiveSearch.Enable = true
+	cfg.Torznab.Enable = true
+	s.UpdateConfig(cfg)
+
+	key := s.DB.KeyDb("Убить Кастро", "Killing Castro")
+	bucket := map[string]storage.TorrentDetails{}
+	for _, row := range rows {
+		bucket[asString(row["url"])] = row
+	}
+	if err := s.DB.SaveBucket(key, bucket, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	s.dead.mu.Lock()
+	if s.dead.entries == nil {
+		s.dead.entries = make(map[string]deadTorrentEntry)
+	}
+	for _, row := range rows {
+		hash, _, trackers := core.ParseMagnet(asString(row["magnet"]))
+		s.dead.entries[hash] = deadTorrentEntry{
+			dead:      dead[hash],
+			nextCheck: time.Now().Add(time.Hour),
+			sig:       strings.Join(trackers, "\x00"),
+		}
+	}
+	s.dead.mu.Unlock()
+}
+
+// A verdict opening on Lampa must also remove the row from Torznab and
+// Prowlarr: clients there saw the same dead hash forever.
+func TestTorznabAndProwlarrHideDeadRowsWithLiveSearch(t *testing.T) {
+	const deadHash = "98f90fcab630712ffecc9ccec5d6caa81aadad49"
+	row := castroTestRow(deadHash, "Убить Кастро / Killing Castro (2026) WEB-DLRip [H.264] [MVO]", "nnmclub", "https://nnmclub.to/forum/viewtopic.php?t=1906838")
+
+	s := newJobTestServer(t)
+	seedCastroRows(t, s, []storage.TorrentDetails{row}, map[string]bool{deadHash: true})
+	h := s.Handler()
+
+	for _, path := range []string{
+		"/torznab/api?t=search&q=" + url.QueryEscape("Убить Кастро"),
+		"/api/v1/search?query=" + url.QueryEscape("Убить Кастро"),
+	} {
+		for attempt := 1; attempt <= 2; attempt++ {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s attempt %d: HTTP %d: %s", path, attempt, rec.Code, rec.Body.String())
+			}
+			if rec.Header().Get("X-Cache") == "HIT" {
+				t.Fatalf("%s attempt %d was served from a cache containing dead rows", path, attempt)
+			}
+			if body := rec.Body.String(); strings.Contains(body, deadHash) || strings.Contains(body, "WEB-DLRip [H.264] [MVO]") {
+				t.Fatalf("%s attempt %d still returned the dead torrent:\n%s", path, attempt, body)
+			}
+		}
+	}
+}
+
+func TestQualitysFiltersDeadTorrentRows(t *testing.T) {
+	const (
+		deadHash  = "419bb13194ca0b2866032d49ce1f24b4433ec3cc"
+		aliveHash = "0123456789abcdef0123456789abcdef01234567"
+	)
+	deadRow := castroTestRow(deadHash, "Убить Кастро / Killing Castro (2026) WEB-DLRip", "nnmclub", "https://nnmclub.to/forum/viewtopic.php?t=1")
+	aliveRow := castroTestRow(aliveHash, "Убить Кастро / Killing Castro (2026) WEB-DL 1080p", "rutracker", "https://rutracker.org/forum/viewtopic.php?t=2")
+
+	s := newJobTestServer(t)
+	seedCastroRows(t, s, []storage.TorrentDetails{deadRow, aliveRow}, map[string]bool{deadHash: true, aliveHash: false})
+	cfg := s.GetConfig()
+	cfg.LiveSearch.Trackers = []string{"nnmclub"}
+	s.UpdateConfig(cfg)
+	s.liveOverride = map[string]quickSearcher{"nnmclub": &fakeQuick{}}
+
+	rec := httptest.NewRecorder()
+	path := "/api/v1.0/qualitys?name=" + url.QueryEscape("Убить Кастро") + "&originalname=" + url.QueryEscape("Killing Castro")
+	s.handleQualitys(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("qualitys HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	var out map[string]map[string]storage.QualityRowJSON
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("qualitys is not JSON: %v (%s)", err, rec.Body.String())
+	}
+	row, ok := out["убитькастро:killingcastro"]["2026"]
+	if !ok {
+		t.Fatalf("qualitys response missing the title: %s", rec.Body.String())
+	}
+	if len(row.Qualitys) != 1 || row.Qualitys[0] != 1080 {
+		t.Fatalf("qualitys = %v, want only the alive 1080p row", row.Qualitys)
+	}
+	s.Wait()
 }
 
 func TestHandleTorrentsFiltersDeadOnNextRequest(t *testing.T) {

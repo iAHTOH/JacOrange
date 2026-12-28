@@ -142,13 +142,16 @@ func (s *Server) handleProwlarrSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	live := s.liveSearchEnabled()
 	cacheKey := cacheKeyFor("prowlarr", r.URL.RawQuery)
-	if cached, ok := s.cache.Get(cacheKey); ok {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("X-Cache", "HIT")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(cached)
-		return
+	if !live {
+		if cached, ok := s.cache.Get(cacheKey); ok {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("X-Cache", "HIT")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(cached)
+			return
+		}
 	}
 
 	params := storage.SearchParams{
@@ -166,12 +169,16 @@ func (s *Server) handleProwlarrSearch(w http.ResponseWriter, r *http.Request) {
 		writeCanonicalJSON(w, http.StatusInternalServerError, []any{})
 		return
 	}
+	items := res.Results
+	if live {
+		items = s.filterDeadTorrents(items)
+	}
 
-	out := make([]map[string]any, 0, len(res.Results))
-	for _, src := range res.Results {
+	out := make([]map[string]any, 0, len(items))
+	for _, src := range items {
 		out = append(out, s.prowlarrRelease(src, res.RqNum, cfg.Torznab.EnrichTitles))
 	}
-	if data := writeCanonicalJSONCached(w, http.StatusOK, out); data != nil && (len(out) > 0 || !s.liveSearchEnabled()) {
+	if data := writeCanonicalJSONCached(w, http.StatusOK, out); data != nil && !live {
 		s.cache.Set(cacheKey, data)
 	}
 }

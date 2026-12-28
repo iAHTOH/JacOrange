@@ -693,6 +693,59 @@ func TestHandleTorrentsEmptyWaitsForLiveSearch(t *testing.T) {
 	waitLiveIdle(t, s)
 }
 
+// A cold Lampa query must wait for the other trackers up to the configured
+// budget instead of returning as soon as the first fast tracker has rows:
+// otherwise the user sees "only nnmclub" for a title every tracker carries.
+func TestHandleTorrentsWaitsForAllTrackersWithinBudget(t *testing.T) {
+	fastRow := storage.TorrentDetails{"title": "Медленный дуэт (2026) WEB-DL", "name": "Медленный дуэт", "originalname": "Slow Duet", "relased": 2026, "url": "u1", "trackerName": "nnmclub"}
+	slowRow := storage.TorrentDetails{"title": "Медленный дуэт (2026) BDRip 1080p", "name": "Медленный дуэт", "originalname": "Slow Duet", "relased": 2026, "url": "u2", "trackerName": "rutracker"}
+	var mu sync.Mutex
+	var rows []storage.TorrentDetails
+	add := func(row storage.TorrentDetails) {
+		mu.Lock()
+		rows = append(rows, row)
+		mu.Unlock()
+	}
+	db := &fakeTorrentsDB{rows: func(storage.TorrentsParams) []storage.TorrentDetails {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]storage.TorrentDetails(nil), rows...)
+	}}
+	fast := funcQuick(func(ctx context.Context, _ string) (int, error) {
+		time.Sleep(20 * time.Millisecond)
+		add(fastRow)
+		return 1, nil
+	})
+	slow := funcQuick(func(ctx context.Context, _ string) (int, error) {
+		time.Sleep(120 * time.Millisecond)
+		add(slowRow)
+		return 1, nil
+	})
+	s := &Server{
+		Config: app.Config{LiveSearch: app.LiveSearchSettings{
+			Enable: true, TimeoutMs: 1000, CacheSeconds: 600,
+		}},
+		DB:           db,
+		cache:        newSearchCache(time.Minute, 100),
+		liveOverride: map[string]quickSearcher{"nnmclub": fast, "rutracker": slow},
+	}
+	started := time.Now()
+	rec := httptest.NewRecorder()
+	path := "/api/v1.0/torrents?search=" + url.QueryEscape("Медленный дуэт")
+	s.handleTorrents(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	if elapsed := time.Since(started); elapsed < 100*time.Millisecond {
+		t.Fatalf("ответ вернулся через %s, не дождавшись остальных трекеров", elapsed)
+	}
+	var out []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 2 {
+		t.Fatalf("rows = %d, want both trackers: %s", len(out), rec.Body.String())
+	}
+	s.Wait()
+}
+
 func TestLiveSearchKeepsSlowSolverResultsAfterClientBudget(t *testing.T) {
 	fresh := storage.TorrentDetails{
 		"title": "Ход королевы (2020) WEB-DL", "name": "Ход королевы",
