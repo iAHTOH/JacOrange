@@ -1,14 +1,21 @@
 package rudub
 
 import (
+	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"jacorange/app"
 	"jacorange/core"
+	"jacorange/internal/teststore"
 )
 
 // listing_vf4.html is a trimmed anonymous capture of browse.php (2026-09-25).
@@ -274,5 +281,87 @@ func TestParserUsesTheNoTrackersMagnetBuilder(t *testing.T) {
 		if strings.Contains(code, forbidden) {
 			t.Errorf("%s builds a magnet with announces; rudub stamps a passkey into every one", forbidden)
 		}
+	}
+}
+
+type rudubAuthStub struct {
+	srv        *httptest.Server
+	loginPosts atomic.Int32
+	downloads  atomic.Int32
+}
+
+func newRudubAuthStub(t *testing.T) (*rudubAuthStub, *Parser) {
+	t.Helper()
+	core.SetSessionStoreDir(t.TempDir())
+	stub := &rudubAuthStub{}
+	mux := http.NewServeMux()
+	mux.HandleFunc(endpointLogin, func(w http.ResponseWriter, r *http.Request) {
+		stub.loginPosts.Add(1)
+		w.Header().Add("Set-Cookie", "uid=ok; path=/")
+		w.Header().Add("Set-Cookie", "pass=ok; path=/")
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc(endpointDownload, func(w http.ResponseWriter, r *http.Request) {
+		stub.downloads.Add(1)
+		cookie := r.Header.Get("Cookie")
+		if !strings.Contains(cookie, "uid=ok") || !strings.Contains(cookie, "pass=ok") {
+			_, _ = w.Write([]byte(`<html><body>login required</body></html>`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-bittorrent")
+		_, _ = w.Write(buildBencodedTorrent("https://tr.example/announce", "Test.2026.HD1080p", 1<<20))
+	})
+	stub.srv = httptest.NewServer(mux)
+	t.Cleanup(stub.srv.Close)
+
+	cfg := app.DefaultConfig()
+	cfg.Rudub.Host = stub.srv.URL
+	cfg.Rudub.Login = app.LoginSettings{U: "user", P: "pass"}
+	cfg.Rudub.ParseDelay = 0
+	cfg.Rudub.FetchMode = "standard"
+	db := teststore.New(cfg, t.TempDir())
+	return stub, New(cfg, db, t.TempDir())
+}
+
+// A local timestamp must not throw away a working session: the parsers keep
+// it until the tracker itself rejects it.
+func TestSavedSessionIsNotExpiredByLocalTTL(t *testing.T) {
+	dir := t.TempDir()
+	core.SetSessionStoreDir(dir)
+	old := time.Now().Add(-72 * time.Hour).Unix()
+	raw := fmt.Sprintf(`{"domain":"example.test","auth_cookie":"uid=still-valid; pass=still-valid","auth_saved_at":%d}`, old)
+	if err := os.WriteFile(filepath.Join(dir, "example.test.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := app.DefaultConfig()
+	cfg.Rudub.Host = "https://example.test"
+	p := New(cfg, nil, t.TempDir())
+	if got := p.getCookie(); got != "uid=still-valid; pass=still-valid" {
+		t.Fatalf("getCookie = %q, want the saved session regardless of age", got)
+	}
+}
+
+func TestUnauthorizedDownloadReauthenticatesAndRetries(t *testing.T) {
+	stub, p := newRudubAuthStub(t)
+	p.mu.Lock()
+	p.cookie = "uid=dead; pass=dead"
+	p.cookieT = time.Now().Add(-72 * time.Hour)
+	p.mu.Unlock()
+	cards := parseCards(load(t, "listing_vf4.html"), stub.srv.URL)
+	if len(cards) == 0 {
+		t.Fatal("fixture produced no cards")
+	}
+	added, _, _, _, err := p.saveCardsWithReauth(context.Background(), stub.srv.URL, cards[:1])
+	if err != nil {
+		t.Fatalf("saveCardsWithReauth: %v", err)
+	}
+	if added != 1 {
+		t.Errorf("added = %d, want 1 after re-login", added)
+	}
+	if got := stub.loginPosts.Load(); got != 1 {
+		t.Errorf("login POSTs = %d, want 1", got)
+	}
+	if got := stub.downloads.Load(); got != 2 {
+		t.Errorf("download requests = %d, want 2 (unauthorized + retry)", got)
 	}
 }

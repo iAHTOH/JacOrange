@@ -82,6 +82,7 @@ type Parser struct {
 	busy     bool
 	latestMu sync.Mutex
 	tasks    map[string][]Task
+	loginMu  sync.Mutex
 	cookieMu sync.Mutex
 	cookie   string
 	cookieT  time.Time
@@ -117,7 +118,9 @@ func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 	// transport itself — the parser no longer keeps http.Clients of its own.
 	p := &Parser{Config: cfg, DB: db, DataDir: dataDir, Fetcher: core.NewFetcher(cfg), loc: loc, tasks: map[string][]Task{}, domain: core.DomainFromHost(cfg.Rutracker.Host)}
 	_ = p.loadTasks()
-	if saved, savedT := core.DefaultSessionStore().LoadAuth(p.domain); saved != "" && time.Since(savedT) < 2*time.Hour {
+	// A saved session stays usable until rutracker itself rejects it. The
+	// timestamp is kept for diagnostics only; the server owns cookie lifetime.
+	if saved, savedT := core.DefaultSessionStore().LoadAuth(p.domain); saved != "" {
 		p.cookie = saved
 		p.cookieT = savedT
 		log.Printf("rutracker: loaded saved cookie from disk (age=%s)", time.Since(savedT).Round(time.Second))
@@ -128,17 +131,13 @@ func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 func (p *Parser) getCookie() string {
 	p.cookieMu.Lock()
 	defer p.cookieMu.Unlock()
-	if p.cookie != "" && time.Since(p.cookieT) < 2*time.Hour {
-		return p.cookie
-	}
-	return ""
+	return p.cookie
 }
 
 // invalidateCookie drops the in-memory and on-disk auth cookie so the next
 // ensureLogin re-runs takeLogin. Called when a listing response comes back
-// as the login form — that's a reliable signal that bb_session has expired
-// server-side (rutracker often invalidates sessions well before our 2-hour
-// local TTL fires).
+// as the login form — that's the tracker's own signal that bb_session expired
+// server-side; we never expire a session by a local timer.
 func (p *Parser) invalidateCookie() {
 	p.cookieMu.Lock()
 	p.cookie = ""
@@ -507,6 +506,10 @@ func (p *Parser) loginViaBrowser(ctx context.Context, loginURL, postData, cookie
 // 2026-09-27: `updatetasksparse` reported exactly that string and the page
 // could not say which of the three it was.
 func (p *Parser) ensureLogin(ctx context.Context) error {
+	// Serialize login attempts: cron and live search can hit an expired session
+	// at the same moment, and only one of them should POST the login form.
+	p.loginMu.Lock()
+	defer p.loginMu.Unlock()
 	if p.getCookie() != "" {
 		return nil
 	}
@@ -933,8 +936,8 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]storage
 		// would otherwise settle the page as swept.
 		return nil, fmt.Errorf("rutracker: cat=%s page=%d returned an empty body", cat, page)
 	}
-	// Detect session expiry: rutracker server-side TTL is often shorter than
-	// our 2-hour local cookieT, so a sweep that runs for hours meets the login
+	// Detect session expiry from the tracker's own response: rutracker can
+	// end a session at any time, so a sweep that runs for hours meets the login
 	// wall mid-run as a matter of course.
 	//
 	// This used to return (nil, nil) — a silent zero. Every caller reads an
@@ -1757,8 +1760,26 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 	if host == "" {
 		return 0, fmt.Errorf("rutracker: host is not configured")
 	}
+	// Live search used to go straight to the search page without a session:
+	// with no valid cookie it just got the login form back and returned
+	// "not authorized", while the cron entrypoints all call ensureLogin first.
+	if err := p.ensureLogin(ctx); err != nil {
+		return 0, err
+	}
 	urlv := fmt.Sprintf("%s/forum/tracker.php?nm=%s", strings.TrimRight(host, "/"), url.QueryEscape(strings.TrimSpace(query)))
 	htmlBody, err := p.fetchQuickPage(ctx, urlv)
+	if errors.Is(err, core.ErrNotAuthorized) {
+		// The saved cookie can expire server-side at any time. Drop the dead
+		// cookie, log in again, clear the cached browser session (it still
+		// carries the old auth cookie) and retry once.
+		log.Printf("rutracker: quicksearch query=%q served the login form — re-authenticating", query)
+		p.invalidateCookie()
+		if loginErr := p.ensureLogin(ctx); loginErr != nil {
+			return 0, loginErr
+		}
+		p.Fetcher.InvalidateSession(host)
+		htmlBody, err = p.fetchQuickPage(ctx, urlv)
+	}
 	if err != nil {
 		return 0, err
 	}

@@ -137,6 +137,7 @@ type Parser struct {
 	// login path and the same rate limit at the tracker.
 	busy     bool
 	latestMu sync.Mutex
+	loginMu  sync.Mutex
 	tasks    map[string][]Task
 	cookie   string
 	cookieT  time.Time
@@ -159,7 +160,9 @@ func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 	}, Fetcher: core.NewFetcher(cfg), domain: core.DomainFromHost(cfg.Mazepa.Host)}
 	p.gate = core.NewLoginGate(trackerName)
 	_ = p.loadTasks()
-	if saved, savedT := core.DefaultSessionStore().LoadAuth(p.domain); saved != "" && time.Since(savedT) < 2*time.Hour {
+	// Do not expire a saved session locally: only mazepa's own response (guest
+	// page or login form) can tell whether the cookie is still valid.
+	if saved, savedT := core.DefaultSessionStore().LoadAuth(p.domain); saved != "" {
 		p.cookie = saved
 		p.cookieT = savedT
 		log.Printf("mazepa: loaded saved cookie from disk (age=%s)", time.Since(savedT).Round(time.Second))
@@ -170,10 +173,7 @@ func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 func (p *Parser) getCookie() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.cookie != "" && time.Since(p.cookieT) < 2*time.Hour {
-		return p.cookie
-	}
-	return ""
+	return p.cookie
 }
 
 // takeLogin authenticates and stores the session cookie.
@@ -235,6 +235,8 @@ func (p *Parser) takeLogin(ctx context.Context) error {
 // entrypoints used to carry a copy of this check, and none of them could be
 // reached again once a sweep was already walking its page map.
 func (p *Parser) ensureLogin(ctx context.Context) error {
+	p.loginMu.Lock()
+	defer p.loginMu.Unlock()
 	if p.getCookie() != "" {
 		return nil
 	}

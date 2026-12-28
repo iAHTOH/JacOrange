@@ -3,12 +3,15 @@ package mazepa
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"jacorange/app"
 	"jacorange/core"
@@ -113,6 +116,24 @@ func newStubParser(t *testing.T, stub *mazepaStub) (*Parser, *httptest.Server) {
 // logged in again — the login check only existed at the top of a run, and that
 // run had already started. 445 pages were logged one by one as "served to a
 // guest" and marked swept.
+// A saved session is not invalidated by a local timer: only the tracker can
+// tell whether its cookie still works.
+func TestSavedSessionIsNotExpiredByLocalTTL(t *testing.T) {
+	dir := t.TempDir()
+	core.SetSessionStoreDir(dir)
+	old := time.Now().Add(-72 * time.Hour).Unix()
+	raw := fmt.Sprintf(`{"domain":"example.test","auth_cookie":"bb_session=still-valid","auth_saved_at":%d}`, old)
+	if err := os.WriteFile(filepath.Join(dir, "example.test.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := app.DefaultConfig()
+	cfg.Mazepa.Host = "https://example.test"
+	p := New(cfg, nil, t.TempDir())
+	if got := p.getCookie(); got != "bb_session=still-valid" {
+		t.Fatalf("getCookie = %q, want the saved session regardless of age", got)
+	}
+}
+
 func TestAGuestPageIsRecoveredByReAuthenticating(t *testing.T) {
 	stub := &mazepaStub{
 		guest:      loadFixture(t, "forum_f12_guest.html"),

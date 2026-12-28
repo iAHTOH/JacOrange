@@ -110,6 +110,7 @@ type Parser struct {
 	// login path and the same rate limit at the tracker.
 	busy     bool
 	latestMu sync.Mutex
+	loginMu  sync.Mutex
 	tasks    map[string][]Task
 	gate     *core.LoginGate
 	cookieMu sync.Mutex
@@ -138,7 +139,8 @@ func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 	}
 	p.gate = core.NewLoginGate(trackerName)
 	_ = p.loadTasks()
-	if saved, savedT := core.DefaultSessionStore().LoadAuth(core.DomainFromHost(cfg.Korsars.Host)); saved != "" && time.Since(savedT) < 24*time.Hour {
+	// The cookie is valid until korsars itself rejects it: no local TTL.
+	if saved, savedT := core.DefaultSessionStore().LoadAuth(core.DomainFromHost(cfg.Korsars.Host)); saved != "" {
 		p.cookie = saved
 		p.cookieT = savedT
 		log.Printf("korsars: loaded saved cookie from disk (age=%s)", time.Since(savedT).Round(time.Second))
@@ -162,10 +164,7 @@ func (p *Parser) invalidateCookie() {
 func (p *Parser) getCookie() string {
 	p.cookieMu.Lock()
 	defer p.cookieMu.Unlock()
-	if p.cookie != "" && time.Since(p.cookieT) < 24*time.Hour {
-		return p.cookie
-	}
-	return ""
+	return p.cookie
 }
 
 // takeLogin POSTs login_username/login_password to /login.php. Korsars uses
@@ -231,6 +230,8 @@ func (p *Parser) takeLogin(ctx context.Context) error {
 // a session that died during a sweep could not be recovered until the next
 // run — and a sweep here runs for far longer than the session lives.
 func (p *Parser) ensureLogin(ctx context.Context) error {
+	p.loginMu.Lock()
+	defer p.loginMu.Unlock()
 	if p.getCookie() != "" {
 		return nil
 	}
@@ -582,6 +583,8 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]storage
 		if err := p.ensureLogin(ctx); err != nil {
 			return nil, err
 		}
+		// Drop any cached browser session: it still carries the dead auth cookie.
+		p.Fetcher.InvalidateSession(requestHost(p.config().Korsars))
 		htmlBody, err = p.fetchPage(ctx, cat, page)
 		if err != nil {
 			return nil, err

@@ -87,6 +87,7 @@ type Parser struct {
 	Client     *http.Client
 
 	mu      sync.Mutex
+	loginMu sync.Mutex
 	working bool
 	cookie  string
 	cookieT time.Time
@@ -107,9 +108,9 @@ func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
 		Client:  &http.Client{Timeout: 30 * time.Second},
 		domain:  core.DomainFromHost(cfg.Rudub.Host),
 	}
-	if saved, _ := core.DefaultSessionStore().LoadAuth(p.domain); saved != "" {
+	if saved, savedT := core.DefaultSessionStore().LoadAuth(p.domain); saved != "" {
 		p.cookie = saved
-		p.cookieT = time.Now()
+		p.cookieT = savedT
 	}
 	return p
 }
@@ -194,7 +195,7 @@ func (p *Parser) Parse(ctx context.Context, limitPage int) (ParseResult, error) 
 			}
 			res.Fetched += len(cards)
 
-			added, updated, skipped, failed, err := p.saveTorrents(ctx, host, cards)
+			added, updated, skipped, failed, err := p.saveCardsWithReauth(ctx, host, cards)
 			res.Added, res.Updated, res.Skipped, res.Failed = res.Added+added, res.Updated+updated, res.Skipped+skipped, res.Failed+failed
 			if err != nil {
 				if errors.Is(err, core.ErrNotAuthorized) {
@@ -227,7 +228,7 @@ func (p *Parser) Parse(ctx context.Context, limitPage int) (ParseResult, error) 
 // ones.
 func (p *Parser) authorize(ctx context.Context, host string) error {
 	if p.hasCredentials() && p.getCookie() == "" {
-		if err := p.takeLogin(ctx, host); err != nil {
+		if err := p.ensureLogin(ctx, host); err != nil {
 			return err
 		}
 	}
@@ -239,16 +240,39 @@ func (p *Parser) hasCredentials() bool {
 		strings.TrimSpace(p.config().Rudub.Login.U) != ""
 }
 
+// ensureLogin establishes a session once, serializing concurrent attempts.
+// The saved cookie has no local TTL: only a rejected download proves it dead.
+func (p *Parser) ensureLogin(ctx context.Context, host string) error {
+	p.loginMu.Lock()
+	defer p.loginMu.Unlock()
+	if p.getCookie() != "" {
+		return nil
+	}
+	return p.takeLogin(ctx, host)
+}
+
+// reauthenticate forces a fresh login after the tracker rejected the current
+// session, ignoring any stale manual cookie in the config.
+func (p *Parser) reauthenticate(ctx context.Context, host string) error {
+	p.loginMu.Lock()
+	defer p.loginMu.Unlock()
+	p.mu.Lock()
+	active := p.cookie
+	p.mu.Unlock()
+	if active != "" {
+		return nil
+	}
+	return p.takeLogin(ctx, host)
+}
+
 func (p *Parser) getCookie() string {
-	if c := strings.TrimSpace(p.config().Rudub.Cookie); c != "" {
+	p.mu.Lock()
+	c := p.cookie
+	p.mu.Unlock()
+	if c != "" {
 		return c
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.cookie != "" && time.Since(p.cookieT) < 2*time.Hour {
-		return p.cookie
-	}
-	return ""
+	return strings.TrimSpace(p.config().Rudub.Cookie)
 }
 
 // takeLogin returns an error on every failure path. A wrong password, a renamed
@@ -307,6 +331,23 @@ func (p *Parser) invalidateCookie() {
 	p.cookieT = time.Time{}
 	p.mu.Unlock()
 	_ = core.DefaultSessionStore().DeleteAuth(p.domain)
+}
+
+// saveCardsWithReauth retries a page once after a rejected session. The
+// download path invalidates the dead cookie before returning ErrNotAuthorized;
+// here we log in again and retry the same cards, so a long-lived saved session
+// that expired server-side does not fail the whole sweep.
+func (p *Parser) saveCardsWithReauth(ctx context.Context, host string, cards []card) (int, int, int, int, error) {
+	added, updated, skipped, failed, err := p.saveTorrents(ctx, host, cards)
+	if err == nil || !errors.Is(err, core.ErrNotAuthorized) ||
+		strings.TrimSpace(p.config().Rudub.Login.U) == "" {
+		return added, updated, skipped, failed, err
+	}
+	log.Printf("rudub: download rejected the session — re-authenticating and retrying %d cards", len(cards))
+	if loginErr := p.reauthenticate(ctx, host); loginErr != nil {
+		return added, updated, skipped, failed, loginErr
+	}
+	return p.saveTorrents(ctx, host, cards)
 }
 
 // --------------------------------------------------------------- parsing --
