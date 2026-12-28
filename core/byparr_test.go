@@ -22,7 +22,7 @@ func TestByparrRequestCarriesTheFlareSolverrFields(t *testing.T) {
 		{"http://flaresolverr:8191/", "http://flaresolverr:8191/v1"},
 		{"http://flaresolverr:8191/v1", "http://flaresolverr:8191/v1"},
 		{"http://10.16.88.3:8191/v1/", "http://10.16.88.3:8191/v1"},
-		{"", app.DefaultFlareSolverrURL},
+		{"", "http://127.0.0.1:8191/v1"},
 	} {
 		if got := normalizeV1Endpoint(tc.given); got != tc.want {
 			t.Errorf("normalizeV1Endpoint(%q) = %q, want %q", tc.given, got, tc.want)

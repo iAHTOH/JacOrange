@@ -1,3 +1,5 @@
+ARG BYPARR_IMAGE=ghcr.io/thephaseless/byparr:latest
+
 FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm AS build
 ARG TARGETOS=linux
 ARG TARGETARCH
@@ -15,39 +17,49 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
     -ldflags="-s -w -X jacorange/server.Version=$APP_VERSION -X jacorange/server.GitSha=$SOURCE_REVISION -X jacorange/server.GitBranch=$GIT_BRANCH" \
     -o /out/jacorange ./cmd
 
-# Runtime image.
-#
-# JacOrange no longer embeds a browser: Cloudflare challenges are solved by an
-# external Byparr / FlareSolverr container reached over HTTP (see the
-# `flaresolverr:` block in init.yaml). Everything that used to be installed
-# here for that -- xvfb, xauth, fonts, GTK/X11 libraries, ffmpeg -- is gone, and
-# so is the xvfb-run wrapper in CMD. What is left is a static binary plus CA
-# roots, the timezone database and tini as PID 1.
-#
-# ffprobe is deliberately not installed: the `tracks` subsystem shells out to
-# it, and `tracks` is off by default. If you enable tracks, add ffmpeg back
-# here (or mount a static ffprobe into /usr/local/bin).
-#
-# Base images: official Docker Library images pinned by version
-# (golang:1.26.12-bookworm / debian:bookworm-slim). The runtime image runs as an
-# unprivileged user, installs only ca-certificates, tini, tzdata and wget for
-# the healthcheck, and drops apt lists in the same layer.
-FROM debian:bookworm-slim
+# gost — локальный SOCKS5-прокси. В образ копируется только статический бинарник
+# из официального multi-arch образа.
+FROM gogost/gost:latest AS gost
+
+# Единый runtime-образ: jacorange + Byparr (Camoufox/Playwright) + gost.
+# Базой служит официальный multi-arch образ Byparr, чтобы не дублировать
+# библиотеки и браузерные зависимости; supervisor управляет тремя процессами
+# внутри одного контейнера.
+FROM ${BYPARR_IMAGE} AS runtime
+ARG APP_VERSION=dev
 ARG SOURCE_REVISION=unknown
-LABEL org.opencontainers.image.revision=$SOURCE_REVISION
-ENV TZ=Europe/Moscow HOME=/data
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    ca-certificates tini tzdata wget \
+LABEL org.opencontainers.image.title="JacOrange" \
+      org.opencontainers.image.description="JacOrange with embedded Byparr and gost" \
+      org.opencontainers.image.source="https://github.com/iAHTOH/JacOrange" \
+      org.opencontainers.image.url="https://github.com/iAHTOH/JacOrange" \
+      org.opencontainers.image.revision=$SOURCE_REVISION \
+      org.opencontainers.image.version=$APP_VERSION
+
+USER root
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends supervisor \
     && rm -rf /var/lib/apt/lists/* \
-    && groupadd -g 1000 jacorange \
-    && useradd -u 1000 -g jacorange -d /data -s /usr/sbin/nologin jacorange \
-    && mkdir -p /data && chown jacorange:jacorange /data
-COPY --from=build /out/jacorange /usr/local/bin/jacorange
-USER jacorange
+    && mkdir -p /data /etc/jacorange \
+    && chown 1000:1000 /data
+
+COPY --from=build --chmod=0755 /out/jacorange /usr/local/bin/jacorange
+COPY --from=gost /bin/gost /usr/local/bin/gost
+COPY docker/supervisord.conf /etc/jacorange/supervisord.conf
+COPY --chmod=0755 \
+    docker/wait-port.sh \
+    docker/gost-start.sh \
+    docker/byparr-start.sh \
+    docker/jacorange-start.sh \
+    /usr/local/bin/
+
+# Byparr в контейнере слушает только loopback: наружу опубликован лишь 9117.
+ENV TZ=Europe/Moscow
+USER 1000:1000
 WORKDIR /data
 VOLUME ["/data"]
 EXPOSE 9117
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD wget -q -O /dev/null http://127.0.0.1:9117/health || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:9117/health >/dev/null \
+        && supervisorctl -c /etc/jacorange/supervisord.conf status >/dev/null || exit 1
 ENTRYPOINT ["/usr/bin/tini", "-g", "--"]
-CMD ["/usr/local/bin/jacorange"]
+CMD ["/usr/bin/supervisord", "-c", "/etc/jacorange/supervisord.conf"]

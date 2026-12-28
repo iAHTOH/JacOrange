@@ -7,16 +7,16 @@ a Jackett-compatible endpoint for clients that expect one.
 
 Three things it does that a plain indexer proxy does not:
 
-- **Cloudflare bypass is part of the program.** Challenges are solved by an
-  external service speaking the FlareSolverr `/v1` protocol (Byparr, or
-  FlareSolverr itself), and per-domain detection is automatic — a tracker that
-  goes behind Cloudflare starts being routed through it without a config change.
-  The browser, Xvfb and drivers live in that container, not in JacOrange.
+- **Cloudflare bypass is part of the program.** Challenges are solved by Byparr
+  speaking the FlareSolverr `/v1` protocol, and per-domain detection is
+  automatic — a tracker that goes behind Cloudflare starts being routed through
+  it without a config change. The official Docker image ships Byparr and a local
+  gost proxy; an external FlareSolverr/Byparr is still supported.
 - **One binary, and it works offline.** The web UI, every parser and the
-  database engine are compiled in; there is no Node, no Python and no companion
-  service at runtime. The admin UI loads nothing from a CDN, so it renders on a
-  box with no outbound internet. The only thing needed from outside is the
-  solver container, and only for trackers that need it.
+  database engine are compiled in; the host binary needs no Node, no Python and
+  no companion service. The admin UI loads nothing from a CDN, so it renders on
+  a box with no outbound internet. The Docker image is self-contained too: the
+  solver and proxy run inside the same container.
 - **Parser health is visible.** `/trackers` shows every parser's last run, the
   route it actually took and whether its session still authorizes — so a tracker
   that quietly stopped returning records shows up without anyone reading a log.
@@ -34,8 +34,8 @@ The license is the GNU General Public License v3; `LICENSE` is the original text
 of the upstream project, unchanged, and stays that way — this fork is
 distributed under the same terms. What the fork changes: the storage engine
 (PostgreSQL keyed by info-hash instead of the bucket files), the Cloudflare
-solver (an external service speaking the FlareSolverr protocol instead of a
-bundled browser) and the P2P module.
+solver (Byparr speaking the FlareSolverr protocol, bundled into the Docker
+image) and the P2P module.
 
 ## Table of Contents
 
@@ -217,14 +217,16 @@ gcpercent: 50    # Go's GOGC knob: 50 = GC at +50% heap growth (default 50, Go d
 thousands of index keys, and the cap limits how many of them one request may
 expand (0 = no cap).
 
-### CloudFlare Bypass (external Byparr / FlareSolverr)
+### CloudFlare Bypass (embedded Byparr / external FlareSolverr)
 
-CloudFlare challenges are solved by an **external** service speaking the
-FlareSolverr v1 protocol — [Byparr](https://github.com/ThePhaseless/Byparr),
-`flaresolverr/FlareSolverr`, or anything compatible. JacOrange no longer embeds a
-browser: there is no CloakBrowser/Camoufox download, no Xvfb, no WebDriver and
-no `chromedp` in the binary. It POSTs a JSON command to the service and replays
-what comes back.
+CloudFlare challenges are solved by a service speaking the FlareSolverr v1
+protocol — [Byparr](https://github.com/ThePhaseless/Byparr),
+`flaresolverr/FlareSolverr`, or anything compatible. The official
+`ghcr.io/iahtoh/jacorange` image already contains Byparr (Camoufox/Playwright)
+and gost: supervisor starts them next to JacOrange inside one container, bound
+to loopback only. The Go binary itself launches no browser; it POSTs a JSON
+command to the service and replays the answer. An external solver can still be
+selected explicitly with `flaresolverr.url`.
 
 Which trackers need it is decided at runtime by auto-detection (see below), not
 by a list: the domains currently hinted in `init.yaml` are megapeer, nnmclub,
@@ -234,7 +236,7 @@ CF-gated too but left to auto-detect.
 ```yaml
 flaresolverr:
   enable: true                        # false = CF-gated trackers are not fetched at all (503)
-  url: "http://flaresolverr:8191/v1"  # a bare host works too; /v1 is appended
+  url: "http://127.0.0.1:8191/v1"     # default for embedded Byparr; may be omitted
   max_timeout: 90000                  # maxTimeout per request, ms (outer HTTP timeout = +20 s)
   max_concurrent_solves: 0            # 1 serializes solves, 0 = default (2). Applied at startup.
 ```
@@ -253,21 +255,30 @@ How it works:
 3. Every subsequent request for that domain replays those cookies over the normal
    HTTP path (fast path, honouring `globalproxy`). Only on a fresh CF challenge
    (403 or interstitial markers in the body) is the service asked again.
-4. There is nothing to reap on our side: browser lifecycle belongs to the
-   container that runs the solver.
+4. Inside the official image supervisor owns the browser and gost lifecycle
+   and restarts a failed process automatically.
 
 The fast path is **not** `net/http`: it uses [bogdanfinn/tls-client](https://github.com/bogdanfinn/tls-client) with a Chrome TLS fingerprint. CloudFlare fingerprints the TLS ClientHello (JA3/JA4) and the HTTP/2 header order, so a Go handshake replaying a cookie that a real Chrome earned is a visible mismatch — the cookie is valid and the request still gets challenged. This applies to every CF tracker, not just the hard ones.
 
-A minimal compose sidecar:
+A minimal compose setup is one container with no sidecars:
 
 ```yaml
 services:
-  flaresolverr:
-    image: ghcr.io/thephaseless/byparr:latest   # or flaresolverr/flaresolverr
+  jacorange:
+    image: ghcr.io/iahtoh/jacorange:latest
+    shm_size: "1gb"
     environment:
-      - TZ=Europe/Moscow
+      # Optional upstream for embedded gost (SOCKS5/HTTP). Without it gost
+      # serves as a direct local proxy on 127.0.0.1:1080.
+      - JACORANGE_UPSTREAM_PROXY=socks5://user:password@proxy.example:1080
     restart: unless-stopped
 ```
+
+Embedded Byparr is available to JacOrange at `http://127.0.0.1:8191/v1`, and
+gost at `socks5://127.0.0.1:1080`. Only port `9117` is published. The same local
+gost serves both JacOrange's `globalproxy` traffic and the Byparr browser, so
+they share an external IP. An external solver can still be configured through
+`flaresolverr.url`.
 
 The retired `flaresolverr_go:` block (`browser_backend`, `browser_path`,
 `driver_path`, `chrome_version`, `headless`) is still parsed so an existing
@@ -574,6 +585,21 @@ globalproxy:
     BypassOnLocal: true          # Parsed and written back, but nothing reads it
 ```
 
+The official image runs embedded gost on `socks5://127.0.0.1:1080`. Point
+JacOrange at that local proxy to keep the upstream credentials out of
+`init.yaml`:
+
+```yaml
+globalproxy:
+  - pattern: ".*"
+    list:
+      - "socks5://127.0.0.1:1080"
+    BypassOnLocal: true
+```
+
+Set `JACORANGE_UPSTREAM_PROXY` to the upstream URL (including credentials if
+needed). Without it gost acts as a direct local proxy.
+
 `pattern` and the per-tracker `useproxy` are two different mechanisms. A
 `pattern` scopes its entry to the URLs that match it and applies to every
 tracker, opted in or not. An entry with **no** `pattern` is the default proxy,
@@ -581,12 +607,11 @@ and that is the one — the only one — that `useproxy: true` selects. So the
 `\.onion` entry above never carries a tracker's ordinary traffic, however that
 tracker sets `useproxy`.
 
-> **Do not put a CF-gated tracker behind a proxy.** `cf_clearance` is bound to
-> the IP that solved it, and the browser that solves it does not use the proxy —
-> so every cookie replay and every login POST would arrive from an address the
-> clearance was never issued to, and Cloudflare challenges all of it. Measured
-> on kinozal and rutracker: unreachable login through a SOCKS proxy, successful
-> login on the first attempt direct, same binary and credentials.
+> **Keep the browser and HTTP requests on the same egress IP.** `cf_clearance`
+> is bound to the address that solved it. In the embedded setup Byparr and
+> JacOrange both use the same local gost, so the IP matches. If an external
+> solver uses a different address from the direct/proxied JacOrange requests,
+> every cookie replay and login POST gets challenged again.
 
 ---
 

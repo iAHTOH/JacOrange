@@ -85,9 +85,10 @@ const DefaultLiveSearchTimeoutMs = 8000
 const DefaultLiveSearchCacheSeconds = 600
 
 const (
-	// DefaultFlareSolverrURL is the /v1 endpoint of the sidecar container the
-	// compose file ships (image: flaresolverr/FlareSolverr, or Byparr).
-	DefaultFlareSolverrURL = "http://flaresolverr:8191/v1"
+	// DefaultFlareSolverrURL is the /v1 endpoint of the Byparr instance built
+	// into the official container. An external FlareSolverr/Byparr can still be
+	// configured with an explicit URL.
+	DefaultFlareSolverrURL = "http://127.0.0.1:8191/v1"
 	// DefaultFlareSolverrMaxTimeout is the per-request solve budget in ms.
 	DefaultFlareSolverrMaxTimeout = 90000
 )

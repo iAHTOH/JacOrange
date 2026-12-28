@@ -118,12 +118,12 @@ torznab:
   enable: true
   enrichTitles: true
 
-# ── CloudFlare bypass (external Byparr / FlareSolverr) ───────────────────────
-# Cloudflare challenges are solved by an EXTERNAL service speaking the
-# FlareSolverr v1 protocol (Byparr, flaresolverr/FlareSolverr, or anything
-# compatible). jacorange itself launches no browser, no Xvfb and no driver — it
-# POSTs {"cmd":"request.get","url":...,"maxTimeout":...} to `url` and replays
-# the returned cookies + User-Agent over plain HTTP.
+# ── CloudFlare bypass (embedded Byparr / external FlareSolverr) ──────────────
+# Cloudflare challenges are solved by a service speaking the FlareSolverr v1
+# protocol (Byparr, flaresolverr/FlareSolverr, or anything compatible). The
+# official container already runs Byparr on loopback 127.0.0.1:8191; the Go
+# binary only POSTs {"cmd":"request.get","url":...,"maxTimeout":...} to `url`
+# and replays the returned cookies + User-Agent over plain HTTP.
 #
 # Cookies are cached per domain (Data/cookie/<domain>.json, 60 min TTL), so a
 # domain is solved once and then costs a single HTTP request until the
@@ -143,7 +143,7 @@ torznab:
 #   enable  — false disables the solver: CF-gated trackers are then not fetched
 #             (their requests answer 503) instead of hanging on a dead URL.
 #   url     — full /v1 endpoint. A bare host is accepted too (the /v1 suffix is
-#             appended). Default: http://flaresolverr:8191/v1
+#             appended). Default: http://127.0.0.1:8191/v1 (embedded Byparr).
 #   max_timeout — maxTimeout sent with every request, milliseconds. The outer
 #             HTTP timeout is derived from it (max_timeout + 20s).
 #   max_concurrent_solves — 1 serializes solves, 0 keeps the default of 2.
@@ -156,7 +156,6 @@ torznab:
 
 flaresolverr:
   enable: true
-  url: "http://flaresolverr:8191/v1"
   max_timeout: 90000
 
 # ── Self-update (OTA) ────────────────────────────────────────────────────────
@@ -738,12 +737,13 @@ livesearch:
 # Route specific tracker requests through a proxy.
 # Set useproxy: true on the tracker section to activate.
 # "pattern" is a regex matched against the tracker host URL.
+# The official container includes gost on socks5://127.0.0.1:1080; set
+# JACORANGE_UPSTREAM_PROXY in the container environment to forward through an
+# external proxy without keeping its credentials in init.yaml.
 
 # globalproxy:
-#   - pattern: \.onion
+#   - pattern: ".*"
 #     list:
-#       - "socks5://127.0.0.1:9050"
+#       - "socks5://127.0.0.1:1080"
 #     useAuth: false
 #     BypassOnLocal: true
-#     username: ""
-#     password: ""
