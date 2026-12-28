@@ -92,8 +92,8 @@ func TestPGDBBucketRoundTrip(t *testing.T) {
 	if v, ok := rec["relased"].(int); !ok || v != 1999 {
 		t.Fatalf("relased = %#v", rec["relased"])
 	}
-	// size is recomputed from sizeName by UpdateFullDetails ("7.45 GB"), the
-	// same value the file backend stores — so it is compared by magnitude.
+	// size is recomputed from sizeName by UpdateFullDetails ("7.45 GB"), so it
+	// is compared by magnitude.
 	if v, ok := rec["size"].(float64); !ok || v < 7_900_000_000 || v > 8_100_000_000 {
 		t.Fatalf("size = %#v", rec["size"])
 	}
@@ -108,7 +108,7 @@ func TestPGDBBucketRoundTrip(t *testing.T) {
 	if !ok || len(seasons) != 2 || seasons[1] != 2 {
 		t.Fatalf("seasons = %#v", rec["seasons"])
 	}
-	// UpdateFullDetails must have derived the same fields the file backend does.
+	// UpdateFullDetails must have derived the expected search fields.
 	if rec["_sn"] != "матрица" || rec["_so"] != "matrix" {
 		t.Fatalf("_sn/_so did not round-trip: %#v / %#v", rec["_sn"], rec["_so"])
 	}
@@ -189,7 +189,7 @@ func TestPGDBDeleteRemovedRecords(t *testing.T) {
 		t.Fatalf("bucket after delete = %d, want 1", len(got))
 	}
 	if _, err := db.OpenRead("нет:такого"); err == nil {
-		t.Fatal("OpenRead of a missing bucket should fail like the file backend")
+		t.Fatal("OpenRead of a missing bucket should report os.ErrNotExist")
 	}
 	if b, err := db.OpenReadOrEmpty("нет:такого"); err != nil || len(b) != 0 {
 		t.Fatalf("OpenReadOrEmpty = %v, %v", b, err)

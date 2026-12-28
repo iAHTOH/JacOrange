@@ -2,7 +2,6 @@
   {
     "Key": "dune:dune",
     "fileTime": 134169879670000000,
-    "path": "Data/fdb/1f/441ff6df462f0be74b94542aa38b64",
     "updateTime": "2026-03-03T05:06:07Z",
     "value": {
       "https://nnmclub.example/t/3": {
@@ -32,7 +31,6 @@
   {
     "Key": "matrix:matrix",
     "fileTime": 134170743670000000,
-    "path": "Data/fdb/e8/89b9276ff97d709f188cd537e03ec4",
     "updateTime": "2026-03-04T05:06:07Z",
     "value": {
       "https://kinozal.example/t/2": {

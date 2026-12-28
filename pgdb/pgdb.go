@@ -17,12 +17,11 @@
 //   - seq_id — the federation's publication cursor, moving only when a row's
 //     content changed.
 //
-// Search aliases survive as bucket_key, and the *bucket* contract of the
-// bucket-file backend is kept on the read and write paths: OpenRead(key)
-// returns the rows filed under the key, one record per topic url, and
-// SaveBucket(key, bucket) upserts every record and drops the rows that left the
-// bucket. That is what the parsers and shared search code were written
-// against, so nothing in them has to know which backend is configured.
+// Search aliases survive as bucket_key, and the bucket read/write contract is
+// kept: OpenRead(key) returns the rows filed under the key, one record per
+// topic url, and SaveBucket(key, bucket) upserts every record and drops the
+// rows that left the bucket. That is what the parsers and shared search code
+// use, so nothing in them needs SQL-specific paths.
 //
 // The schema is created (and an installation still on the older info-hash
 // schema converted) at startup — see migrate.go.
@@ -49,9 +48,8 @@ type DB struct {
 	dataDir string
 	pool    *pgxpool.Pool
 
-	// keyShards serializes writers per bucket key inside this process, like
-	// the file backend's lockKey (kept for the bucket contract). A fixed shard pool keeps
-	// the table from growing.
+	// keyShards serializes writers per bucket key inside this process. A fixed
+	// shard pool keeps the lock table from growing.
 	keyShards [256]sync.Mutex
 
 	// index cache: bucket key → TorrentInfo plus the same rows sorted by

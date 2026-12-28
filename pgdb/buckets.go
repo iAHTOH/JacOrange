@@ -47,8 +47,8 @@ func (db *DB) OpenRead(key string) (map[string]storage.TorrentDetails, error) {
 		return nil, err
 	}
 	if len(out) == 0 {
-		// Same contract as the file backend: a bucket that holds nothing does
-		// not exist. OpenReadOrEmpty turns this into an empty map.
+		// A bucket that holds nothing does not exist. OpenReadOrEmpty turns
+		// this into an empty map.
 		return nil, os.ErrNotExist
 	}
 	return out, nil
@@ -129,9 +129,9 @@ func (db *DB) OpenReadOrEmptyLocked(key string) (map[string]storage.TorrentDetai
 }
 
 // SaveBucket writes the whole bucket back. storage.UpdateFullDetails runs first
-// on every record, exactly as the file backend does, so derived fields
-// (quality, videotype, voices, seasons, size, _sn/_so) are computed identically
-// on both backends.
+// on every record, so derived fields (quality, videotype, voices, seasons,
+// size, _sn/_so) stay consistent regardless of which storage implementation
+// wrote the row.
 //
 // Every record is upserted by url — a re-parse of the same topic updates its
 // row — and the rows that were in the bucket but are no longer in the map are
@@ -241,8 +241,8 @@ func (db *DB) saveBucketLocked(key string, bucket map[string]storage.TorrentDeta
 	return nil
 }
 
-// MigrateTorrentToNewKey moves one record to another bucket (the file backend
-// does the same when a title's search name is corrected).
+// MigrateTorrentToNewKey moves one record to another bucket when a title's
+// search name is corrected.
 func (db *DB) MigrateTorrentToNewKey(t storage.TorrentDetails, newKey string) error {
 	if newKey == "" || !strings.Contains(newKey, ":") {
 		return nil
@@ -269,8 +269,8 @@ func (db *DB) MigrateTorrentToNewKey(t storage.TorrentDetails, newKey string) er
 // RemoveKeyFromMasterDb drops a key from the in-memory index. In PostgreSQL the
 // index is derived from the table on every refresh, so there is nothing to
 // remove: a key has an entry exactly as long as rows carry it, and the table is
-// the only source of truth. Like the file backend, this never touches the
-// stored records — dropping them is SaveBucket's job.
+// the only source of truth. This never touches the stored records — dropping
+// them is SaveBucket's job.
 func (db *DB) RemoveKeyFromMasterDb(key string) {
 	db.invalidateMaster()
 }

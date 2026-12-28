@@ -57,6 +57,8 @@ type Parser struct {
 	downloadMu   sync.Mutex
 	lastDownload time.Time
 	downloadGap  time.Duration
+
+	rateLimited atomic.Bool
 }
 
 type ParseResult struct {
@@ -177,6 +179,7 @@ func (p *Parser) parseInternal(ctx context.Context, lastnewtor string, limit int
 	p.working = true
 	p.mu.Unlock()
 	defer func() { p.mu.Lock(); p.working = false; p.mu.Unlock() }()
+	p.rateLimited.Store(false)
 
 	if limit <= 0 || limit > 100 {
 		limit = 100
@@ -205,8 +208,11 @@ func (p *Parser) parseInternal(ctx context.Context, lastnewtor string, limit int
 	if err != nil {
 		return res, err
 	}
+	if p.rateLimited.Load() {
+		res.Status = "rate_limited"
+	}
 	_ = p.writeLastNewTor(torrents)
-	log.Printf("bitruapi: done fetched=%d added=%d skipped=%d failed=%d", res.Fetched, res.Added, res.Skipped, res.Failed)
+	log.Printf("bitruapi: done fetched=%d added=%d skipped=%d failed=%d status=%s", res.Fetched, res.Added, res.Skipped, res.Failed, res.Status)
 	return res, nil
 }
 
@@ -422,6 +428,14 @@ func (p *Parser) saveTorrentsAndMagnets(ctx context.Context, torrents []storage.
 				rateLimited = true
 				break
 			}
+			if errors.Is(err, core.ErrRateLimited) {
+				log.Printf("bitruapi: %v — stopping downloads for this run, the rest will be picked up next time", err)
+				plog.WriteFailed(urlv, asString(incoming["title"]))
+				failed++
+				p.rateLimited.Store(true)
+				rateLimited = true
+				break
+			}
 			magnet := ""
 			if err == nil {
 				magnet = core.TorrentBytesToMagnet(b)
@@ -534,6 +548,70 @@ func isBitruSlowPage(data []byte) bool {
 	return bytes.Contains(data, []byte("Чуть помедленнее"))
 }
 
+func bitruQuotaResetAt(now time.Time) time.Time {
+	y, m, d := now.Date()
+	return time.Date(y, m, d+1, 0, 0, 0, 0, now.Location())
+}
+
+func isBitruDailyLimitPage(data []byte) bool {
+	return bytes.Contains(data, []byte("Достигнут суточный лимит скачиваний"))
+}
+
+// quotaTracker is shared with the HTML bitru parser: both use the same
+// account, and the site's daily download limit is per account.
+const quotaTracker = "bitru"
+
+func (p *Parser) reserveDownload(ctx context.Context) error {
+	if p.DB == nil {
+		return nil
+	}
+	now := time.Now()
+	res, err := p.DB.ReserveQuota(ctx, quotaTracker, storage.QuotaOwnerSweep, storage.QuotaDay(now), now)
+	if err != nil {
+		return fmt.Errorf("bitruapi: reserve quota: %w", err)
+	}
+	if res.Allowed {
+		return nil
+	}
+	p.rateLimited.Store(true)
+	until := res.State.BlockedUntil
+	if !until.After(now) {
+		until = bitruQuotaResetAt(now)
+	}
+	return &core.RateLimitedError{Tracker: "bitru", Reason: res.Reason, Until: until}
+}
+
+func (p *Parser) refundDownload(ctx context.Context) {
+	if p.DB == nil {
+		return
+	}
+	if err := p.DB.RefundQuota(ctx, quotaTracker, storage.QuotaOwnerSweep, storage.QuotaDay(time.Now())); err != nil {
+		log.Printf("bitruapi: refund quota: %v", err)
+	}
+}
+
+func (p *Parser) handleDailyLimit(ctx context.Context) error {
+	p.refundDownload(ctx)
+	now := time.Now()
+	if p.DB != nil {
+		if st, err := p.DB.LoadQuota(ctx, quotaTracker); err == nil && st.Used > 0 {
+			if err := p.DB.RecordQuotaLimit(ctx, quotaTracker, st.Used, false); err != nil {
+				log.Printf("bitruapi: record quota limit: %v", err)
+			}
+		}
+		until := bitruQuotaResetAt(now)
+		if err := p.DB.BlockQuota(ctx, quotaTracker, until, "bitru daily download limit"); err != nil {
+			log.Printf("bitruapi: block quota: %v", err)
+		}
+	}
+	p.rateLimited.Store(true)
+	return &core.RateLimitedError{
+		Tracker: "bitru",
+		Reason:  "bitru daily download limit",
+		Until:   bitruQuotaResetAt(now),
+	}
+}
+
 func (p *Parser) download(ctx context.Context, rawURL, referer string) ([]byte, error) {
 	// Standard HTTP on purpose, piggybacking on whatever clearance the bitru
 	// parser has already cached for this domain.
@@ -544,6 +622,9 @@ func (p *Parser) download(ctx context.Context, rawURL, referer string) ([]byte, 
 	// rutracker (one cold solve per page until the browser stopped responding);
 	// paying it here would be worse. Downloads that cannot be had this pass are
 	// retried on the next one, which is the cheaper trade.
+	if err := p.reserveDownload(ctx); err != nil {
+		return nil, err
+	}
 	p.waitDownload()
 	tracker := p.settings()
 	tracker.FetchMode = "standard"
@@ -552,18 +633,25 @@ func (p *Parser) download(ctx context.Context, rawURL, referer string) ([]byte, 
 	}
 	data, status, err := p.Fetcher.Download(rawURL, tracker)
 	if err != nil {
+		p.refundDownload(ctx)
 		return nil, err
 	}
+	if isBitruDailyLimitPage(data) {
+		return nil, p.handleDailyLimit(ctx)
+	}
 	if status == http.StatusTooManyRequests || isBitruSlowPage(data) {
+		p.refundDownload(ctx)
 		return nil, errRateLimited
 	}
 	if status < 200 || status >= 300 {
+		p.refundDownload(ctx)
 		return nil, fmt.Errorf("download %s: status %d", rawURL, status)
 	}
 	// A Cloudflare interstitial arrives as a perfectly ordinary body; only the
 	// payload distinguishes it from a .torrent, and bencode always opens with
 	// 'd'. Naming it here is the difference between "failed=80" and a reason.
 	if looksLikeHTML(data) {
+		p.refundDownload(ctx)
 		return nil, fmt.Errorf("download %s: got HTML, not a torrent (Cloudflare or an error page)", rawURL)
 	}
 	return data, nil

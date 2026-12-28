@@ -19,6 +19,10 @@ import (
 // record per tracker url (that is what the parsers need), while a client must
 // see one item per info-hash. finishSearch folds them and puts this node's own
 // peer address into the magnet.
+//
+// All search algorithms are shared with the in-memory test store through
+// storage.BucketSource, so the API response shape does not depend on where
+// the rows are stored.
 
 // Search is the title/year lookup behind the Lampa-facing endpoints.
 func (db *DB) Search(query, title, titleOriginal string, year, isSerial int) ([]storage.TorrentDetails, error) {
@@ -85,7 +89,7 @@ func (db *DB) QualitysContext(ctx context.Context, name, originalname, typ strin
 // search over them yields two records — every one of them with the same
 // info-hash, the same magnet and the same client-visible item. The merge is the shared
 // search one, so the joined tracker names, the united announce list and the
-// seeder count come out exactly as they do on the file backend.
+// seeder count come out identically on every storage implementation.
 //
 // The magnet is then rebuilt from scratch out of two things: the torrent's
 // announce list with account credentials stripped (a private tracker mints its

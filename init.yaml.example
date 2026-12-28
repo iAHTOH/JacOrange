@@ -715,23 +715,28 @@ SubsPlease:
 # twice as long on its own context. cache_seconds memoises one lookup per query
 # (the refresh interval on the next request); 0 disables the memo.
 # trackers: empty = every tracker that supports on-demand search
-# (rutracker, kinozal, nnmclub).
+# (rutracker, kinozal, nnmclub, bitru).
 #
-# Note: kinozal counts details pages against a ~200/day account quota, and each
-# live result costs one. Including kinozal means client traffic spends that
-# quota before the sweep can — leave it out unless you have the headroom.
+# Trackers with a daily account quota (kinozal details views, bitru downloads)
+# share a daily ledger in PostgreSQL (`tracker_quotas`): background sweeps stop
+# at 80% of the learned daily limit, leaving the remaining 20% to on-demand
+# search. Live search may use up to 100%; the tracker's reported limit is
+# learned and stored in the database. A live result is saved with its magnet,
+# so the next request for the same title is served from the index without
+# spending more quota.
 #
 # A tracker's own limit is a wait, not an empty answer: every parser keeps a
-# window opened by the tracker's refusal (kinozal's daily cap 30 min, nnmclub
-# download 503/429 5 min, rutracker search 429/503 5 min) and the
-# on-demand search consults it before sending anything, so a client query never
-# knocks on a tracker that has already said no.
+# window opened by the tracker's refusal (kinozal's daily cap 30 min then the
+# learned quota, bitru daily download limit until the next local day, nnmclub
+# download 503/429 5 min, rutracker search 429/503 5 min) and on-demand search
+# consults it before sending anything, so a client query never knocks on a
+# tracker that has already said no.
 
 livesearch:
   enable: true
   timeout_ms: 8000
   cache_seconds: 600
-  trackers: ["rutracker", "kinozal", "nnmclub"]
+  trackers: ["rutracker", "kinozal", "nnmclub", "bitru"]
 
 # ── Proxy ─────────────────────────────────────────────────────────────────────
 # Route specific tracker requests through a proxy.

@@ -27,7 +27,10 @@ import (
 
 const trackerName = "bitru"
 
-const bitruDownloadAttempts = 3
+const (
+	bitruDownloadAttempts = 3
+	bitruLiveSearchRows   = 4
+)
 
 var (
 	// Bitru answers rapid download.php requests with HTTP 404 and the page
@@ -115,6 +118,7 @@ type Parser struct {
 	cookie      string
 	cookieT     time.Time
 	domain      string
+	rateLimited atomic.Bool
 }
 
 func New(cfg app.Config, db storage.Store, dataDir string) *Parser {
@@ -148,6 +152,7 @@ func (p *Parser) Parse(ctx context.Context, page int) (ParseResult, error) {
 	if isDisabled(p.config().DisableTrackers, trackerName) {
 		return ParseResult{Status: "disabled"}, nil
 	}
+	p.rateLimited.Store(false)
 	if page <= 0 {
 		page = 1
 	}
@@ -172,8 +177,14 @@ func (p *Parser) Parse(ctx context.Context, page int) (ParseResult, error) {
 		res.Skipped += s
 		res.Failed += f
 		log.Printf("bitru: cat=%s fetched=%d added=%d skipped=%d failed=%d", cat, len(items), a, s, f)
+		if p.rateLimited.Load() {
+			break
+		}
 	}
-	log.Printf("bitru: done fetched=%d added=%d skipped=%d failed=%d", res.Fetched, res.Added, res.Skipped, res.Failed)
+	if p.rateLimited.Load() {
+		res.Status = "rate_limited"
+	}
+	log.Printf("bitru: done fetched=%d added=%d skipped=%d failed=%d status=%s", res.Fetched, res.Added, res.Skipped, res.Failed, res.Status)
 	return res, nil
 }
 
@@ -366,6 +377,7 @@ func (p *Parser) ParseAllTask(ctx context.Context, force bool) (string, error) {
 	snapshot := cloneTasks(p.tasks)
 	p.mu.Unlock()
 	defer func() { p.mu.Lock(); p.busy = false; p.mu.Unlock() }()
+	p.rateLimited.Store(false)
 
 	if len(snapshot) == 0 {
 		log.Printf("bitru: parsealltask — tasks empty, running updatetasksparse first")
@@ -437,6 +449,12 @@ func (p *Parser) ParseAllTask(ctx context.Context, force bool) (string, error) {
 			failed += f
 			log.Printf("bitru: parsealltask cat=%s page=%d fetched=%d added=%d skipped=%d failed=%d", cat, task.Page, len(items), a, s, f)
 			p.settle(cycle, cat, task.Page, true)
+			if p.rateLimited.Load() {
+				break
+			}
+		}
+		if p.rateLimited.Load() {
+			break
 		}
 	}
 	p.mu.Lock()
@@ -451,6 +469,7 @@ func (p *Parser) ParseAllTask(ctx context.Context, force bool) (string, error) {
 func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 	p.latestMu.Lock()
 	defer p.latestMu.Unlock()
+	p.rateLimited.Store(false)
 	if pages <= 0 {
 		pages = 5
 	}
@@ -523,6 +542,12 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 			}
 			_ = p.saveTasksLocked()
 			p.mu.Unlock()
+			if p.rateLimited.Load() {
+				break
+			}
+		}
+		if p.rateLimited.Load() {
+			break
 		}
 	}
 	log.Printf("bitru: parselatest done processed=%d fetched=%d added=%d updated=%d skipped=%d failed=%d errors=%d", processed, fetched, added, updated, skipped, failed, errs)
@@ -543,66 +568,87 @@ func (p *Parser) parsePage(ctx context.Context, cat string, page int) ([]storage
 func parsePageHTML(host, cat, htmlBody string, now time.Time) []storage.TorrentDetails {
 	items := make([]storage.TorrentDetails, 0)
 	for _, row := range rowSplitRe.Split(htmlBody, -1)[1:] {
-		if strings.TrimSpace(row) == "" || strings.Contains(row, ">Аниме</a>") || strings.Contains(row, ">Мульт") {
-			continue
+		if item, ok := parseRowHTML(host, cat, row, now); ok {
+			items = append(items, item)
 		}
-		match := func(re *regexp.Regexp, group int) string {
-			m := re.FindStringSubmatch(row)
-			if len(m) <= group {
-				return ""
-			}
-			res := html.UnescapeString(strings.TrimSpace(m[group]))
-			res = cleanSpaceRe.ReplaceAllString(res, " ")
-			return strings.TrimSpace(res)
-		}
-		createTime := time.Time{}
-		if strings.Contains(row, "<span>Сегодня") {
-			createTime = now.UTC()
-		} else if strings.Contains(row, "<span>Вчера") {
-			createTime = now.UTC().AddDate(0, 0, -1)
-		} else if m := dateRe.FindStringSubmatch(row); len(m) == 5 {
-			createTime = parseBitruDate(m[1], m[2], m[3], m[4])
-		}
-		if createTime.IsZero() {
-			continue
-		}
-		urlPath := match(detailsURLRe, 1)
-		title := match(titleRe, 1)
-		sidRaw := match(sidRe, 1)
-		pirRaw := match(pirRe, 1)
-		sizeName := match(sizeNameRe, 1)
-		if urlPath == "" || title == "" || sidRaw == "" || pirRaw == "" || sizeName == "" {
-			continue
-		}
-		name, original, relased := parseTitle(cat, title, row)
-		if strings.TrimSpace(name) == "" {
-			name = fallbackName(title)
-		}
-		if strings.TrimSpace(name) == "" {
-			continue
-		}
-		sid, _ := strconv.Atoi(sidRaw)
-		pir, _ := strconv.Atoi(pirRaw)
-		types := []string{cat}
-		items = append(items, storage.TorrentRecord{
-			TrackerName:  trackerName,
-			Types:        types,
-			URL:          strings.TrimRight(host, "/") + "/" + strings.TrimLeft(urlPath, "/"),
-			Title:        title,
-			Sid:          sid,
-			Pir:          pir,
-			SizeName:     sizeName,
-			Size:         parseSizeBytes(sizeName),
-			CreateTime:   createTime.Format(time.RFC3339Nano),
-			UpdateTime:   now.UTC().Format(time.RFC3339Nano),
-			Name:         name,
-			OriginalName: original,
-			Relased:      relased,
-			SearchName:   core.SearchName(name),
-			SearchOrig:   core.SearchName(firstNonEmpty(original, name)),
-		}.ToMap())
 	}
 	return items
+}
+
+func parseSearchHTML(host, htmlBody string, now time.Time) []storage.TorrentDetails {
+	items := make([]storage.TorrentDetails, 0)
+	for _, row := range rowSplitRe.Split(htmlBody, -1)[1:] {
+		cat := "movie"
+		lower := strings.ToLower(row)
+		if strings.Contains(lower, "tmp=serial") || strings.Contains(lower, "сезон") || strings.Contains(lower, "серии") {
+			cat = "serial"
+		}
+		if item, ok := parseRowHTML(host, cat, row, now); ok {
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
+func parseRowHTML(host, cat, row string, now time.Time) (storage.TorrentDetails, bool) {
+	if strings.TrimSpace(row) == "" || strings.Contains(row, ">Аниме</a>") || strings.Contains(row, ">Мульт") {
+		return nil, false
+	}
+	match := func(re *regexp.Regexp, group int) string {
+		m := re.FindStringSubmatch(row)
+		if len(m) <= group {
+			return ""
+		}
+		res := html.UnescapeString(strings.TrimSpace(m[group]))
+		res = cleanSpaceRe.ReplaceAllString(res, " ")
+		return strings.TrimSpace(res)
+	}
+	createTime := time.Time{}
+	if strings.Contains(row, "<span>Сегодня") {
+		createTime = now.UTC()
+	} else if strings.Contains(row, "<span>Вчера") {
+		createTime = now.UTC().AddDate(0, 0, -1)
+	} else if m := dateRe.FindStringSubmatch(row); len(m) == 5 {
+		createTime = parseBitruDate(m[1], m[2], m[3], m[4])
+	}
+	if createTime.IsZero() {
+		return nil, false
+	}
+	urlPath := match(detailsURLRe, 1)
+	title := match(titleRe, 1)
+	sidRaw := match(sidRe, 1)
+	pirRaw := match(pirRe, 1)
+	sizeName := match(sizeNameRe, 1)
+	if urlPath == "" || title == "" || sidRaw == "" || pirRaw == "" || sizeName == "" {
+		return nil, false
+	}
+	name, original, relased := parseTitle(cat, title, row)
+	if strings.TrimSpace(name) == "" {
+		name = fallbackName(title)
+	}
+	if strings.TrimSpace(name) == "" {
+		return nil, false
+	}
+	sid, _ := strconv.Atoi(sidRaw)
+	pir, _ := strconv.Atoi(pirRaw)
+	types := []string{cat}
+	return storage.TorrentRecord{
+		TrackerName:  trackerName,
+		Types:        types,
+		URL:          strings.TrimRight(host, "/") + "/" + strings.TrimLeft(urlPath, "/"),
+		Title:        title,
+		Sid:          sid,
+		Pir:          pir,
+		SizeName:     sizeName,
+		Size:         parseSizeBytes(sizeName),
+		CreateTime:   createTime.Format(time.RFC3339Nano),
+		UpdateTime:   now.UTC().Format(time.RFC3339Nano),
+		Name:         name,
+		OriginalName: original,
+		Relased:      relased,
+		SearchName:   core.SearchName(name),
+		SearchOrig:   core.SearchName(firstNonEmpty(original, name)),
+	}.ToMap(), true
 }
 
 func parseTitle(cat, title, row string) (string, string, int) {
@@ -697,6 +743,10 @@ func parseSizeBytes(v string) int64 {
 }
 
 func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDetails) (int, int, int, int, error) {
+	return p.saveTorrentsWithOwner(ctx, torrents, storage.QuotaOwnerSweep)
+}
+
+func (p *Parser) saveTorrentsWithOwner(ctx context.Context, torrents []storage.TorrentDetails, owner string) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
 	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Bitru.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
@@ -732,7 +782,13 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDet
 				failed++
 				continue
 			}
-			b, err := p.download(ctx, downloadURL, urlv)
+			b, err := p.downloadAs(ctx, downloadURL, urlv, owner)
+			if errors.Is(err, core.ErrRateLimited) {
+				p.rateLimited.Store(true)
+				plog.WriteFailed(urlv, asString(incoming["title"]))
+				failed++
+				break
+			}
 			magnet := ""
 			if err == nil {
 				magnet = core.TorrentBytesToMagnet(b)
@@ -976,9 +1032,72 @@ func (p *Parser) fetchBrowse(ctx context.Context, cat string, page int) (string,
 	return "", nil
 }
 
+func bitruQuotaResetAt(now time.Time) time.Time {
+	y, m, d := now.Date()
+	return time.Date(y, m, d+1, 0, 0, 0, 0, now.Location())
+}
+
+func isBitruDailyLimitPage(data []byte) bool {
+	return bytes.Contains(data, []byte("Достигнут суточный лимит скачиваний"))
+}
+
+func (p *Parser) reserveDownload(ctx context.Context, owner string) error {
+	if p.DB == nil {
+		return nil
+	}
+	now := time.Now()
+	res, err := p.DB.ReserveQuota(ctx, trackerName, owner, storage.QuotaDay(now), now)
+	if err != nil {
+		return fmt.Errorf("bitru: reserve quota: %w", err)
+	}
+	if res.Allowed {
+		return nil
+	}
+	p.rateLimited.Store(true)
+	until := res.State.BlockedUntil
+	if !until.After(now) {
+		until = bitruQuotaResetAt(now)
+	}
+	return &core.RateLimitedError{Tracker: trackerName, Reason: res.Reason, Until: until}
+}
+
+func (p *Parser) refundDownload(ctx context.Context, owner string) {
+	if p.DB == nil {
+		return
+	}
+	if err := p.DB.RefundQuota(ctx, trackerName, owner, storage.QuotaDay(time.Now())); err != nil {
+		log.Printf("bitru: refund quota: %v", err)
+	}
+}
+
+func (p *Parser) handleDailyLimit(ctx context.Context, owner string) error {
+	p.refundDownload(ctx, owner)
+	now := time.Now()
+	if p.DB != nil {
+		if st, err := p.DB.LoadQuota(ctx, trackerName); err == nil && st.Used > 0 {
+			if err := p.DB.RecordQuotaLimit(ctx, trackerName, st.Used, false); err != nil {
+				log.Printf("bitru: record quota limit: %v", err)
+			}
+		}
+		until := bitruQuotaResetAt(now)
+		if err := p.DB.BlockQuota(ctx, trackerName, until, "bitru daily download limit"); err != nil {
+			log.Printf("bitru: block quota: %v", err)
+		}
+	}
+	p.rateLimited.Store(true)
+	return &core.RateLimitedError{Tracker: trackerName, Reason: "bitru daily download limit", Until: bitruQuotaResetAt(now)}
+}
+
 func (p *Parser) download(ctx context.Context, rawURL, referer string) ([]byte, error) {
+	return p.downloadAs(ctx, rawURL, referer, storage.QuotaOwnerSweep)
+}
+
+func (p *Parser) downloadAs(ctx context.Context, rawURL, referer, owner string) ([]byte, error) {
 	if p.Fetcher == nil {
 		return nil, fmt.Errorf("bitru: Fetcher not initialized")
+	}
+	if err := p.reserveDownload(ctx, owner); err != nil {
+		return nil, err
 	}
 	tracker := p.settings()
 	for attempt := 0; attempt < bitruDownloadAttempts; attempt++ {
@@ -989,7 +1108,11 @@ func (p *Parser) download(ctx context.Context, rawURL, referer string) ([]byte, 
 			ExtraHeaders: map[string]string{"Referer": referer},
 		})
 		if err != nil {
+			p.refundDownload(ctx, owner)
 			return nil, err
+		}
+		if isBitruDailyLimitPage(res.Body) {
+			return nil, p.handleDailyLimit(ctx, owner)
 		}
 		if res.StatusCode == http.StatusTooManyRequests || isBitruSlowPage(res.Body) {
 			if attempt+1 < bitruDownloadAttempts {
@@ -997,22 +1120,71 @@ func (p *Parser) download(ctx context.Context, rawURL, referer string) ([]byte, 
 				log.Printf("bitru: download throttled status=%d url=%s — retrying in %s", res.StatusCode, rawURL, wait)
 				select {
 				case <-ctx.Done():
+					p.refundDownload(ctx, owner)
 					return nil, ctx.Err()
 				case <-time.After(wait):
 				}
 				continue
 			}
+			p.refundDownload(ctx, owner)
 			return nil, fmt.Errorf("download %s: %w", rawURL, errBitruRateLimited)
 		}
 		if res.StatusCode < 200 || res.StatusCode >= 300 {
+			p.refundDownload(ctx, owner)
 			return nil, fmt.Errorf("download status %d", res.StatusCode)
 		}
 		if len(res.Body) == 0 || res.Body[0] != 'd' {
+			p.refundDownload(ctx, owner)
 			return nil, fmt.Errorf("download %s: expected .torrent, got %d bytes", rawURL, len(res.Body))
 		}
 		return res.Body, nil
 	}
+	p.refundDownload(ctx, owner)
 	return nil, fmt.Errorf("download %s: %w", rawURL, errBitruRateLimited)
+}
+
+// QuickSearch отвечает на запрос LAMPA из поиска Bitru; скачивания списываются
+// из 20% резерва, который фоновый обход не трогает.
+func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
+	if isDisabled(p.config().DisableTrackers, trackerName) {
+		return 0, nil
+	}
+	host := strings.TrimRight(strings.TrimSpace(p.config().Bitru.Host), "/")
+	if host == "" {
+		return 0, fmt.Errorf("bitru: host is not configured")
+	}
+	if err := p.ensureLogin(ctx); err != nil {
+		return 0, err
+	}
+	p.rateLimited.Store(false)
+	rawURL := host + "/browse.php?s=" + url.QueryEscape(strings.TrimSpace(query))
+	data, status, err := p.Fetcher.GetStringContext(ctx, rawURL, p.settings())
+	if err != nil {
+		return 0, err
+	}
+	if status < 200 || status >= 300 {
+		return 0, fmt.Errorf("bitru: search answered HTTP %d", status)
+	}
+	htmlBody := string(data)
+	if !strings.Contains(htmlBody, `id="logo"`) {
+		return 0, nil
+	}
+	items := parseSearchHTML(host, htmlBody, time.Now().UTC())
+	if len(items) == 0 {
+		log.Printf("bitru: quicksearch query=%q parsed 0 rows", query)
+		return 0, nil
+	}
+	if len(items) > bitruLiveSearchRows {
+		items = items[:bitruLiveSearchRows]
+	}
+	added, updated, skipped, failed, err := p.saveTorrentsWithOwner(ctx, items, storage.QuotaOwnerLive)
+	if added+updated == 0 {
+		log.Printf("bitru: quicksearch query=%q rows=%d added=%d updated=%d skipped=%d failed=%d err=%v", query, len(items), added, updated, skipped, failed, err)
+		if err == nil && p.rateLimited.Load() {
+			return 0, &core.RateLimitedError{Tracker: trackerName, Reason: "bitru daily download quota is spent", Until: bitruQuotaResetAt(time.Now())}
+		}
+	}
+	return added + updated, err
 }
 
 func (p *Parser) loadTasks() error {

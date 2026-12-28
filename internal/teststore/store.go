@@ -1,5 +1,5 @@
 // Package teststore предоставляет in-memory реализацию storage.Store для
-// тестов, не зависящую от файлового бэкенда и PostgreSQL.
+// тестов, не зависящую от PostgreSQL.
 package teststore
 
 import (
@@ -37,12 +37,16 @@ type Store struct {
 	btihIndex map[[20]byte]map[string]struct{}
 
 	shards [keyShardCount]sync.Mutex
+
+	quotaMu sync.Mutex
+	quotas  map[string]storage.QuotaState
 }
 
 var (
 	_ storage.Store        = (*Store)(nil)
 	_ storage.BucketSource = (*Store)(nil)
 	_ storage.StatsSource  = (*Store)(nil)
+	_ storage.QuotaStore   = (*Store)(nil)
 )
 
 // New создаёт пустое тестовое хранилище.

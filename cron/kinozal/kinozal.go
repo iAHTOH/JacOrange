@@ -2,14 +2,12 @@ package kinozal
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
 	"log"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -23,7 +21,6 @@ import (
 	"jacorange/app"
 	"jacorange/core"
 	"jacorange/cron/common"
-	"jacorange/internal/atomicfile"
 	"jacorange/internal/convert"
 	"jacorange/storage"
 )
@@ -155,6 +152,10 @@ type Parser struct {
 	// an on-demand search from a client both check it before sending anything,
 	// so neither can spend a view the other was waiting for.
 	quota core.RateGate
+	// rateLimited remembers that the current run was stopped by the daily
+	// quota ledger (including the 80% sweep budget), even when the site
+	// itself never answered with its limit page.
+	rateLimited atomic.Bool
 }
 
 // domainKey is the session-store key for the configured host. It is derived on
@@ -193,6 +194,7 @@ func (p *Parser) Parse(ctx context.Context, page int) (ParseResult, error) {
 	if isDisabled(p.config().DisableTrackers, trackerName) {
 		return ParseResult{Status: "disabled"}, nil
 	}
+	p.rateLimited.Store(false)
 	// Login before parsing — resolveMagnet requires auth
 	if err := p.requireLogin(ctx); err != nil {
 		return ParseResult{Status: core.StatusWorkLogin}, err
@@ -360,6 +362,7 @@ func (p *Parser) ParseAllTask(ctx context.Context, force bool) (string, error) {
 	if err := p.authorize(ctx); err != nil {
 		return "", err
 	}
+	p.rateLimited.Store(false)
 	p.mu.Lock()
 	if p.busy {
 		p.mu.Unlock()
@@ -470,6 +473,7 @@ func (p *Parser) ParseLatest(ctx context.Context, pages int) (string, error) {
 	if err := p.authorize(ctx); err != nil {
 		return "", err
 	}
+	p.rateLimited.Store(false)
 	if pages <= 0 {
 		pages = 100
 	}
@@ -666,6 +670,10 @@ func parseRowsHTML(host, htmlBody string, catFor func(title string) string) []st
 }
 
 func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDetails) (int, int, int, int, error) {
+	return p.saveTorrentsWithOwner(ctx, torrents, storage.QuotaOwnerSweep)
+}
+
+func (p *Parser) saveTorrentsWithOwner(ctx context.Context, torrents []storage.TorrentDetails, owner string) (int, int, int, int, error) {
 	added, updated, skipped, failed := 0, 0, 0, 0
 	plog := core.NewParserLog(trackerName, filepath.Join(p.DB.DataDirPath(), "log"), p.config().LogParsers && p.config().Kinozal.Log)
 	bucketCache := make(map[string]map[string]storage.TorrentDetails, len(torrents))
@@ -694,7 +702,7 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDet
 		// Only resolve magnet if title changed or existing has no magnet (C# predicate pattern)
 		needMagnet := !exists || asString(existing["title"]) != asString(incoming["title"]) || strings.TrimSpace(asString(existing["magnet"])) == ""
 		if needMagnet {
-			magnet, err := p.resolveMagnet(ctx, urlv)
+			magnet, err := p.resolveMagnet(ctx, urlv, owner)
 			if err != nil {
 				plog.WriteFailed(urlv, asString(incoming["title"]))
 				failed++
@@ -741,7 +749,10 @@ func (p *Parser) saveTorrents(ctx context.Context, torrents []storage.TorrentDet
 // holds: "Увы, вы Зритель. Вам доступно к просмотру всего 100 раздач в сутки",
 // "Опытный Зритель" with 150, and so on. It keys on the cap itself rather than
 // on the rank name, which changes as the account moves up.
-var viewLimitRe = regexp.MustCompile(`раздач в сутки`)
+var (
+	viewLimitRe       = regexp.MustCompile(`раздач в сутки`)
+	viewLimitNumberRe = regexp.MustCompile(`(?i)([0-9]+)[[:space:]]+раздач[[:space:]]+в[[:space:]]+сутки`)
+)
 
 // viewLimitCooldown is how long to stop asking after the daily cap answered.
 // Short enough that a run starting after midnight notices within the hour,
@@ -755,18 +766,18 @@ const viewLimitReason = "the account's daily view limit"
 // viewLimitInForce reports whether the daily cap answered recently enough that
 // another details request would be refused the same way.
 func (p *Parser) viewLimitInForce() bool {
-	return p.quota.InForce()
+	return p.quota.InForce() || p.rateLimited.Load()
 }
 
-// noteViewLimit opens the window and reports whether this is the first sighting
-// of it, so the explanation is logged once rather than once per row. The window
-// is written to disk as well: a restart in the middle of the day would
-// otherwise forget the cap was spent and send a fresh probe at a site that
-// already said no (measured 2026-12-24: the first probe after a restart cost a
-// 21-second Cloudflare solve and answered exactly the same).
+// noteViewLimit opens the cooldown window and persists it in the DB.
 func (p *Parser) noteViewLimit() bool {
+	until := time.Now().Add(viewLimitCooldown)
 	first := p.quota.Block(viewLimitCooldown, viewLimitReason)
-	p.saveQuota()
+	if p.DB != nil {
+		if err := p.DB.BlockQuota(context.Background(), trackerName, until, viewLimitReason); err != nil {
+			log.Printf("kinozal: save quota block: %v", err)
+		}
+	}
 	return first
 }
 
@@ -775,68 +786,117 @@ func (p *Parser) viewLimitErr() error {
 	return p.quota.Err(trackerName)
 }
 
-// quotaPath is the file the daily cap window survives a restart in.
-func (p *Parser) quotaPath() string {
-	return filepath.Join(p.DataDir, "temp", "kinozal_quota.json")
-}
-
-// quotaFile is what lands on disk: the end of the window and why it opened.
-type quotaFile struct {
-	Until  time.Time `json:"until"`
-	Reason string    `json:"reason"`
-}
-
-// saveQuota writes the open window. Best effort: a failed write costs one
-// probe after the next restart and nothing else.
-func (p *Parser) saveQuota() {
-	until, reason := p.quota.Snapshot()
-	if until.IsZero() || strings.TrimSpace(p.DataDir) == "" {
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(p.quotaPath()), 0o755); err != nil {
-		return
-	}
-	b, err := json.Marshal(quotaFile{Until: until, Reason: reason})
-	if err != nil {
-		return
-	}
-	_ = atomicfile.Write(p.quotaPath(), b, 0o644)
-}
-
-// loadQuota reopens the window saved by an earlier process. A file whose window
-// has already closed is ignored, so the day rolling over is not delayed by it.
+// loadQuota restores the persisted cooldown window from the database.
 func (p *Parser) loadQuota() {
-	if strings.TrimSpace(p.DataDir) == "" {
+	if p.DB == nil {
 		return
 	}
-	b, err := os.ReadFile(p.quotaPath())
+	st, err := p.DB.LoadQuota(context.Background(), trackerName)
 	if err != nil {
+		log.Printf("kinozal: load quota state: %v", err)
 		return
 	}
-	var qf quotaFile
-	if err := json.Unmarshal(b, &qf); err != nil {
-		return
-	}
-	p.quota.Restore(qf.Until, qf.Reason)
-	if p.quota.InForce() {
+	if st.BlockedUntil.After(time.Now()) {
+		p.quota.Restore(st.BlockedUntil, st.BlockedReason)
 		log.Printf("kinozal: the daily view limit window is still open from the previous run (until %s)",
-			qf.Until.Format("15:04:05"))
+			st.BlockedUntil.Local().Format("15:04:05"))
 	}
 }
 
-func (p *Parser) resolveMagnet(ctx context.Context, detailURL string) (string, error) {
+func quotaResetAt(now time.Time) time.Time {
+	y, m, d := now.Date()
+	return time.Date(y, m, d+1, 0, 0, 0, 0, now.Location())
+}
+
+func (p *Parser) reserveView(ctx context.Context, owner string) error {
+	if err := p.viewLimitErr(); err != nil {
+		return err
+	}
+	now := time.Now()
+	if owner == storage.QuotaOwnerSweep && p.rateLimited.Load() {
+		return &core.RateLimitedError{
+			Tracker: trackerName,
+			Reason:  "the background sweep quota budget is spent",
+			Until:   quotaResetAt(now),
+		}
+	}
+	if p.DB == nil {
+		return nil
+	}
+	res, err := p.DB.ReserveQuota(ctx, trackerName, owner, storage.QuotaDay(now), now)
+	if err != nil {
+		return fmt.Errorf("kinozal: reserve quota: %w", err)
+	}
+	if res.Allowed {
+		return nil
+	}
+	p.rateLimited.Store(true)
+	until := res.State.BlockedUntil
+	if !until.After(now) {
+		until = quotaResetAt(now)
+	}
+	// The daily limit and a site-imposed block affect both owners, so keep
+	// them in the shared gate as well: the next row will not even ask the DB.
+	// The 80% sweep budget stays sweep-only and leaves the 20% reserve to live.
+	if until.After(now) && (res.State.LearnedLimit > 0 && res.State.Used >= res.State.LearnedLimit || !res.State.BlockedUntil.IsZero()) {
+		p.quota.Restore(until, res.Reason)
+	}
+	return &core.RateLimitedError{Tracker: trackerName, Reason: res.Reason, Until: until}
+}
+
+func (p *Parser) refundView(ctx context.Context, owner string) {
+	if p.DB == nil {
+		return
+	}
+	if err := p.DB.RefundQuota(ctx, trackerName, owner, storage.QuotaDay(time.Now())); err != nil {
+		log.Printf("kinozal: refund quota: %v", err)
+	}
+}
+
+func (p *Parser) handleViewLimit(ctx context.Context, text string) error {
+	if p.DB != nil {
+		exact := false
+		if m := viewLimitNumberRe.FindStringSubmatch(text); len(m) > 1 {
+			if n, _ := strconv.Atoi(m[1]); n > 0 {
+				if err := p.DB.RecordQuotaLimit(ctx, trackerName, n, true); err != nil {
+					log.Printf("kinozal: record quota limit: %v", err)
+				}
+				exact = true
+			}
+		}
+		if !exact {
+			if st, err := p.DB.LoadQuota(ctx, trackerName); err == nil && st.Used > 0 {
+				if err := p.DB.RecordQuotaLimit(ctx, trackerName, st.Used, false); err != nil {
+					log.Printf("kinozal: record quota limit: %v", err)
+				}
+			}
+		}
+	}
+	if p.noteViewLimit() {
+		log.Printf("kinozal: the account's daily view limit is spent — %q. No further "+
+			"magnet lookups for %s. Listings keep parsing and stored magnets keep being "+
+			"reused; only new rows are left without one, and they resolve on a later run. "+
+			"This is the account's rank, not a parser fault, and no request shape avoids "+
+			"it — GET and POST both get this answer (measured, issue #5).",
+			strings.TrimSpace(text), viewLimitCooldown)
+	}
+	return p.viewLimitErr()
+}
+
+func (p *Parser) resolveMagnet(ctx context.Context, detailURL, owner string) (string, error) {
 	idm := idURLRe.FindStringSubmatch(detailURL)
 	if len(idm) < 2 {
 		return "", nil
 	}
 	id := idm[1]
-	if err := p.viewLimitErr(); err != nil {
+	if err := p.reserveView(ctx, owner); err != nil {
 		return "", err
 	}
 	cookie := p.getCookie()
 	host := strings.TrimRight(requestHost(p.config().Kinozal), "/")
 	reqURL := host + "/get_srv_details.php?id=" + id + "&action=2"
 	if err := ctx.Err(); err != nil {
+		p.refundView(ctx, owner)
 		return "", err
 	}
 	// GET, not POST. The id and action are already in the query string, so the
@@ -859,6 +919,7 @@ func (p *Parser) resolveMagnet(ctx context.Context, detailURL string) (string, e
 		ExtraHeaders: kinozalHeaders(host),
 	})
 	if err != nil {
+		p.refundView(ctx, owner)
 		log.Printf("kinozal: resolveMagnet id=%s error: %v", id, err)
 		return "", err
 	}
@@ -880,16 +941,10 @@ func (p *Parser) resolveMagnet(ctx context.Context, detailURL string) (string, e
 	// out of views for today" need completely different responses — one is a
 	// broken row, the other is nothing the code can fix.
 	if viewLimitRe.MatchString(text) {
-		if p.noteViewLimit() {
-			log.Printf("kinozal: the account's daily view limit is spent — %q. No further "+
-				"magnet lookups for %s. Listings keep parsing and stored magnets keep being "+
-				"reused; only new rows are left without one, and they resolve on a later run. "+
-				"This is the account's rank, not a parser fault, and no request shape avoids "+
-				"it — GET and POST both get this answer (measured, issue #5).",
-				strings.TrimSpace(text), viewLimitCooldown)
-		}
-		return "", p.viewLimitErr()
+		p.refundView(ctx, owner)
+		return "", p.handleViewLimit(ctx, text)
 	}
+	p.refundView(ctx, owner)
 	if len(text) < 500 {
 		log.Printf("kinozal: resolveMagnet id=%s FAILED status=%d cookie=[%s] body=%q", id, res.StatusCode, core.CookieNames(cookie), text)
 	} else {
@@ -1472,6 +1527,7 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 	if err := p.viewLimitErr(); err != nil {
 		return 0, err
 	}
+	p.rateLimited.Store(false)
 	host := strings.TrimRight(requestHost(p.config().Kinozal), "/")
 	if host == "" {
 		return 0, fmt.Errorf("kinozal: host is not configured")
@@ -1502,16 +1558,19 @@ func (p *Parser) QuickSearch(ctx context.Context, query string) (int, error) {
 	if len(items) > liveSearchRows {
 		items = items[:liveSearchRows]
 	}
-	p.resolveLiveMagnets(ctx, items)
-	added, updated, skipped, failed, err := p.saveTorrents(ctx, items)
+	liveErr := p.resolveLiveMagnetsErr(ctx, items)
+	added, updated, skipped, failed, err := p.saveTorrentsWithOwner(ctx, items, storage.QuotaOwnerLive)
 	if added+updated == 0 {
 		log.Printf("kinozal: quicksearch query=%q rows=%d added=%d updated=%d skipped=%d failed=%d err=%v", query, len(items), added, updated, skipped, failed, err)
 	}
-	// The cap can answer in the middle of the batch: report the wait rather
-	// than a quiet zero, so the caller knows to come back later.
+	// The cap or the reserved 20% can end in the middle of the batch: report
+	// the wait rather than a quiet zero, so the caller comes back later.
 	if added+updated == 0 {
 		if capErr := p.viewLimitErr(); capErr != nil {
 			return 0, capErr
+		}
+		if liveErr != nil {
+			return 0, liveErr
 		}
 	}
 	return added + updated, err
@@ -1532,9 +1591,47 @@ func (p *Parser) downloadSettings() app.TrackerSettings {
 // fine for a sweep and far too slow for a search a client is waiting on; a row
 // still without a magnet is skipped there.
 func (p *Parser) resolveLiveMagnets(ctx context.Context, items []storage.TorrentDetails) {
+	_ = p.resolveLiveMagnetsErr(ctx, items)
+}
+
+func (p *Parser) resolveLiveMagnetsErr(ctx context.Context, items []storage.TorrentDetails) error {
+	// A row already stored with a magnet answers the repeated LAMPA request
+	// from the index: resolving it again would spend one more view of the
+	// account's daily quota for a magnet we already have.
+	if p.DB != nil {
+		buckets := make(map[string]map[string]storage.TorrentDetails)
+		for i := range items {
+			urlv := strings.TrimSpace(asString(items[i]["url"]))
+			if urlv == "" || strings.TrimSpace(asString(items[i]["magnet"])) != "" {
+				continue
+			}
+			key := p.DB.KeyDb(asString(items[i]["name"]), asString(items[i]["originalname"]))
+			if strings.TrimSpace(key) == "" || key == ":" {
+				continue
+			}
+			bucket, ok := buckets[key]
+			if !ok {
+				loaded, err := p.DB.OpenReadOrEmpty(key)
+				if err != nil {
+					continue
+				}
+				bucket = loaded
+				buckets[key] = bucket
+			}
+			if existing, ok := bucket[urlv]; ok {
+				if magnet := strings.TrimSpace(asString(existing["magnet"])); magnet != "" {
+					items[i]["magnet"] = magnet
+				}
+			}
+		}
+	}
 	const workers = 4
 	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
+	var (
+		errMu    sync.Mutex
+		firstErr error
+	)
 	for i := range items {
 		urlv := strings.TrimSpace(asString(items[i]["url"]))
 		if urlv == "" || strings.TrimSpace(asString(items[i]["magnet"])) != "" {
@@ -1547,14 +1644,23 @@ func (p *Parser) resolveLiveMagnets(ctx context.Context, items []storage.Torrent
 			defer func() { <-sem }()
 			// resolveMagnet refuses on its own once the cap has answered, so
 			// the remaining rows cost nothing: no request leaves the process.
-			magnet, err := p.resolveMagnet(ctx, urlv)
-			if err != nil || magnet == "" {
+			magnet, err := p.resolveMagnet(ctx, urlv, storage.QuotaOwnerLive)
+			if err != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				errMu.Unlock()
+				return
+			}
+			if magnet == "" {
 				return
 			}
 			items[i]["magnet"] = magnet
 		}(i, urlv)
 	}
 	wg.Wait()
+	return firstErr
 }
 
 // pageTitle pulls the <title> out of a page for diagnostics. Empty when the

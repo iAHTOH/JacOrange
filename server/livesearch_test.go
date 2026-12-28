@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"jacorange/app"
+	"jacorange/cron/bitru"
 	"jacorange/storage"
 )
 
@@ -176,6 +177,23 @@ func TestLiveSearchTrackerFilter(t *testing.T) {
 	}
 	if n := nnmclubFake.calls.Load(); n != 0 {
 		t.Errorf("nnmclub was asked although livesearch.trackers excludes it (%d calls)", n)
+	}
+}
+
+func TestLiveSearchRegistersBitru(t *testing.T) {
+	s := &Server{BitruParser: &bitru.Parser{}}
+	if got := s.liveSearcher("bitru"); got == nil {
+		t.Fatal("bitru parser is not exposed as a live searcher")
+	}
+	found := false
+	for _, name := range s.liveSearchTrackers() {
+		if name == "bitru" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("bitru is missing from liveSearchTrackers")
 	}
 }
 

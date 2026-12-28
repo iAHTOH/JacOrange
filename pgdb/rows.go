@@ -315,9 +315,8 @@ func int32Slice(in []int) []int32 {
 	return out
 }
 
-// torrentKey is the search alias pair a record is filed under; it is what the
-// bucket-file backend called the bucket key, and what the parser passes to
-// SaveBucket.
+// torrentKey is the search alias pair a record is filed under; this is the
+// bucket key the parser passes to SaveBucket.
 func torrentKey(sn, so string) string {
 	if sn == "" {
 		sn = so

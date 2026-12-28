@@ -8,15 +8,14 @@ import (
 )
 
 // Store — общий контракт хранилища для HTTP-обработчиков, парсеров,
-// фоновых задач и анализатора tracks. Файловый и PostgreSQL-бэкенды
-// реализуют его; операции, специфичные для старого файлового бэкенда, в
-// контракт не входят.
+// фоновых задач и анализатора tracks. Его реализует PostgreSQL-бэкенд
+// pgdb (и in-memory teststore для тестов).
 type Store interface {
 	// --- configuration ---
 	GetConfig() app.Config
 	SetConfig(cfg app.Config)
-	// DataDirPath is the Data directory the store keeps its auxiliary files in.
-	// (A method, not a field, so that non-file backends can answer it too.)
+	// DataDirPath is the Data directory for auxiliary files (parser tasks,
+	// logs, tracks).
 	DataDirPath() string
 
 	// --- buckets ---
@@ -64,6 +63,13 @@ type Store interface {
 
 	// --- statistics ---
 	StatsByTracker(ctx context.Context, tracker string) (TrackerStats, error)
+
+	// --- quotas ---
+	LoadQuota(ctx context.Context, tracker string) (QuotaState, error)
+	ReserveQuota(ctx context.Context, tracker, owner, day string, now time.Time) (QuotaReservation, error)
+	RefundQuota(ctx context.Context, tracker, owner, day string) error
+	RecordQuotaLimit(ctx context.Context, tracker string, limit int, exact bool) error
+	BlockQuota(ctx context.Context, tracker string, until time.Time, reason string) error
 }
 
 // BucketSource — минимальная поверхность чтения, которой достаточно общим
@@ -83,4 +89,7 @@ type BucketSource interface {
 }
 
 // Контрактный Store обязан подходить всюду, где поиску нужен BucketSource.
-var _ BucketSource = (Store)(nil)
+var (
+	_ BucketSource = (Store)(nil)
+	_ QuotaStore   = (Store)(nil)
+)

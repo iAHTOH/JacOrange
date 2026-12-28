@@ -64,6 +64,17 @@ CREATE TABLE IF NOT EXISTS p2p_peers (
     valid_until timestamptz NOT NULL DEFAULT now(),
     active      boolean     NOT NULL DEFAULT true,
     trust_level integer     NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS tracker_quotas (
+    tracker        text        PRIMARY KEY,
+    day            text        NOT NULL DEFAULT '',
+    used           integer     NOT NULL DEFAULT 0,
+    sweep_used     integer     NOT NULL DEFAULT 0,
+    learned_limit  integer     NOT NULL DEFAULT 0,
+    blocked_until  timestamptz,
+    blocked_reason text        NOT NULL DEFAULT '',
+    updated_at     timestamptz NOT NULL DEFAULT now()
 )`
 
 // btreeIdxSQL holds the plain indexes: the four the brief names

@@ -397,7 +397,7 @@ livesearch:
   enable: true                 # false (default) = the index is the only answer, as before
   timeout_ms: 8000             # client wait budget, ms; background work has a separate budget
   cache_seconds: 600           # window between background refreshes of one query; 0 disables the memo
-  trackers: ["rutracker", "kinozal", "nnmclub"]   # empty = all that support it
+  trackers: ["rutracker", "kinozal", "nnmclub", "bitru"]   # empty = all that support it
 ```
 
 How it behaves:
@@ -427,16 +427,22 @@ How it behaves:
    `2 × (flaresolverr.max_timeout + 20s)` when the solver is enabled), so the
    next request for that title reads an updated index.
 6. Trackers that need a magnet read off the topic/details page fetch those in
-   parallel. kinozal's details pages are limited to ~200 views a day by account
-   rank — including it means client traffic spends that quota before the sweep
-   can, so consider leaving it out.
+   parallel. Trackers with a daily account limit — kinozal (details views) and
+   bitru (`.torrent` downloads) — keep a shared daily quota in PostgreSQL
+   (`tracker_quotas`). Background sweeps stop at 80% of the learned daily
+   limit, leaving the remaining 20% for LAMPA live search; live search may use
+   up to 100%. When the tracker reports its limit, the number is learned and
+   stored in the database. A live lookup that succeeded is stored with its
+   magnet, so the next request for the same title is answered from the index
+   without spending quota.
 7. **A tracker's limit is a wait, not an empty answer.** Each parser keeps a
    window opened by the tracker's own refusal and every path consults it before
    sending anything — a sweep and a client query alike:
 
    | tracker | what opens the window | how long |
    |---|---|---|
-   | kinozal | the daily view cap answering (`раздач в сутки`) | 30 min, then one probe |
+   | kinozal | the daily view cap answering (`раздач в сутки`) | 30 min, then the learned daily quota blocks until reset |
+   | bitru | the daily download limit page (`Достигнут суточный лимит скачиваний`) | until the next local day |
    | nnmclub | HTTP 503/429 on a `.torrent` download | 5 min |
    | nnmclub | the sweep's rate-limit page (session throttle) | while the sweep holds it |
    | rutracker | HTTP 429/503 on the search/topic page | 5 min |
@@ -1481,9 +1487,9 @@ curl "http://127.0.0.1:9117/dev/findcorrupt?sampleSize=50"
 
 #### `GET /dev/restorebucket`
 
-Snapshot restore belonged to the removed bucket-file backend. The route stays
-registered and answers **410 Gone** with an explicit `file backend removed`
-error; PostgreSQL backups are made with `pg_dump` / `pg_basebackup`.
+Snapshot restore is no longer supported. The route stays registered and answers
+**410 Gone** with an explicit error; PostgreSQL backups are made with `pg_dump`
+/ `pg_basebackup`.
 
 #### `GET /dev/removeNullValues`
 
@@ -2062,9 +2068,8 @@ and it offers no progress signal to judge it by. A cancelled run is recorded on
 
 ### Offline integrity check
 
-The old offline `jacorange maintain` command was part of the bucket-file backend
-and is gone. For PostgreSQL use standard tools such as `pg_dump` and `psql` to
-check and restore data.
+The old offline `jacorange maintain` command is gone. For PostgreSQL use
+standard tools such as `pg_dump` and `psql` to back up, check and restore data.
 
 ---
 

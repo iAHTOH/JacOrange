@@ -222,8 +222,8 @@ func (db *DB) OrderedMasterEntries() []storage.MasterEntry {
 	}
 }
 
-// FastDB maps every search alias to the bucket keys that carry it — the
-// equivalent of the file backend's alias index. Used by the lostfilm parser.
+// FastDB maps every search alias to the bucket keys that carry it. Used by the
+// lostfilm parser.
 func (db *DB) FastDB() map[string][]string {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -276,8 +276,8 @@ func (db *DB) LastUpdateDB() string {
 }
 
 // RebuildIndexes forces the in-memory index caches to be rebuilt from the
-// table. There is nothing to walk on disk — this is the equivalent of the file
-// in-memory index rebuild.
+// table. There is nothing to walk on disk: the table is the only source of
+// truth.
 func (db *DB) RebuildIndexes() error {
 	for {
 		db.indexMu.Lock()
@@ -305,8 +305,7 @@ func (db *DB) RebuildIndexes() error {
 
 // MatchingKeys returns the bucket keys whose alias matches one of terms —
 // exact aliases first, then prefixes, then interior substrings when partial is
-// set. Same policy as the file backend (search keys): exact hits must
-// never lose the read budget to fuzzy ones.
+// set. Exact hits must never lose the read budget to fuzzy ones.
 //
 // A bucket key is "searchName:searchOriginal" and a search alias never
 // contains a colon (core.SearchName strips punctuation), so the two halves are

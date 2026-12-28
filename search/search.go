@@ -85,10 +85,10 @@ func JackettSearchWithContext(ctx context.Context, src storage.BucketSource, p s
 	}
 	isSerial = mapCategory(isSerial, p.CategoryRaw)
 
-	// `t` arrives owned: OpenRead returns a deep-copy bucket per call (see
-	// old file-backend cache: ecGet), so each torrent map is unique to this
-	// search. Storing it directly avoids cloning every result — saves ~50
-	// allocations per torrent × thousands of search hits.
+	// `t` arrives owned: OpenRead returns a deep-copy bucket per call, so each
+	// torrent map is unique to this search. Storing it directly avoids cloning
+	// every result — saves ~50 allocations per torrent × thousands of search
+	// hits.
 	add := func(t storage.TorrentDetails) {
 		if !trackerAllowed(src.GetConfig(), asString(t["trackerName"])) {
 			return

@@ -19,8 +19,8 @@ import (
 )
 
 // Golden-тесты контрактов Lampa/Jackett/Torznab/sync/stats: фиксируют
-// текущую форму и стабильные значения ответов, чтобы перенос логики в
-// storage/search и удаление файлового бэкенда не меняли протокол.
+// текущую форму и стабильные значения ответов, чтобы изменения хранилища и
+// общих алгоритмов поиска не меняли протокол.
 var updateContractGolden = flag.Bool("update-contract-golden", false, "перезаписать golden-файлы контрактов API")
 
 func newContractFixture(t *testing.T) http.Handler {

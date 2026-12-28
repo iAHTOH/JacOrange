@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// The diagnostics endpoints work with either backend: where the file backend
-// inspects a bucket file, the PostgreSQL backend asks the same question in SQL.
+// Diagnostics: each check is answered directly in SQL against the torrents
+// table.
 
 // RunBackgroundJobs keeps the in-memory indexes warm by refreshing the index
 // caches from the table.
@@ -30,9 +30,8 @@ func (db *DB) RunBackgroundJobs(ctx context.Context) {
 	}
 }
 
-// bucketKeyExpr is the SQL spelling of a bucket key; the diagnostics report it
-// under the same "fdbKey" field the file backend uses. In the flat table the
-// key is a column of its own.
+// bucketKeyExpr is the SQL spelling of a bucket key, a column of its own in
+// the flat table.
 const bucketKeyExpr = `t.bucket_key`
 
 // primaryURLExpr is the row's own url: every row is one posting, so there is
@@ -66,8 +65,7 @@ func (db *DB) RemoveNullValues() (int, int, error) {
 	return 0, 0, nil
 }
 
-// FindCorrupt reports incomplete records — the SQL counterpart of the file
-// backend's bucket scan. The response shape is identical.
+// FindCorrupt reports incomplete records.
 func (db *DB) FindCorrupt(sampleSize int) map[string]any {
 	if sampleSize <= 0 {
 		sampleSize = 20
@@ -120,7 +118,7 @@ func (db *DB) FindCorrupt(sampleSize int) map[string]any {
 				continue
 			}
 			sections[name].sample = append(sections[name].sample,
-				map[string]any{"fdbKey": key, "url": url, "title": title})
+				map[string]any{"bucketKey": key, "url": url, "title": title})
 		}
 		recordErr(rows.Err())
 		rows.Close()
@@ -147,8 +145,7 @@ func (db *DB) FindCorrupt(sampleSize int) map[string]any {
 }
 
 // FindDuplicateKeys reports buckets whose two aliases (name and original name)
-// collapsed into the same search string — the same anomaly the file backend
-// looks for in index keys.
+// collapsed into the same search string.
 func (db *DB) FindDuplicateKeys(tracker string, excludeNumeric bool) map[string]any {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -236,7 +233,7 @@ func (db *DB) FindEmptySearchFields(sampleSize int) map[string]any {
 				continue
 			}
 			out = append(out, map[string]any{
-				"fdbKey": key, "url": url, "title": title, "name": name, "originalname": original,
+				"bucketKey": key, "url": url, "title": title, "name": name, "originalname": original,
 			})
 		}
 		recordErr(rows.Err())

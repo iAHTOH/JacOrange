@@ -3,9 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
-	"crypto/md5"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -206,7 +204,6 @@ func (s *Server) handleSyncFdb(w http.ResponseWriter, r *http.Request) {
 			"Key":        item.Key,
 			"updateTime": item.Value.UpdateTime,
 			"fileTime":   item.Value.FileTime,
-			"path":       "Data/fdb/" + bucketKeyPath(item.Key),
 			"value":      bucket,
 		})
 		if len(out) >= limit {
@@ -417,9 +414,9 @@ func (s *Server) handleJSONDBSave(w http.ResponseWriter, r *http.Request) {
 	writePlainUTF8(w, http.StatusOK, "ok")
 }
 
-// handleDevRestoreBucket left the API when snapshot-restore of bucket files
-// was removed. The route stays registered so old scripts get an explicit
-// answer instead of a misleading 404 or a fake success.
+// handleDevRestoreBucket left the API when snapshot restore was removed.
+// The route stays registered so old scripts get an explicit answer instead of
+// a misleading 404 or a fake success.
 func (s *Server) handleDevRestoreBucket(w http.ResponseWriter, r *http.Request) {
 	if !s.canAccessLocalEndpoint(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"badip": true})
@@ -427,7 +424,7 @@ func (s *Server) handleDevRestoreBucket(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusGone, map[string]any{
 		"ok":    false,
-		"error": "file backend removed: snapshot restore is no longer supported",
+		"error": "snapshot restore is no longer supported: storage uses PostgreSQL only",
 	})
 }
 
@@ -846,11 +843,6 @@ func trackerAllowedByConfig(disabled []string, tracker string) bool {
 		}
 	}
 	return true
-}
-
-func bucketKeyPath(key string) string {
-	md5key := fmt.Sprintf("%x", md5.Sum([]byte(key)))
-	return filepath.ToSlash(filepath.Join(md5key[:2], md5key[2:]))
 }
 
 func toStringSliceAny(v any) []string {

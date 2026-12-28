@@ -569,7 +569,7 @@ listenport: 9117
 	}
 }
 
-// Old init.yaml files carried the file-backend knobs (evercache, fdb paths and
+// Old init.yaml files carried obsolete storage knobs (evercache, fdb paths and
 // audit logs), sync timers and postgres.enable. They must keep loading without
 // warnings/errors, while a fresh write drops all of them.
 func TestLegacyStorageKeysAreIgnoredAndNotWrittenBack(t *testing.T) {
@@ -608,7 +608,7 @@ Selezen:
 		t.Fatalf("LoadConfig(legacy) failed: %v", err)
 	}
 	if logOut != "" {
-		t.Errorf("legacy file-backend keys produced warnings:\n%s", logOut)
+		t.Errorf("legacy storage keys produced warnings:\n%s", logOut)
 	}
 	if cfg.ListenPort != 9117 || cfg.Postgres.DSN != "postgres://user:pass@localhost:5432/jacorange?sslmode=disable" || cfg.Postgres.MaxConns != 9 {
 		t.Errorf("live settings were not parsed: port=%d postgres=%+v", cfg.ListenPort, cfg.Postgres)
