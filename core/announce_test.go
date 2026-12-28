@@ -91,7 +91,7 @@ func TestIsPublicAnnounceDenyByDefault(t *testing.T) {
 		"https://rutracker.org/ann?uk=abc",
 		"https://kinozal.tv/ann",
 		"https://nnm-club.me/announce.php",
-		"http://rutor.info/torrent/announce",
+		"http://kinozal.info/torrent/announce",
 		"https://totally-unknown-tracker.example/announce",
 		"",
 	}

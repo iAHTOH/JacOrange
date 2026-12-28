@@ -35,8 +35,8 @@ func localReq(method, target string, body io.Reader) *http.Request {
 // прокси, ключи p2p и хеш пароля администратора).
 func TestAdminTrackerSettingsRoundTrip(t *testing.T) {
 	cfg := app.DefaultConfig()
-	cfg.Rutor.Host = "rutor.is"
-	cfg.Rutor.ParseDelay = 700
+	cfg.Selezen.Host = "use.selezen.club"
+	cfg.Selezen.ParseDelay = 700
 	cfg.Kinozal.Host = "kinozal.tv"
 	cfg.Kinozal.Cookie = "kinozal-cookie"
 	cfg.Auth.PasswordHash = "hash-keep"
@@ -46,9 +46,9 @@ func TestAdminTrackerSettingsRoundTrip(t *testing.T) {
 
 	// GET отдаёт ровно секцию этого трекера.
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, localReq(http.MethodGet, "/admin/tracker-settings?name=Rutor", nil))
+	h.ServeHTTP(rec, localReq(http.MethodGet, "/admin/tracker-settings?name=Selezen", nil))
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET Rutor: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("GET Selezen: %d %s", rec.Code, rec.Body.String())
 	}
 	var got struct {
 		OK       bool                `json:"ok"`
@@ -58,24 +58,24 @@ func TestAdminTrackerSettingsRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("ответ не разобрался: %v (%s)", err, rec.Body.String())
 	}
-	if !got.OK || got.Name != "Rutor" || got.Settings.Host != "rutor.is" || got.Settings.ParseDelay != 700 {
+	if !got.OK || got.Name != "Selezen" || got.Settings.Host != "use.selezen.club" || got.Settings.ParseDelay != 700 {
 		t.Fatalf("GET вернул не ту секцию: %s", rec.Body.String())
 	}
 
 	// POST сохраняет присланное и ничего больше не трогает.
-	body := `{"host":"rutor.example","alias":"","cookie":"","log":true,"useproxy":true,` +
+	body := `{"host":"selezen.example","alias":"","cookie":"","log":true,"useproxy":true,` +
 		`"insecureSkipVerify":false,"fetchmode":"flaresolverr","useragent":"UA/1",` +
 		`"reqMinute":0,"parseDelay":1200,"login":{"u":"user","p":"pass"}}`
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, localReq(http.MethodPost, "/admin/tracker-settings?name=Rutor", strings.NewReader(body)))
+	h.ServeHTTP(rec, localReq(http.MethodPost, "/admin/tracker-settings?name=Selezen", strings.NewReader(body)))
 	if rec.Code != http.StatusOK {
-		t.Fatalf("POST Rutor: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("POST Selezen: %d %s", rec.Code, rec.Body.String())
 	}
 
 	after := s.GetConfig()
-	if after.Rutor.Host != "rutor.example" || after.Rutor.ParseDelay != 1200 ||
-		after.Rutor.FetchMode != "flaresolverr" || after.Rutor.Login.U != "user" || !after.Rutor.UseProxy {
-		t.Errorf("секция Rutor не сохранилась: %+v", after.Rutor)
+	if after.Selezen.Host != "selezen.example" || after.Selezen.ParseDelay != 1200 ||
+		after.Selezen.FetchMode != "flaresolverr" || after.Selezen.Login.U != "user" || !after.Selezen.UseProxy {
+		t.Errorf("секция Selezen не сохранилась: %+v", after.Selezen)
 	}
 	// Соседние секции и пароль администратора — не тронуты.
 	if after.Kinozal != cfg.Kinozal {
@@ -93,8 +93,8 @@ func TestAdminTrackerSettingsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("init.yaml не читается: %v", err)
 	}
-	if reloaded.Rutor.Host != "rutor.example" || reloaded.Rutor.UserAgent != "UA/1" {
-		t.Errorf("в init.yaml не то, что сохранили: %+v", reloaded.Rutor)
+	if reloaded.Selezen.Host != "selezen.example" || reloaded.Selezen.UserAgent != "UA/1" {
+		t.Errorf("в init.yaml не то, что сохранили: %+v", reloaded.Selezen)
 	}
 	if reloaded.Kinozal.Cookie != "kinozal-cookie" {
 		t.Errorf("в init.yaml потерялась чужая секция: %+v", reloaded.Kinozal)
@@ -107,7 +107,7 @@ func TestAdminTrackerSettingsRejectsUnknownSection(t *testing.T) {
 	s, _ := newAuthServer(t, app.DefaultConfig())
 	h := trackerSettingsHandler(s)
 
-	for _, name := range []string{"", "Auth", "Postgres", "TrackerSettings", "Zzz", "rutor"} {
+	for _, name := range []string{"", "Auth", "Postgres", "TrackerSettings", "Zzz", "UnknownTracker"} {
 		for _, method := range []string{http.MethodGet, http.MethodPost} {
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, localReq(method, "/admin/tracker-settings?name="+name, strings.NewReader(`{}`)))
@@ -119,7 +119,7 @@ func TestAdminTrackerSettingsRejectsUnknownSection(t *testing.T) {
 
 	// Опечатка в имени поля — ошибка, а не тихая потеря настройки.
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, localReq(http.MethodPost, "/admin/tracker-settings?name=Rutor",
+	h.ServeHTTP(rec, localReq(http.MethodPost, "/admin/tracker-settings?name=Selezen",
 		strings.NewReader(`{"parseDelya":1200}`)))
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("неизвестное поле: %d, ждали 400 (%s)", rec.Code, rec.Body.String())

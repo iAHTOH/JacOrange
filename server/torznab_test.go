@@ -24,7 +24,7 @@ func TestTorznabPathsAreRecognised(t *testing.T) {
 	}{
 		{"/torznab/api", ""},
 		{"/api/v2.0/indexers/all/results/torznab/api", "all"},
-		{"/api/v2.0/indexers/rutor/results/torznab/api/", "rutor"},
+		{"/api/v2.0/indexers/selezen/results/torznab/api/", "selezen"},
 		{"/API/V2.0/INDEXERS/all/RESULTS/TORZNAB/API", "all"},
 		{"/api/v1/indexer/1/newznab", "1"},
 	}
@@ -75,8 +75,8 @@ func TestCapsIsWellFormedAndClaimsOnlyWhatWeDo(t *testing.T) {
 func sampleRecord() storage.TorrentDetails {
 	return storage.TorrentDetails{
 		"title":       "Матрица / The Matrix (1999)",
-		"trackerName": "rutor",
-		"url":         "https://rutor.is/torrent/123",
+		"trackerName": "selezen",
+		"url":         "https://selezen.club/torrent/123",
 		"magnet":      "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567&dn=x",
 		"size":        float64(4500000000),
 		"sid":         12,
@@ -102,7 +102,7 @@ func TestItemCarriesWhatAClientNeeds(t *testing.T) {
 	for _, want := range []string{
 		`<guid isPermaLink="false">0123456789abcdef0123456789abcdef01234567</guid>`,
 		`<link>magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567&amp;dn=x</link>`,
-		`<comments>https://rutor.is/torrent/123</comments>`,
+		`<comments>https://selezen.club/torrent/123</comments>`,
 		`<size>4500000000</size>`,
 		`type="application/x-bittorrent;x-scheme-handler/magnet"`,
 		`name="seeders" value="12"`,
@@ -111,7 +111,7 @@ func TestItemCarriesWhatAClientNeeds(t *testing.T) {
 		`name="infohash" value="0123456789abcdef0123456789abcdef01234567"`,
 		`name="downloadvolumefactor" value="1"`,
 		`name="uploadvolumefactor" value="1"`,
-		`name="site" value="rutor"`,
+		`name="site" value="selezen"`,
 		`name="category" value="2000"`,
 		`name="year" value="1999"`,
 		`<pubDate>Wed, 04 Mar 2026 05:06:07 GMT</pubDate>`,
@@ -155,11 +155,11 @@ func TestEnrichTitlesAppendsTheVoices(t *testing.T) {
 }
 
 // The indexer segment of the path is a tracker filter. The older JSON endpoint
-// matches it with a regex and then ignores it, so /indexers/rutor/results
+// matches it with a regex and then ignores it, so /indexers/selezen/results
 // answers with every tracker; a brand-new endpoint must not repeat that.
 func TestIndexerSegmentFiltersByTracker(t *testing.T) {
 	items := []storage.TorrentDetails{
-		{"trackerName": "rutor", "title": "a"},
+		{"trackerName": "selezen", "title": "a"},
 		{"trackerName": "kinozal", "title": "b"},
 		// A merged duplicate stores both names in one comma-joined field, so
 		// an equality test would drop exactly the rows two trackers agreed on.
@@ -169,7 +169,7 @@ func TestIndexerSegmentFiltersByTracker(t *testing.T) {
 	if len(got) != 1 || asString(got[0]["title"]) != "c" {
 		t.Errorf("comma-joined trackerName not matched: %v", got)
 	}
-	if got := filterByTracker(items, "RuTor"); len(got) != 1 {
+	if got := filterByTracker(items, "SeleZen"); len(got) != 1 {
 		t.Errorf("case-insensitive match failed: %v", got)
 	}
 	if got := filterByTracker(items, "nosuchtracker"); len(got) != 0 {
@@ -289,12 +289,12 @@ func TestLanguageGuessLeadsAndIsNotOverwritten(t *testing.T) {
 		known          []string
 		wantFirst      string
 	}{
-		{"Матрица", "rutor", nil, "rus"},
-		{"The Matrix", "rutor", nil, "eng"},
+		{"Матрица", "selezen", nil, "rus"},
+		{"The Matrix", "selezen", nil, "eng"},
 		{"Матриця", "toloka", nil, "ukr"},
 		{"Матриця", "mazepa", []string{"rus"}, "ukr"},
-		{"The Matrix", "rutor", []string{"rus"}, "eng"},
-		{"1917", "rutor", nil, "rus"},
+		{"The Matrix", "selezen", []string{"rus"}, "eng"},
+		{"1917", "selezen", nil, "rus"},
 	}
 	for _, c := range cases {
 		got := torznabLanguages(c.title, c.tracker, c.known)
@@ -303,7 +303,7 @@ func TestLanguageGuessLeadsAndIsNotOverwritten(t *testing.T) {
 		}
 	}
 	// Known languages are added after the guess, deduplicated.
-	got := torznabLanguages("The Matrix", "rutor", []string{"eng", "rus", "rus"})
+	got := torznabLanguages("The Matrix", "selezen", []string{"eng", "rus", "rus"})
 	if strings.Join(got, ",") != "eng,rus" {
 		t.Errorf("languages = %v, want eng then rus once", got)
 	}
@@ -430,7 +430,7 @@ func TestTheCacheKeyIncludesTheIndexer(t *testing.T) {
 	// Same query, different indexer: the second must not be the first's feed.
 	const q = "?t=search&q=whatever"
 	all := ask("/api/v2.0/indexers/all/results/torznab/api" + q)
-	one := ask("/api/v2.0/indexers/rutor/results/torznab/api" + q)
+	one := ask("/api/v2.0/indexers/selezen/results/torznab/api" + q)
 
 	if !strings.Contains(all, "indexers/all/results") {
 		t.Errorf("the aggregate feed does not name its own URL:\n%s", truncate(all, 300))
@@ -438,7 +438,7 @@ func TestTheCacheKeyIncludesTheIndexer(t *testing.T) {
 	if strings.Contains(one, "indexers/all/results") {
 		t.Errorf("the per-tracker request was served the cached aggregate feed:\n%s", truncate(one, 300))
 	}
-	if !strings.Contains(one, "indexers/rutor/results") {
+	if !strings.Contains(one, "indexers/selezen/results") {
 		t.Errorf("the per-tracker feed does not name its own URL:\n%s", truncate(one, 300))
 	}
 }
@@ -472,9 +472,9 @@ func TestFeedReportsOffsetAndTotal(t *testing.T) {
 func TestRowsWithoutAMagnetAreDropped(t *testing.T) {
 	items := []storage.TorrentDetails{
 		{"magnet": "magnet:?xt=urn:btih:" + strings.Repeat("a", 40), "title": "good"},
-		{"magnet": "", "url": "https://rutor.is/torrent/1", "title": "no magnet"},
-		{"url": "https://rutor.is/torrent/2", "title": "no magnet field at all"},
-		{"magnet": "https://rutor.is/torrent/3", "title": "a details page, not a magnet"},
+		{"magnet": "", "url": "https://selezen.club/torrent/1", "title": "no magnet"},
+		{"url": "https://selezen.club/torrent/2", "title": "no magnet field at all"},
+		{"magnet": "https://selezen.club/torrent/3", "title": "a details page, not a magnet"},
 	}
 	got := withDownloadableLink(items)
 	if len(got) != 1 || asString(got[0]["title"]) != "good" {

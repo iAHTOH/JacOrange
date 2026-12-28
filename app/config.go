@@ -426,7 +426,7 @@ func isListKey(k string) bool {
 }
 
 // TrackerSettingsByName возвращает секцию настроек трекера по имени секции
-// (Rutor, Kinozal, …) и сообщает, есть ли такая секция вообще. Нужна панели:
+// (Kinozal, NNMClub, …) и сообщает, есть ли такая секция вообще. Нужна панели:
 // страница трекеров правит только одну секцию и не должна уметь писать в
 // произвольное место конфига.
 func TrackerSettingsByName(cfg *Config, name string) (*TrackerSettings, bool) {
@@ -515,7 +515,7 @@ func isBlankValue(s string) bool {
 	return s == "" || s == "null" || s == "~"
 }
 
-// keyPath renders the position of a key for log messages: "Rutor.parseDelay"
+// keyPath renders the position of a key for log messages: "Kinozal.parseDelay"
 // for a tracker key, plain "listenport" for a root-level one.
 func keyPath(where, k string) string {
 	if where == "" {

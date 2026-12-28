@@ -108,7 +108,7 @@ func TestRequestIsHTTPSHonoursForwardedProtoOnlyFromTrustedProxy(t *testing.T) {
 }
 
 func TestLocalSurfaceRequiresAuthByDefault(t *testing.T) {
-	paths := []string{"/cron/rutor/parse", "/dev/restorebucket", "/debug/memstats", "/jsondb/load"}
+	paths := []string{"/cron/kinozal/parse", "/dev/restorebucket", "/debug/memstats", "/jsondb/load"}
 	for _, path := range paths {
 		cfg := app.DefaultConfig()
 		cfg.Auth.Enable = true
@@ -128,13 +128,13 @@ func TestLocalSurfaceAllowsCredentialsAndExplicitFlag(t *testing.T) {
 
 	// Локальный без ключа — отказ.
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, requestWithRemote(http.MethodGet, "/cron/rutor/parse", "127.0.0.1:4321"))
+	h.ServeHTTP(rec, requestWithRemote(http.MethodGet, "/cron/kinozal/parse", "127.0.0.1:4321"))
 	if rec.Code == http.StatusOK {
 		t.Error("без devkey локальный /cron не должен открываться")
 	}
 
 	// С верным devkey — доступ, в том числе с внешнего адреса: ключ, а не IP.
-	for _, path := range []string{"/cron/rutor/parse", "/dev/restorebucket", "/debug/memstats", "/jsondb/load"} {
+	for _, path := range []string{"/cron/kinozal/parse", "/dev/restorebucket", "/debug/memstats", "/jsondb/load"} {
 		for _, remote := range []string{"127.0.0.1:4321", "203.0.113.10:4321"} {
 			rec = httptest.NewRecorder()
 			r := requestWithRemote(http.MethodGet, path, remote)
@@ -152,12 +152,12 @@ func TestLocalSurfaceAllowsCredentialsAndExplicitFlag(t *testing.T) {
 	cfg.TrustedProxies = []string{"127.0.0.1"}
 	h = middlewareTestHandler(&Server{Config: cfg})
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, requestWithRemote(http.MethodGet, "/cron/rutor/parse", "127.0.0.1:4321"))
+	h.ServeHTTP(rec, requestWithRemote(http.MethodGet, "/cron/kinozal/parse", "127.0.0.1:4321"))
 	if rec.Code != http.StatusOK {
 		t.Errorf("allow_unauthenticated_local + loopback: %d, ожидался 200", rec.Code)
 	}
 	rec = httptest.NewRecorder()
-	r := requestWithRemote(http.MethodGet, "/cron/rutor/parse", "127.0.0.1:4321")
+	r := requestWithRemote(http.MethodGet, "/cron/kinozal/parse", "127.0.0.1:4321")
 	r.Header.Set("X-Forwarded-For", "203.0.113.10")
 	h.ServeHTTP(rec, r)
 	if rec.Code == http.StatusOK {

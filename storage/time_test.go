@@ -49,9 +49,9 @@ func TestTorrentTimeAndParseTime(t *testing.T) {
 
 func TestTorrentRecordRoundTrip(t *testing.T) {
 	rec := TorrentRecord{
-		TrackerName:  "rutor",
+		TrackerName:  "kinozal",
 		Types:        []string{"movie"},
-		URL:          "https://rutor.example/t/1",
+		URL:          "https://kinozal.example/t/1",
 		Title:        "Matrix (1999)",
 		Sid:          10,
 		Pir:          2,

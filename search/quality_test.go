@@ -15,8 +15,8 @@ func TestQualitysWithAggregatesByTitleAndYear(t *testing.T) {
 	src := newFakeSource(cfg)
 	key := "matrix:matrix"
 	bucket := map[string]storage.TorrentDetails{
-		"https://rutor.example/1": {
-			"trackerName": "rutor", "name": "Matrix", "originalname": "Matrix",
+		"https://selezen.example/1": {
+			"trackerName": "selezen", "name": "Matrix", "originalname": "Matrix",
 			"types": []string{"movie"}, "relased": 1999, "quality": 1080,
 			"languages":  []string{"rus"},
 			"createTime": "2020-01-01T00:00:00Z", "updateTime": "2026-01-02T00:00:00Z",
@@ -28,13 +28,13 @@ func TestQualitysWithAggregatesByTitleAndYear(t *testing.T) {
 			"createTime": "2019-01-01T00:00:00Z", "updateTime": "2026-01-03T00:00:00Z",
 		},
 		// Not eligible: sport.
-		"https://rutor.example/sport": {
-			"trackerName": "rutor", "name": "Matrix", "originalname": "Matrix",
+		"https://selezen.example/sport": {
+			"trackerName": "selezen", "name": "Matrix", "originalname": "Matrix",
 			"types": []string{"sport"}, "relased": 1999, "quality": 1080,
 		},
 		// Not eligible: no release year.
-		"https://rutor.example/noyear": {
-			"trackerName": "rutor", "name": "Matrix", "originalname": "Matrix",
+		"https://selezen.example/noyear": {
+			"trackerName": "selezen", "name": "Matrix", "originalname": "Matrix",
 			"types": []string{"movie"}, "relased": 0, "quality": 1080,
 		},
 		// Not eligible: tracker is disabled by config.
@@ -81,10 +81,10 @@ func TestQualitysWithFiltersByTypeAndPaginatesByFreshness(t *testing.T) {
 	cfg := app.DefaultConfig()
 	src := newFakeSource(cfg)
 	matrix := map[string]storage.TorrentDetails{
-		"u1": {"trackerName": "rutor", "name": "Matrix", "originalname": "Matrix", "types": []string{"movie"}, "relased": 1999, "quality": 1080, "updateTime": "2026-01-03T00:00:00Z"},
+		"u1": {"trackerName": "selezen", "name": "Matrix", "originalname": "Matrix", "types": []string{"movie"}, "relased": 1999, "quality": 1080, "updateTime": "2026-01-03T00:00:00Z"},
 	}
 	matrixReloaded := map[string]storage.TorrentDetails{
-		"u2": {"trackerName": "rutor", "name": "Matrix Reloaded", "originalname": "Matrix Reloaded", "types": []string{"serial"}, "relased": 2021, "quality": 2160, "updateTime": "2026-01-02T00:00:00Z"},
+		"u2": {"trackerName": "selezen", "name": "Matrix Reloaded", "originalname": "Matrix Reloaded", "types": []string{"serial"}, "relased": 2021, "quality": 2160, "updateTime": "2026-01-02T00:00:00Z"},
 	}
 	src.add("matrix:matrix", storage.TorrentInfo{UpdateTime: time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)}, matrix)
 	src.add("matrixreloaded:matrixreloaded", storage.TorrentInfo{UpdateTime: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)}, matrixReloaded)
@@ -146,7 +146,7 @@ func TestMergeDuplicateMagnetsFoldsTrackersAndKeepsHighestSeeders(t *testing.T) 
 			"languages":  []string{"rus"},
 		},
 		{
-			"trackerName": "rutor",
+			"trackerName": "megapeer",
 			"title":       "Matrix",
 			"name":        "Matrix",
 			"magnet":      "magnet:?xt=urn:btih:abcdef0123456789abcdef0123456789abcdef01&tr=http%3A%2F%2Ftracker2.example",
@@ -167,8 +167,8 @@ func TestMergeDuplicateMagnetsFoldsTrackersAndKeepsHighestSeeders(t *testing.T) 
 		t.Fatalf("len = %d, want 1 folded item (no-magnet rows skipped): %+v", len(got), got)
 	}
 	item := got[0]
-	if item["trackerName"] != "kinozal, rutor" {
-		t.Errorf("trackerName = %v, want kinozal, rutor", item["trackerName"])
+	if item["trackerName"] != "kinozal, megapeer" {
+		t.Errorf("trackerName = %v, want kinozal, megapeer", item["trackerName"])
 	}
 	if asInt(item["sid"]) != 10 || asInt(item["pir"]) != 4 {
 		t.Errorf("sid/pir = %v/%v, want 10/4", item["sid"], item["pir"])
@@ -213,7 +213,7 @@ func indexOf(s, sub string) int {
 func TestFilterTorrentResultsFiltersAndSorts(t *testing.T) {
 	items := []storage.TorrentDetails{
 		{
-			"trackerName": "rutor", "relased": 1999, "quality": 1080,
+			"trackerName": "selezen", "relased": 1999, "quality": 1080,
 			"videotype": "hdr", "voices": []string{"Дубляж"}, "seasons": []int{1, 2},
 			"sid": 5, "pir": 10, "size": 300,
 			"createTime": "2026-01-01T00:00:00Z", "updateTime": "2026-01-02T00:00:00Z",
@@ -225,7 +225,7 @@ func TestFilterTorrentResultsFiltersAndSorts(t *testing.T) {
 			"createTime": "2026-01-03T00:00:00Z", "updateTime": "2026-01-01T00:00:00Z",
 		},
 		{
-			"trackerName": "rutor", "relased": 1999, "quality": 720,
+			"trackerName": "selezen", "relased": 1999, "quality": 720,
 			"videotype": "sdr", "voices": []string{"Дубляж"}, "seasons": []any{float64(2)},
 			"sid": 1, "pir": 2, "size": 500,
 			"createTime": "2026-01-05T00:00:00Z", "updateTime": "2026-01-05T00:00:00Z",
@@ -238,13 +238,13 @@ func TestFilterTorrentResultsFiltersAndSorts(t *testing.T) {
 		wantN int
 	}{
 		{"all", storage.TorrentsParams{}, 3},
-		{"tracker", storage.TorrentsParams{Tracker: "rutor"}, 2},
+		{"tracker", storage.TorrentsParams{Tracker: "selezen"}, 2},
 		{"relased", storage.TorrentsParams{Relased: 2021}, 1},
 		{"quality", storage.TorrentsParams{Quality: 1080}, 1},
 		{"videotype", storage.TorrentsParams{VideoType: "sdr"}, 2},
 		{"voice", storage.TorrentsParams{Voice: "Дубляж"}, 2},
 		{"season", storage.TorrentsParams{Season: 2}, 2},
-		{"combined", storage.TorrentsParams{Tracker: "rutor", Quality: 720, Season: 2}, 1},
+		{"combined", storage.TorrentsParams{Tracker: "selezen", Quality: 720, Season: 2}, 1},
 	}
 	for _, c := range cases {
 		if got := filterTorrentResults(items, c.p); len(got) != c.wantN {
@@ -261,8 +261,8 @@ func TestFilterTorrentResultsFiltersAndSorts(t *testing.T) {
 		t.Errorf("sort=size order = %v/%v/%v, want 500/300/100", bySize[0]["size"], bySize[1]["size"], bySize[2]["size"])
 	}
 	byUpdate := filterTorrentResults(items, storage.TorrentsParams{Sort: "update"})
-	if asString(byUpdate[0]["trackerName"]) != "rutor" || byUpdate[0]["updateTime"] != "2026-01-05T00:00:00Z" {
-		t.Errorf("sort=update first = %+v, want newest rutor", byUpdate[0])
+	if asString(byUpdate[0]["trackerName"]) != "selezen" || byUpdate[0]["updateTime"] != "2026-01-05T00:00:00Z" {
+		t.Errorf("sort=update first = %+v, want newest selezen", byUpdate[0])
 	}
 }
 
@@ -271,19 +271,19 @@ func TestSearchWithQueryKeepsNewestURLAndSkipsKPK(t *testing.T) {
 	src := newFakeSource(cfg)
 	key := "matrix:matrix"
 	old := storage.TorrentDetails{
-		"trackerName": "rutor", "title": "Matrix (1999) 720p", "name": "Matrix", "originalname": "Matrix",
+		"trackerName": "selezen", "title": "Matrix (1999) 720p", "name": "Matrix", "originalname": "Matrix",
 		"_sn": "matrix", "_so": "matrix", "types": []string{"movie"}, "relased": 1999,
-		"url": "https://rutor.example/1", "createTime": "2026-01-01T00:00:00Z", "updateTime": "2026-01-01T00:00:00Z",
+		"url": "https://selezen.example/1", "createTime": "2026-01-01T00:00:00Z", "updateTime": "2026-01-01T00:00:00Z",
 	}
 	newer := storage.TorrentDetails{
 		"trackerName": "kinozal", "title": "Matrix (1999) 1080p", "name": "Matrix", "originalname": "Matrix",
 		"_sn": "matrix", "_so": "matrix", "types": []string{"movie"}, "relased": 1999,
-		"url": "https://rutor.example/1", "createTime": "2026-01-02T00:00:00Z", "updateTime": "2026-01-02T00:00:00Z",
+		"url": "https://selezen.example/1", "createTime": "2026-01-02T00:00:00Z", "updateTime": "2026-01-02T00:00:00Z",
 	}
 	kpk := storage.TorrentDetails{
-		"trackerName": "rutor", "title": "Matrix КПК", "name": "Matrix", "originalname": "Matrix",
+		"trackerName": "selezen", "title": "Matrix КПК", "name": "Matrix", "originalname": "Matrix",
 		"_sn": "matrix", "_so": "matrix", "types": []string{"movie"}, "relased": 1999,
-		"url": "https://rutor.example/kpk", "createTime": "2026-01-03T00:00:00Z", "updateTime": "2026-01-03T00:00:00Z",
+		"url": "https://selezen.example/kpk", "createTime": "2026-01-03T00:00:00Z", "updateTime": "2026-01-03T00:00:00Z",
 	}
 	src.add(key, storage.TorrentInfo{UpdateTime: time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)}, map[string]storage.TorrentDetails{
 		"old": old, "new": newer, "kpk": kpk,

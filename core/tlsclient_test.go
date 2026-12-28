@@ -25,12 +25,12 @@ func TestSamePage(t *testing.T) {
 		{"identical", "https://rutracker.org/forum/viewforum.php?f=2090", "https://rutracker.org/forum/viewforum.php?f=2090", true},
 		{"trailing slash", "https://bitru.org/browse/", "https://bitru.org/browse", true},
 		{"host case", "https://RuTracker.org/forum/index.php", "https://rutracker.org/forum/index.php", true},
-		{"fragment ignored", "https://rutor.is/browse/0#top", "https://rutor.is/browse/0", true},
+		{"fragment ignored", "https://kinozal.guru/browse/0#top", "https://kinozal.guru/browse/0", true},
 		// The case this exists for: rutracker bounces a cold profile to the
 		// forum index, which has no topic rows at all.
 		{"bounced to index", "https://rutracker.org/forum/index.php", "https://rutracker.org/forum/viewforum.php?f=2090", false},
 		{"different query", "https://rutracker.org/forum/viewforum.php?f=1", "https://rutracker.org/forum/viewforum.php?f=2090", false},
-		{"different host", "https://mirror.rutor.is/browse/0", "https://rutor.is/browse/0", false},
+		{"different host", "https://mirror.kinozal.guru/browse/0", "https://kinozal.guru/browse/0", false},
 		// No final URL reported (older library): keep the body rather than
 		// throwing away a good response.
 		{"unknown final url", "", "https://rutracker.org/forum/viewforum.php?f=2090", true},

@@ -21,7 +21,7 @@ func TestMarshalYAMLRoundTripsAllExtendedFields(t *testing.T) {
 	cfg.TimeStatsUpdate = 42
 	cfg.SyncSport = false
 	cfg.SyncSpidr = false
-	cfg.SyncTrackers = []string{"Rutor", "Kinozal"}
+	cfg.SyncTrackers = []string{"Korsars", "Kinozal"}
 	cfg.DisableTrackers = []string{"Mazepa"}
 	cfg.Postgres.MaxConns = 27
 	cfg.P2P.Enable = true
@@ -39,7 +39,7 @@ func TestMarshalYAMLRoundTripsAllExtendedFields(t *testing.T) {
 	}
 	cfg.Torznab = TorznabSettings{Enable: false, EnrichTitles: false}
 	cfg.LiveSearch = LiveSearchSettings{
-		Enable: true, TimeoutMs: 4321, CacheSeconds: 123, Trackers: []string{"rutor", "kinozal"},
+		Enable: true, TimeoutMs: 4321, CacheSeconds: 123, Trackers: []string{"korsars", "kinozal"},
 	}
 	cfg.FlareSolverr = FlareSolverrSettings{
 		Enable: false, URL: "http://solver.internal:8191/v1", MaxTimeout: 55000, MaxConcurrentSolves: 3,
@@ -49,16 +49,16 @@ func TestMarshalYAMLRoundTripsAllExtendedFields(t *testing.T) {
 		GitHubToken: "ghp_test_token", Docker: false, Auto: true,
 	}
 	cfg.Auth = AuthSettings{Enable: false, Login: "root", PasswordHash: "$2a$10$hash"}
-	cfg.Rutor.UseProxy = true
-	cfg.Rutor.InsecureSkipVerify = true
-	cfg.Rutor.FetchMode = "flaresolverr"
-	cfg.Rutor.UserAgent = "custom-ua"
-	cfg.Rutor.Log = true
-	cfg.Rutor.ParseDelay = 1234
-	cfg.Rutor.Login.U = "rutor-user"
-	cfg.Rutor.Login.P = "rutor-pass"
+	cfg.Korsars.UseProxy = true
+	cfg.Korsars.InsecureSkipVerify = true
+	cfg.Korsars.FetchMode = "flaresolverr"
+	cfg.Korsars.UserAgent = "custom-ua"
+	cfg.Korsars.Log = true
+	cfg.Korsars.ParseDelay = 1234
+	cfg.Korsars.Login.U = "korsars-user"
+	cfg.Korsars.Login.P = "korsars-pass"
 	cfg.GlobalProxy = []ProxySettings{{
-		Pattern: `rutor\.is`, UseAuth: true, BypassOnLocal: true,
+		Pattern: `korsars\.is`, UseAuth: true, BypassOnLocal: true,
 		Username: "proxy-user", Password: "proxy-pass",
 		List: []string{"socks5://127.0.0.1:9050"},
 	}}
@@ -109,10 +109,10 @@ func TestMarshalYAMLRoundTripsAllExtendedFields(t *testing.T) {
 		t.Errorf("Auth = %+v, want %+v", back.Auth, cfg.Auth)
 	}
 	// reqMinute намеренно не пишется в init.yaml (устаревший ключ).
-	wantRutor := cfg.Rutor
-	wantRutor.ReqMinute = back.Rutor.ReqMinute
-	if back.Rutor != wantRutor {
-		t.Errorf("Rutor = %+v, want %+v", back.Rutor, wantRutor)
+	wantKorsars := cfg.Korsars
+	wantKorsars.ReqMinute = back.Korsars.ReqMinute
+	if back.Korsars != wantKorsars {
+		t.Errorf("Korsars = %+v, want %+v", back.Korsars, wantKorsars)
 	}
 	if !reflect.DeepEqual(back.GlobalProxy, cfg.GlobalProxy) {
 		t.Errorf("GlobalProxy = %+v, want %+v", back.GlobalProxy, cfg.GlobalProxy)
@@ -139,10 +139,10 @@ func TestCloneConfigDeepCopiesSlices(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.TrustedProxies = []string{"127.0.0.1"}
 	cfg.AllowedOrigins = []string{"https://a.example"}
-	cfg.SyncTrackers = []string{"Rutor"}
+	cfg.SyncTrackers = []string{"Korsars"}
 	cfg.DisableTrackers = []string{"Mazepa"}
 	cfg.TSURI = []string{"http://ts.example:8090"}
-	cfg.LiveSearch.Trackers = []string{"rutor"}
+	cfg.LiveSearch.Trackers = []string{"korsars"}
 	cfg.P2P.Federation.BootstrapPeers = []string{"peer"}
 	cfg.GlobalProxy = []ProxySettings{{Pattern: "x", List: []string{"socks5://127.0.0.1:9050"}}}
 	cfg.FlareSolverrGo.Headless = &headless
@@ -159,8 +159,8 @@ func TestCloneConfigDeepCopiesSlices(t *testing.T) {
 	*clone.FlareSolverrGo.Headless = false
 
 	if cfg.TrustedProxies[0] != "127.0.0.1" || cfg.AllowedOrigins[0] != "https://a.example" ||
-		cfg.SyncTrackers[0] != "Rutor" || cfg.DisableTrackers[0] != "Mazepa" ||
-		cfg.TSURI[0] != "http://ts.example:8090" || cfg.LiveSearch.Trackers[0] != "rutor" ||
+		cfg.SyncTrackers[0] != "Korsars" || cfg.DisableTrackers[0] != "Mazepa" ||
+		cfg.TSURI[0] != "http://ts.example:8090" || cfg.LiveSearch.Trackers[0] != "korsars" ||
 		cfg.P2P.Federation.BootstrapPeers[0] != "peer" ||
 		cfg.GlobalProxy[0].List[0] != "socks5://127.0.0.1:9050" ||
 		!*cfg.FlareSolverrGo.Headless {

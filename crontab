@@ -13,10 +13,6 @@
 50   */4 *   *   *    curl -s "http://127.0.0.1:9117/cron/korsars/UpdateTasksParse"
 */5  *   *   *   *    curl -s "http://127.0.0.1:9117/cron/korsars/ParseAllTask"
 
-*/15 *   *   *   *    curl -s "http://127.0.0.1:9117/cron/rutor/parse"
-15   */4 *   *   *    curl -s "http://127.0.0.1:9117/cron/rutor/UpdateTasksParse"
-*/5  *   *   *   *    curl -s "http://127.0.0.1:9117/cron/rutor/ParseAllTask"
-
 */15 *   *   *   *    curl -s "http://127.0.0.1:9117/cron/megapeer/parse"
 *    */8 *   *   *    curl -s "http://127.0.0.1:9117/cron/megapeer/parse?maxpage=10"
 

@@ -1,6 +1,6 @@
 # JacOrange
 
-A multi-tracker torrent aggregator in a single Go binary. 27 parsers cover 26
+A multi-tracker torrent aggregator in a single Go binary. 26 parsers cover 25
 trackers — mostly Russian and Ukrainian, plus one English-language anime release
 group — feeding one database behind search, sync and stats APIs, with
 a Jackett-compatible endpoint for clients that expect one.
@@ -77,8 +77,8 @@ go build -o ./Dist/jacorange ./cmd
 # Health check
 curl http://127.0.0.1:9117/health
 
-# Parse first page of rutor
-curl http://127.0.0.1:9117/cron/rutor/parse
+# Parse first page of kinozal
+curl http://127.0.0.1:9117/cron/kinozal/parse
 
 # Search
 curl "http://127.0.0.1:9117/api/v1.0/torrents?search=Interstellar"
@@ -386,7 +386,7 @@ livesearch:
   enable: true                 # false (default) = the index is the only answer, as before
   timeout_ms: 8000             # sync wait budget for Torznab/Prowlarr, ms; background up to 2×
   cache_seconds: 600           # window between background refreshes of one query; 0 disables the memo
-  trackers: ["rutracker", "rutor", "kinozal", "nnmclub"]   # empty = all that support it
+  trackers: ["rutracker", "kinozal", "nnmclub"]   # empty = all that support it
 ```
 
 How it behaves:
@@ -427,7 +427,7 @@ How it behaves:
    | kinozal | the daily view cap answering (`раздач в сутки`) | 30 min, then one probe |
    | nnmclub | HTTP 503/429 on a `.torrent` download | 5 min |
    | nnmclub | the sweep's rate-limit page (session throttle) | while the sweep holds it |
-   | rutor, rutracker | HTTP 429/503 on the search/topic page | 5 min |
+   | rutracker | HTTP 429/503 on the search/topic page | 5 min |
 
    While a window is open the tracker is not contacted at all and the lookup
    reports `waits: <tracker>: waiting for … to lift — next attempt after 12:40
@@ -457,7 +457,7 @@ Per-tracker budget: the search page is one request, and up to
 `liveSearchRows` (4–12) results are stored per lookup — the rest the sweep will
 pick up.
 
-`GET /cron/quicksearch?tracker=rutor&query=Микки 17` runs one tracker's lookup
+`GET /cron/quicksearch?tracker=kinozal&query=Микки 17` runs one tracker's lookup
 directly and reports how many rows it added, which is the way to check a parser
 without a client.
 
@@ -501,7 +501,6 @@ era, before the native analyzer; `tsuri` still defaults to
 ```yaml
 syncapi: "http://other-instance:9117"   # URL of remote JacOrange to sync from
 synctrackers:                           # Sync only these trackers (empty = all)
-  - "Rutor"
   - "Kinozal"
 disable_trackers:                       # Never sync these trackers
   - "Mazepa"
@@ -536,7 +535,6 @@ Kinozal:
 
 | Tracker | Default Host |
 |---------|-------------|
-| Rutor | `https://rutor.is` |
 | Megapeer | `https://megapeer.vip` |
 | TorrentBy | `https://torrent.by` |
 | Kinozal | `https://kinozal.guru` |
@@ -610,19 +608,19 @@ Multi-category parsers also include `"by_category": [...]`.
 
 ### Parsing Strategies
 
-There are five distinct parsing strategies across the 27 parsers:
+There are five distinct parsing strategies across the 26 parsers:
 
 #### 1. Single-page (`page=N`)
 
 Parse exactly one page. Default is page 0 (most recent) for most trackers; Bitru defaults to page 1.
 
-**Trackers:** Rutor, Selezen, Bitru, Kinozal, NNMClub, RuTracker, RuTracker.RU, UzTracker, TorrentBy, Toloka, Korsars, Ultradox, Anibelka
+**Trackers:** Selezen, Bitru, Kinozal, NNMClub, RuTracker, RuTracker.RU, UzTracker, TorrentBy, Toloka, Korsars, Ultradox, Anibelka
 
-> Note: Rutor, Bitru, Kinozal, NNMClub, RuTracker, TorrentBy, Toloka also support task-based parsing (see §4 below). The `parse?page=N` endpoint is available as a single-page fallback.
+> Note: Bitru, Kinozal, NNMClub, RuTracker, TorrentBy, Toloka also support task-based parsing (see §4 below). The `parse?page=N` endpoint is available as a single-page fallback.
 
 ```bash
 # Parse the latest page (default)
-curl "http://127.0.0.1:9117/cron/rutor/parse"
+curl "http://127.0.0.1:9117/cron/kinozal/parse"
 
 # Parse a specific page
 curl "http://127.0.0.1:9117/cron/kinozal/parse?page=3"
@@ -674,7 +672,7 @@ For large trackers with hundreds of category pages. Works in three steps:
 2. **Parse all** discovered tasks (can be interrupted and resumed)
 3. **Parse latest** — shortcut to parse only the most recent N pages
 
-**Trackers:** Rutor, Selezen, Bitru, Kinozal, NNMClub, RuTracker, TorrentBy, Toloka, Korsars, Ultradox, Anibelka
+**Trackers:** Selezen, Bitru, Kinozal, NNMClub, RuTracker, TorrentBy, Toloka, Korsars, Ultradox, Anibelka
 
 ```bash
 # Step 1: Discover all pages and build task list (run once or periodically)
@@ -724,19 +722,6 @@ curl "http://127.0.0.1:9117/cron/anifilm/parse?fullparse=true"
 ---
 
 ### Per-Tracker Parse Reference
-
-#### Rutor
-```
-GET /cron/rutor/parse
-  page=N   (default 0) — parse page N across all 11 categories
-
-GET /cron/rutor/updatetasksparse      — discover all pages per category
-GET /cron/rutor/parsealltask          — parse all discovered tasks
-GET /cron/rutor/parselatest
-  pages=N   (default 5) — parse latest N pages per category
-```
-Parses all 11 categories: movies, music, serials, documentaries, cartoons, anime, sport, Ukrainian content.
-Without parameters `parse` fetches one page (page 0) from all categories simultaneously.
 
 #### Megapeer
 ```
@@ -1173,11 +1158,11 @@ indexer use `/api/v1/indexer/1/newznab` instead.
 
 How much of each ParseAll sweep is still owed, read off the cycle checkpoints
 and task maps on disk — so unlike `/health/background-jobs` it survives a
-restart and answers even when nothing is running. `?tracker=rutor` narrows it.
+restart and answers even when nothing is running. `?tracker=kinozal` narrows it.
 
 ```json
 {"ok":true,"trackers":[{
-  "tracker":"rutor","cycleId":"20261113T142432-523c",
+  "tracker":"kinozal","cycleId":"20261113T142432-523c",
   "startedAt":"2026-11-13T14:24:32Z","mapCount":3990,
   "pages":3990,"done":1,"pending":3989,"percent":0
 }]}
@@ -1261,8 +1246,8 @@ curl "http://127.0.0.1:9117/stats/trackers?newtoday=1&limit=50"
 Stats for a specific tracker.
 
 ```bash
-curl "http://127.0.0.1:9117/stats/trackers/Rutor"
-curl "http://127.0.0.1:9117/stats/trackers/Rutor?newtoday=1"
+curl "http://127.0.0.1:9117/stats/trackers/Kinozal"
+curl "http://127.0.0.1:9117/stats/trackers/Kinozal?newtoday=1"
 ```
 
 ### `GET /stats/trackers/{trackerName}/new`
@@ -1402,7 +1387,7 @@ Enabled with `opensync_v1: true`.
 | `take` | `limit` | No | Batch size (default 2000) |
 
 ```bash
-curl "http://127.0.0.1:9117/sync/torrents?time=0&trackerName=Rutor"
+curl "http://127.0.0.1:9117/sync/torrents?time=0&trackerName=Kinozal"
 ```
 
 Response: flat array of `{ "key": "name:originalname", "value": {...} }`
@@ -1635,7 +1620,7 @@ markup expectations are wrong" without running a parse.
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `tracker` | — | Required: `megapeer`, `bitru`, `rutor` or `torrentby` |
+| `tracker` | — | Required: `megapeer`, `bitru` or `torrentby` |
 | `nocookie` | `false` | Send no cookie, to see whether the IP itself is blocked |
 | `ua` | Chrome 146 | Override the User-Agent |
 
@@ -1891,7 +1876,6 @@ Typical external crontab (`/etc/cron.d/jacorange` or `Data/crontab`):
 
 ```cron
 # Lightweight daily update — latest pages only
-0  6 * * *  root  curl -s "http://127.0.0.1:9117/cron/rutor/parselatest?pages=3" >/dev/null
 5  6 * * *  root  curl -s "http://127.0.0.1:9117/cron/kinozal/parselatest?pages=3" >/dev/null
 10 6 * * *  root  curl -s "http://127.0.0.1:9117/cron/rutracker/parselatest?pages=3" >/dev/null
 15 6 * * *  root  curl -s "http://127.0.0.1:9117/cron/nnmclub/parselatest?pages=3" >/dev/null
@@ -2019,7 +2003,7 @@ run; a sweep in flight reports nothing, and a parser answering
 
 ```json
 {"jobs":[{
-  "id": "rutor:parsealltask", "tracker": "rutor", "job": "parsealltask",
+  "id": "kinozal:parsealltask", "tracker": "kinozal", "job": "parsealltask",
   "startedAtUtc": "2026-11-13T13:14:22Z", "elapsedSeconds": 40,
   "pagesCompleted": 17, "pagesTotal": 3990, "percent": 0,
   "idleSeconds": 2, "stallsAtUtc": "2026-11-13T13:59:53Z",

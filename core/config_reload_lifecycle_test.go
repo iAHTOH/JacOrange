@@ -68,7 +68,7 @@ func TestFetcherUpdateConfigResetsTLSCacheOnTrackerProxyChange(t *testing.T) {
 	tlsClientMu.RUnlock()
 
 	next := cfg
-	next.Rutor.UseProxy = true
+	next.Selezen.UseProxy = true
 	f.UpdateConfig(next)
 
 	tlsClientMu.RLock()

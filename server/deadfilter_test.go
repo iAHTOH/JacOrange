@@ -148,7 +148,7 @@ func TestHandleTorrentsDeadRowEmptyTriggersLiveSearch(t *testing.T) {
 			Enable: true, TimeoutMs: 2000, CacheSeconds: 600,
 		}},
 		DB: db,
-		liveOverride: map[string]quickSearcher{"rutor": &hookQuick{
+		liveOverride: map[string]quickSearcher{"kinozal": &hookQuick{
 			onCall: func() { refreshed.Store(true) },
 		}},
 	}

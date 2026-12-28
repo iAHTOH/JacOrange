@@ -9,8 +9,8 @@ import (
 
 func TestParserRegistryIsComplete(t *testing.T) {
 	defs := app.ParserDefs()
-	if len(defs) != 27 {
-		t.Fatalf("app.ParserDefs has %d entries, want 27 parsers", len(defs))
+	if len(defs) != 26 {
+		t.Fatalf("app.ParserDefs has %d entries, want 26 parsers", len(defs))
 	}
 	seenNames := map[string]bool{}
 	seenSections := map[string]bool{}

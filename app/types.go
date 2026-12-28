@@ -545,7 +545,6 @@ type Config struct {
 	FlareSolverrGo  FlareSolverrGoConfig `json:"flaresolverr_go"` // Deprecated: embedded browser settings, ignored
 	Update          UpdateSettings       `json:"update"`          // Self-update (OTA) from GitHub releases
 	Auth            AuthSettings         `json:"auth"`            // Единственная учётная запись: администратор панели
-	Rutor           TrackerSettings      `json:"Rutor"`
 	Megapeer        TrackerSettings      `json:"Megapeer"`
 	TorrentBy       TrackerSettings      `json:"TorrentBy"`
 	Kinozal         TrackerSettings      `json:"Kinozal"`

@@ -25,7 +25,7 @@ func TestAdminConfigSaveRoundTripsExtendedFields(t *testing.T) {
 	cfg.P2P.ExternalAddr = "198.51.100.7:6890"
 	cfg.P2P.Federation.Enable = true
 	cfg.P2P.Federation.BootstrapPeers = []string{"peer-a", "peer-b"}
-	cfg.LiveSearch.Trackers = []string{"rutor"}
+	cfg.LiveSearch.Trackers = []string{"kinozal"}
 	cfg.GlobalProxy = []app.ProxySettings{{
 		Pattern: `\.example`,
 		UseAuth: true, Username: "u", Password: "p",
@@ -117,7 +117,7 @@ func TestAdminConfigSavePartialPreservesAndIsolation(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	s.handleAdminConfigSave(rec, localReq(http.MethodPost, "/admin/config", strings.NewReader(`{"Rutor":{"parseDelay":4321}}`)))
+	s.handleAdminConfigSave(rec, localReq(http.MethodPost, "/admin/config", strings.NewReader(`{"Selezen":{"parseDelay":4321}}`)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST: %d %s", rec.Code, rec.Body.String())
 	}
@@ -125,8 +125,8 @@ func TestAdminConfigSavePartialPreservesAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reloaded.Rutor.ParseDelay != 4321 {
-		t.Errorf("Rutor.ParseDelay = %d, want 4321", reloaded.Rutor.ParseDelay)
+	if reloaded.Selezen.ParseDelay != 4321 {
+		t.Errorf("Selezen.ParseDelay = %d, want 4321", reloaded.Selezen.ParseDelay)
 	}
 	if len(reloaded.TrustedProxies) != 1 || reloaded.TrustedProxies[0] != "127.0.0.1" ||
 		len(reloaded.P2P.Federation.BootstrapPeers) != 1 ||

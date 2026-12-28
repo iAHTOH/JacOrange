@@ -23,7 +23,7 @@ import (
 // # The count is derived from the files, not from the parsers
 //
 // Each parser keeps its task map in its own shape — a flat list (selezen), a
-// map of category to pages (rutor), a nested map (kinozal) — so there is no
+// map of category to pages, a nested map (kinozal) — so there is no
 // shared accessor to ask. What they do share is the storage format:
 // core.CycleFields is embedded with no JSON tag, so encoding/json inlines
 // `parseAllCycleId` into every page object whatever the surrounding shape is.

@@ -65,7 +65,7 @@ func TestRateGateExpires(t *testing.T) {
 	if g.InForce() {
 		t.Fatal("an expired window is still in force")
 	}
-	if err := g.Err("rutor"); err != nil {
+	if err := g.Err("kinozal"); err != nil {
 		t.Errorf("an expired window still blocks: %v", err)
 	}
 	if again := g.Block(time.Minute, "second day"); !again {

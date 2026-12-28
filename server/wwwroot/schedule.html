@@ -481,7 +481,7 @@
       el.add.addEventListener('click', function () {
         state.entries.push({
           kind: 'job', spec: '*/15 * * * *',
-          url: window.location.origin + '/cron/rutor/parse',
+          url: window.location.origin + '/cron/rutracker/parse',
           flags: '-s', disabled: true
         });
         render();

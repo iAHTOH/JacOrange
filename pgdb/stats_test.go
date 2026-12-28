@@ -16,7 +16,7 @@ func TestStorageStats(t *testing.T) {
 	key, bucket := sampleTorrents()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	bucket["https://tracker.example/2"] = map[string]any{
-		"trackerName":  "rutor",
+		"trackerName":  "kinozal",
 		"url":          "https://tracker.example/2",
 		"title":        "Матрица (1999) HDRip",
 		"name":         "Матрица",
@@ -102,8 +102,8 @@ func TestStatsByTracker(t *testing.T) {
 			"magnet":     "   ",
 			"createTime": now, "updateTime": now, "types": []string{"serial"},
 		},
-		"https://rutor.example/3": {
-			"trackerName": "rutor", "url": "https://rutor.example/3",
+		"https://kinozal.example/3": {
+			"trackerName": "kinozal", "url": "https://kinozal.example/3",
 			"title": "Альфа 3 серия", "name": "Альфа", "originalname": "Alpha",
 			"magnet":     "magnet:?xt=urn:btih:3333333333333333333333333333333333333333",
 			"createTime": now, "updateTime": now, "types": []string{"serial"},

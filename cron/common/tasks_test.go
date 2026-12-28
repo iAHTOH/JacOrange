@@ -14,7 +14,7 @@ type testTask struct {
 
 func TestTaskFileRoundTripAndMissingFile(t *testing.T) {
 	dir := t.TempDir()
-	got, err := LoadTasks[map[string][]testTask](dir, "rutor")
+	got, err := LoadTasks[map[string][]testTask](dir, "kinozal")
 	if err != nil {
 		t.Fatalf("LoadTasks missing: %v", err)
 	}
@@ -23,13 +23,13 @@ func TestTaskFileRoundTripAndMissingFile(t *testing.T) {
 	}
 
 	in := map[string][]testTask{"1": {{Page: 0, When: "today"}}}
-	if err := SaveTasks(dir, "rutor", in); err != nil {
+	if err := SaveTasks(dir, "kinozal", in); err != nil {
 		t.Fatalf("SaveTasks: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "temp", "rutor_taskParse.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "temp", "kinozal_taskParse.json")); err != nil {
 		t.Fatalf("task file not at expected path: %v", err)
 	}
-	back, err := LoadTasks[map[string][]testTask](dir, "rutor")
+	back, err := LoadTasks[map[string][]testTask](dir, "kinozal")
 	if err != nil {
 		t.Fatalf("LoadTasks: %v", err)
 	}

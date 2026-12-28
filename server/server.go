@@ -40,7 +40,6 @@ import (
 	"jacorange/cron/megapeer"
 	"jacorange/cron/nnmclub"
 	"jacorange/cron/rudub"
-	"jacorange/cron/rutor"
 	"jacorange/cron/rutracker"
 	"jacorange/cron/rutrackerru"
 	"jacorange/cron/selezen"
@@ -114,7 +113,6 @@ type Server struct {
 	AnifilmParser       *anifilm.Parser
 	BitruParser         *bitru.Parser
 	BitruAPIParser      *bitruapi.Parser
-	RutorParser         *rutor.Parser
 	MegapeerParser      *megapeer.Parser
 	TorrentByParser     *torrentby.Parser
 	NNMClubParser       *nnmclub.Parser
@@ -559,7 +557,7 @@ func (s *Server) handleConf(w http.ResponseWriter, r *http.Request) {
 
 // jackettPathRe captures the indexer segment, which is a tracker filter.
 // It used to be `[^/]+` — matched and then never read, so
-// /indexers/rutor/results answered with every tracker while looking like
+// /indexers/kinozal/results answered with every tracker while looking like
 // it had filtered. The README's own example URL uses that segment.
 var jackettPathRe = regexp.MustCompile(`(?i)^/api/v2\.0/indexers/([^/]+)/results$`)
 
@@ -956,67 +954,6 @@ func (s *Server) handleCronBitruAPIParseFromDate(w http.ResponseWriter, r *http.
 		"failed":  res.Failed,
 		"text":    fmt.Sprintf("fetched=%d +%d ~%d =%d failed=%d", res.Fetched, res.Added, res.Updated, res.Skipped, res.Failed),
 	})
-}
-
-func (s *Server) handleCronRutorParse(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	res, err := s.RutorParser.Parse(cronCtx(r), parseOptionalInt(r.URL.Query(), "page", 0))
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "status": cronErrorStatus(err, res.Status)})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":      res.Status,
-		"fetched":     res.Fetched,
-		"added":       res.Added,
-		"updated":     res.Updated,
-		"skipped":     res.Skipped,
-		"failed":      res.Failed,
-		"by_category": res.PerCategory,
-		"text":        fmt.Sprintf("fetched=%d +%d ~%d =%d failed=%d", res.Fetched, res.Added, res.Updated, res.Skipped, res.Failed),
-	})
-}
-
-func (s *Server) handleCronRutorUpdateTasksParse(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	res, err := s.RutorParser.UpdateTasksParse(cronCtx(r))
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "status": cronErrorStatus(err, "")})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "tasks": res})
-}
-
-func (s *Server) handleCronRutorParseAllTask(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	text, err := s.RutorParser.ParseAllTask(cronCtx(r), parseBool(r.URL.Query().Get("force")))
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "status": cronErrorStatus(err, "")})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": text})
-}
-
-func (s *Server) handleCronRutorParseLatest(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	text, err := s.RutorParser.ParseLatest(cronCtx(r), parseOptionalInt(r.URL.Query(), "pages", 5))
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "status": cronErrorStatus(err, "")})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": text})
 }
 
 func (s *Server) handleCronMegapeerParse(w http.ResponseWriter, r *http.Request) {

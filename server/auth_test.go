@@ -83,7 +83,7 @@ func TestAuthPathClassification(t *testing.T) {
 		"/api/v1/indexer", "/api/v1/search",
 		"/health", "/health/background-jobs", "/version", "/lastupdatedb",
 		"/login", "/logout", "/assets/app.css", "/img/favicon.svg", "/manifest.json",
-		"/sync/conf", "/sync/fdb", "/cron/rutor/parse",
+		"/sync/conf", "/sync/fdb", "/cron/kinozal/parse",
 	}
 	for _, p := range public {
 		if !authPublicPath(p) {

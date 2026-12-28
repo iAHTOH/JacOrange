@@ -33,7 +33,7 @@ func TestCronRunLifecycleTiedToServerContextAndWaitGroup(t *testing.T) {
 	}))
 
 	reqCtx, disconnect := context.WithCancel(context.Background())
-	req := httptest.NewRequest(http.MethodGet, "/cron/rutor/parse", nil).WithContext(reqCtx)
+	req := httptest.NewRequest(http.MethodGet, "/cron/kinozal/parse", nil).WithContext(reqCtx)
 	go h.ServeHTTP(httptest.NewRecorder(), req)
 	defer disconnect()
 

@@ -17,7 +17,7 @@ import (
 // ---------------------------------------------------------------- indexer filter
 
 // The Jackett JSON endpoint matched the indexer segment with a regex and then
-// never read it, so /indexers/rutor/results answered with every tracker while
+// never read it, so /indexers/selezen/results answered with every tracker while
 // looking like it had filtered — and the README's own example URL uses that
 // segment. Fixed alongside the Torznab endpoint, which never had the bug.
 func TestJackettJSONHonoursTheIndexerSegment(t *testing.T) {
@@ -38,19 +38,19 @@ func TestJackettJSONHonoursTheIndexerSegment(t *testing.T) {
 	// Torznab endpoint shipped the same bug and only a live run caught it.
 	// Both rows go into one call: they share a name, so KeyDb maps them to the
 	// same bucket and a second SaveBucket would replace the first.
-	seedSearchable(t, s, "theindexertest", "rutor", "kinozal")
+	seedSearchable(t, s, "theindexertest", "selezen", "kinozal")
 
 	const q = "?q=theindexertest"
 	all := ask("/api/v2.0/indexers/all/results" + q)
 	if n := countJackettResults(t, all); n != 2 {
 		t.Fatalf("aggregate request returned %d results, want 2: %s", n, truncate(all, 300))
 	}
-	one := ask("/api/v2.0/indexers/rutor/results" + q)
+	one := ask("/api/v2.0/indexers/selezen/results" + q)
 	if n := countJackettResults(t, one); n != 1 {
-		t.Errorf("/indexers/rutor/results returned %d results, want 1 — the segment is no filter", n)
+		t.Errorf("/indexers/selezen/results returned %d results, want 1 — the segment is no filter", n)
 	}
 	if strings.Contains(one, "kinozal") {
-		t.Errorf("the rutor request carried a kinozal row:\n%s", truncate(one, 300))
+		t.Errorf("the selezen request carried a kinozal row:\n%s", truncate(one, 300))
 	}
 	if n := countJackettResults(t, ask("/api/v2.0/indexers/nnmclub/results"+q)); n != 0 {
 		t.Errorf("a tracker with no rows returned %d results", n)
@@ -59,11 +59,11 @@ func TestJackettJSONHonoursTheIndexerSegment(t *testing.T) {
 	// The filter itself, on records: an aggregate name must not be read as a
 	// tracker, and a real one must exclude the others.
 	items := []storage.TorrentDetails{
-		{"trackerName": "rutor", "title": "a"},
+		{"trackerName": "selezen", "title": "a"},
 		{"trackerName": "kinozal", "title": "b"},
 	}
-	if got := filterByTracker(items, "rutor"); len(got) != 1 {
-		t.Errorf("filterByTracker(rutor) = %d rows, want 1", len(got))
+	if got := filterByTracker(items, "selezen"); len(got) != 1 {
+		t.Errorf("filterByTracker(selezen) = %d rows, want 1", len(got))
 	}
 	for _, name := range []string{"all", "jacorange", "jacred", "status"} {
 		if !aggregateIndexerNames[name] {
@@ -252,11 +252,11 @@ func TestParseAllStatusReadsTheCheckpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	cycle := core.NewParseAllCycle("fp", 3)
-	if err := core.SaveParseAllCycle(core.ParseAllCyclePath(s.dataDir(), "rutor"), cycle); err != nil {
+	if err := core.SaveParseAllCycle(core.ParseAllCyclePath(s.dataDir(), "selezen"), cycle); err != nil {
 		t.Fatal(err)
 	}
 	body := `{"1":[{"page":0,"parseAllCycleId":"` + cycle.CycleID + `"},{"page":1},{"page":2}]}`
-	if err := os.WriteFile(filepath.Join(dir, "rutor_taskParse.json"), []byte(body), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "selezen_taskParse.json"), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -275,7 +275,7 @@ func TestParseAllStatusReadsTheCheckpoints(t *testing.T) {
 		t.Fatalf("want one tracker, got %d: %s", len(out.Trackers), w.Body.String())
 	}
 	got := out.Trackers[0]
-	if got.Tracker != "rutor" || got.Pages != 3 || got.Done != 1 || got.Pending != 2 {
+	if got.Tracker != "selezen" || got.Pages != 3 || got.Done != 1 || got.Pending != 2 {
 		t.Errorf("status = %+v", got)
 	}
 	if got.CycleID != cycle.CycleID {
@@ -290,12 +290,12 @@ func TestParseAllStatusReadsTheCheckpoints(t *testing.T) {
 // recording it would put a row in the run store that no page reads — and a
 // typo'd tracker name would do the same.
 func TestOnlyRealTrackersAreRecorded(t *testing.T) {
-	for _, name := range []string{"rutor", "rutracker", "bitruapi"} {
+	for _, name := range []string{"selezen", "rutracker", "bitruapi"} {
 		if !isKnownTracker(name) {
 			t.Errorf("%q should be a known tracker", name)
 		}
 	}
-	for _, name := range []string{"maintenance", "rutorr", "", "cloudflare"} {
+	for _, name := range []string{"maintenance", "selezenr", "", "cloudflare"} {
 		if isKnownTracker(name) {
 			t.Errorf("%q should not be a known tracker", name)
 		}

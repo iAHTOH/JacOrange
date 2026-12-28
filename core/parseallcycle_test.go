@@ -231,7 +231,7 @@ func TestFingerprintIsOrderIndependent(t *testing.T) {
 }
 
 func TestCyclePath(t *testing.T) {
-	if got := ParseAllCyclePath("Data", "rutor"); got != filepath.Join("Data", "temp", "rutor_parseAllCycle.json") {
+	if got := ParseAllCyclePath("Data", "kinozal"); got != filepath.Join("Data", "temp", "kinozal_parseAllCycle.json") {
 		t.Errorf("path = %q", got)
 	}
 }

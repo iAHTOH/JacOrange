@@ -39,7 +39,7 @@ func TestCronContextIsNotTheRequestContext(t *testing.T) {
 	defer cancelRun()
 
 	reqCtx, disconnect := context.WithCancel(context.Background())
-	r := httptest.NewRequest(http.MethodGet, "/cron/rutor/parsealltask", nil).WithContext(reqCtx)
+	r := httptest.NewRequest(http.MethodGet, "/cron/kinozal/parsealltask", nil).WithContext(reqCtx)
 	r = withCronRunCtx(r, runCtx)
 
 	got := cronCtx(r)
@@ -59,7 +59,7 @@ func TestCronContextIsNotTheRequestContext(t *testing.T) {
 // Without a registered job the handlers must behave exactly as they did before:
 // a live context that nothing cancels.
 func TestCronContextFallsBackToBackground(t *testing.T) {
-	r := httptest.NewRequest(http.MethodGet, "/cron/rutor/parse", nil)
+	r := httptest.NewRequest(http.MethodGet, "/cron/kinozal/parse", nil)
 	if ctx := cronCtx(r); ctx == nil || ctx.Err() != nil {
 		t.Errorf("cronCtx with no job = %v", ctx)
 	}
@@ -107,7 +107,7 @@ func TestBackgroundJobsEndpointShowsARunningSweep(t *testing.T) {
 		}
 	}
 	// An op with no stall watchdog must not advertise a stall time.
-	plain := core.StartJob("rutor", "parse", func() {}, core.JobLimits{})
+	plain := core.StartJob("kinozal", "parse", func() {}, core.JobLimits{})
 	defer plain.Finish()
 	w2 := httptest.NewRecorder()
 	s.handleHealthBackgroundJobs(w2, httptest.NewRequest(http.MethodGet, "/health/background-jobs", nil))
@@ -115,7 +115,7 @@ func TestBackgroundJobsEndpointShowsARunningSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, j := range body.Jobs {
-		if j["tracker"] == "rutor" {
+		if j["tracker"] == "kinozal" {
 			if _, ok := j["stallsAtUtc"]; ok {
 				t.Errorf("an unguarded op advertises a stall deadline: %v", j)
 			}
@@ -134,22 +134,22 @@ func TestAWedgedRunIsCancelledAndNamedOnTrackers(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/cron/rutor/parsealltask", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/cron/kinozal/parsealltask", func(w http.ResponseWriter, r *http.Request) {
 		// A parser that is wedged: it waits on its context and reports what
 		// every parser reports when that context dies.
 		<-cronCtx(r).Done()
 		writeJSON(w, http.StatusInternalServerError,
-			map[string]any{"error": "rutor: " + context.Canceled.Error(), "status": "canceled"})
+			map[string]any{"error": "kinozal: " + context.Canceled.Error(), "status": "canceled"})
 	})
 	h := s.recordCronRuns(mux)
 
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/cron/rutor/parsealltask", nil))
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/cron/kinozal/parsealltask", nil))
 
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("HTTP %d, want 500", w.Code)
 	}
-	runs := s.Runs.forTracker("rutor")
+	runs := s.Runs.forTracker("kinozal")
 	if len(runs) == 0 {
 		t.Fatal("no run recorded")
 	}
@@ -157,7 +157,7 @@ func TestAWedgedRunIsCancelledAndNamedOnTrackers(t *testing.T) {
 	if last.Status != "canceled" {
 		t.Errorf("status = %q, want canceled", last.Status)
 	}
-	if last.Error == "" || last.Error == "rutor: context canceled" {
+	if last.Error == "" || last.Error == "kinozal: context canceled" {
 		t.Errorf("recorded error = %q — the watchdog's reason did not reach /trackers", last.Error)
 	}
 	if !strings.Contains(last.Error, "watchdog") || !strings.Contains(last.Error, "no progress") {

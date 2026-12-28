@@ -1659,8 +1659,8 @@ func (s *Server) handleAdminConfigGet(w http.ResponseWriter, r *http.Request) {
 // app.Config — иначе этот путь стал бы способом записать что угодно в любое
 // место init.yaml.
 //
-// GET  ?name=Rutor → {"ok":true,"name":"Rutor","settings":{…}}
-// POST ?name=Rutor, тело — объект TrackerSettings → сохраняет, перечитывает
+// GET  ?name=Kinozal → {"ok":true,"name":"Kinozal","settings":{…}}
+// POST ?name=Kinozal, тело — объект TrackerSettings → сохраняет, перечитывает
 // конфиг и применяет его в рантайме (тем же путём, что и /admin/config).
 func (s *Server) handleAdminTrackerSettings(w http.ResponseWriter, r *http.Request) {
 	if !s.isLocalOrAuthed(r) {
@@ -1947,8 +1947,6 @@ func devTestTargetFor(tracker string, cfg app.Config) (devTestTarget, bool) {
 		return devTestTarget{cfg.Megapeer.Host, cfg.Megapeer.Cookie, cfg.Megapeer.Alias}, true
 	case "bitru":
 		return devTestTarget{cfg.Bitru.Host, cfg.Bitru.Cookie, cfg.Bitru.Alias}, true
-	case "rutor":
-		return devTestTarget{cfg.Rutor.Host, cfg.Rutor.Cookie, cfg.Rutor.Alias}, true
 	case "torrentby":
 		return devTestTarget{cfg.TorrentBy.Host, cfg.TorrentBy.Cookie, cfg.TorrentBy.Alias}, true
 	default:

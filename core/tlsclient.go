@@ -213,7 +213,7 @@ var chromeHeaderOrder = []string{
 //     and malformed (`en_US.UTF-8,en_US.UTF;q=0.9`), which no real Chrome
 //     does and which would differ on every host. This sends the value a
 //     default Chrome sends instead. Measured byte-identical output to sending
-//     nothing on rutracker, rutor and nnmclub — while `ru-RU,…` changed
+//     nothing on rutracker and nnmclub — while `ru-RU,…` changed
 //     rutracker's page, so the risk is in asserting Russian, not English.
 //   - `sec-ch-ua` brand list. Chrome randomises the brand order and the
 //     "Not-A.Brand" version per build; this is one sample of it.

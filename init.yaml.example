@@ -254,7 +254,6 @@ syncspidr: true
 
 # Sync only these trackers from the remote (empty list = sync all)
 synctrackers: []
-#  - "Rutor"
 #  - "Kinozal"
 #  - "NNMClub"
 
@@ -301,8 +300,8 @@ tracksinterval:
 #                        re-key every record already stored. Honoured by
 #                        kinozal, korsars, animelayer, torrentby, rutracker.
 #   parseDelay         — ms between requests within a single parse call.
-#                        For trackers with many categories (Rutor=11,
-#                        Kinozal=25, Rutracker=64+) this prevents rate-limit
+#                        For trackers with many categories (Kinozal=25,
+#                        Rutracker=64+) this prevents rate-limit
 #                        bans. Set to 0 to disable.
 #   fetchmode          — "flaresolverr" to skip CF auto-detection (see above)
 #   insecureSkipVerify — accept invalid/expired TLS certificates
@@ -325,15 +324,6 @@ tracksinterval:
 #                        was the only knob. This port made parseDelay a real key
 #                        and wired that instead, which left reqMinute with
 #                        nothing to do. Set parseDelay directly.
-
-# ── Rutor ─────────────────────────────────────────────────────────────────────
-# Auth: not required
-# Parses 11 categories per page call; parseDelay applies between categories.
-# Supports: parse?page=N, updatetasksparse, parsealltask, parselatest?pages=N
-
-Rutor:
-  host: "https://rutor.is"
-  parseDelay: 7000
 
 # ── Megapeer ──────────────────────────────────────────────────────────────────
 # Auth: not required  |  CF-protected
@@ -726,7 +716,7 @@ SubsPlease:
 # twice as long on its own context. cache_seconds memoises one lookup per query
 # (the refresh interval on the next request); 0 disables the memo.
 # trackers: empty = every tracker that supports on-demand search
-# (rutracker, rutor, kinozal, nnmclub).
+# (rutracker, kinozal, nnmclub).
 #
 # Note: kinozal counts details pages against a ~200/day account quota, and each
 # live result costs one. Including kinozal means client traffic spends that
@@ -734,7 +724,7 @@ SubsPlease:
 #
 # A tracker's own limit is a wait, not an empty answer: every parser keeps a
 # window opened by the tracker's refusal (kinozal's daily cap 30 min, nnmclub
-# download 503/429 5 min, rutor/rutracker search 429/503 5 min) and the
+# download 503/429 5 min, rutracker search 429/503 5 min) and the
 # on-demand search consults it before sending anything, so a client query never
 # knocks on a tracker that has already said no.
 
@@ -742,7 +732,7 @@ livesearch:
   enable: true
   timeout_ms: 8000
   cache_seconds: 600
-  trackers: ["rutracker", "rutor", "nnmclub"]
+  trackers: ["rutracker", "kinozal", "nnmclub"]
 
 # ── Proxy ─────────────────────────────────────────────────────────────────────
 # Route specific tracker requests through a proxy.

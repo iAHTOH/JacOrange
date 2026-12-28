@@ -16,7 +16,7 @@ import (
 // is. An editor that rewrote the file from its jobs would lose that on the
 // first save, so the round-trip through the HTTP API has to be exact.
 const sampleCrontab = `# Свежие релизы
-*/5  *   *   *   *    curl -s "http://127.0.0.1:9117/cron/rutor/parse"
+*/5  *   *   *   *    curl -s "http://127.0.0.1:9117/cron/kinozal/parse"
 
 # Ночной прогон — дорогой, поэтому раз в сутки
 30   4   *   *   *    curl -s "http://127.0.0.1:9117/cron/rudub/parse?limit_page=20"
@@ -128,7 +128,7 @@ func TestSchedulerAPIToggleChangesOneLine(t *testing.T) {
 	entries := out["entries"].([]any)
 	for _, e := range entries {
 		m := e.(map[string]any)
-		if m["kind"] == "job" && strings.Contains(m["url"].(string), "rutor") {
+		if m["kind"] == "job" && strings.Contains(m["url"].(string), "kinozal") {
 			m["disabled"] = true
 		}
 	}

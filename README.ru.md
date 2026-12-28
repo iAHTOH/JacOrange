@@ -1,7 +1,7 @@
 # JacOrange
 
-Мульти-трекерный торрент-агрегатор одним бинарником на Go. 27 парсеров покрывают
-26 трекеров — в основном русскоязычные и украинские, плюс одна англоязычная
+Мульти-трекерный торрент-агрегатор одним бинарником на Go. 26 парсеров покрывают
+25 трекеров — в основном русскоязычные и украинские, плюс одна англоязычная
 аниме-релиз-группа — и наполняют единую файловую базу, поверх которой работают
 API поиска, синхронизации и статистики, а также Jackett-совместимый эндпоинт
 для клиентов, которые его ждут.
@@ -76,8 +76,8 @@ go build -o ./Dist/jacorange ./cmd
 # Проверка здоровья
 curl http://127.0.0.1:9117/health
 
-# Парсинг первой страницы rutor
-curl http://127.0.0.1:9117/cron/rutor/parse
+# Парсинг первой страницы kinozal
+curl http://127.0.0.1:9117/cron/kinozal/parse
 
 # Поиск
 curl "http://127.0.0.1:9117/api/v1.0/torrents?search=Interstellar"
@@ -382,7 +382,7 @@ livesearch:
   enable: true                 # false (по умолчанию) = единственный ответ даёт индекс, как раньше
   timeout_ms: 8000             # бюджет синхронного ожидания Torznab/Prowlarr, мс; фон идёт до 2×
   cache_seconds: 600           # окно между фоновыми обходами одного запроса; 0 отключает памятку
-  trackers: ["rutracker", "rutor", "kinozal", "nnmclub"]   # пусто = все, кто это умеет
+  trackers: ["rutracker", "kinozal", "nnmclub"]   # пусто = все, кто это умеет
 ```
 
 Как это работает:
@@ -421,7 +421,7 @@ livesearch:
    | kinozal | ответ дневного лимита просмотров (`раздач в сутки`) | 30 мин, затем одна проба |
    | nnmclub | HTTP 503/429 на скачивании `.torrent` | 5 мин |
    | nnmclub | страница rate-limit (троттлинг сессии) у обхода | пока обход его держит |
-   | rutor, rutracker | HTTP 429/503 на странице поиска/темы | 5 мин |
+   | rutracker | HTTP 429/503 на странице поиска/темы | 5 мин |
 
    Пока окно открыто, трекер не опрашивается вовсе, а в лог идёт
    `waits: <трекер>: waiting for … to lift — next attempt after 12:40 (4m12s
@@ -450,7 +450,7 @@ livesearch:
 Бюджет на трекер: одна страница поиска и до `liveSearchRows` (4–12) результатов
 на обход — остальное доберёт парсер.
 
-`GET /cron/quicksearch?tracker=rutor&query=Микки 17` запускает обход одного
+`GET /cron/quicksearch?tracker=kinozal&query=Микки 17` запускает обход одного
 трекера напрямую и сообщает, сколько строк добавлено — так проверяют парсер без
 клиента.
 
@@ -494,7 +494,6 @@ tracksinterval:
 ```yaml
 syncapi: "http://other-instance:9117"   # URL удалённого JacOrange для синхронизации
 synctrackers:                           # Синхронизировать только эти трекеры (пусто = все)
-  - "Rutor"
   - "Kinozal"
 disable_trackers:                       # Никогда не синхронизировать эти трекеры
   - "Mazepa"
@@ -529,7 +528,6 @@ Kinozal:
 
 | Трекер | Хост по умолчанию |
 |--------|------------------|
-| Rutor | `https://rutor.is` |
 | Megapeer | `https://megapeer.vip` |
 | TorrentBy | `https://torrent.by` |
 | Kinozal | `https://kinozal.guru` |
@@ -608,13 +606,13 @@ globalproxy:
 
 Парсит ровно одну страницу. По умолчанию — страница 0 (самая свежая) для большинства трекеров; Bitru по умолчанию страница 1.
 
-**Трекеры:** Rutor, Selezen, Bitru, Kinozal, NNMClub, RuTracker, RuTracker.RU, UzTracker, TorrentBy, Toloka, Korsars, Ultradox, Anibelka
+**Трекеры:** Selezen, Bitru, Kinozal, NNMClub, RuTracker, RuTracker.RU, UzTracker, TorrentBy, Toloka, Korsars, Ultradox, Anibelka
 
-> Примечание: Rutor, Bitru, Kinozal, NNMClub, RuTracker, TorrentBy, Toloka, Korsars также поддерживают task-based парсинг (см. §4 ниже). Эндпоинт `parse?page=N` доступен как альтернатива для одной страницы.
+> Примечание: Bitru, Kinozal, NNMClub, RuTracker, TorrentBy, Toloka, Korsars также поддерживают task-based парсинг (см. §4 ниже). Эндпоинт `parse?page=N` доступен как альтернатива для одной страницы.
 
 ```bash
 # Парсить последнюю страницу (по умолчанию)
-curl "http://127.0.0.1:9117/cron/rutor/parse"
+curl "http://127.0.0.1:9117/cron/kinozal/parse"
 
 # Парсить конкретную страницу
 curl "http://127.0.0.1:9117/cron/kinozal/parse?page=3"
@@ -666,7 +664,7 @@ curl "http://127.0.0.1:9117/cron/aniliberty/parse?parseFrom=1&parseTo=3"
 2. **Парсинг всех** обнаруженных задач (можно прервать и возобновить)
 3. **Парсинг последних** — ярлык для парсинга только N последних страниц
 
-**Трекеры:** Rutor, Selezen, Bitru, Kinozal, NNMClub, RuTracker, TorrentBy, Toloka, Korsars, Ultradox, Anibelka
+**Трекеры:** Selezen, Bitru, Kinozal, NNMClub, RuTracker, TorrentBy, Toloka, Korsars, Ultradox, Anibelka
 
 ```bash
 # Шаг 1: Обнаружить все страницы и построить список задач (запустить однократно или периодически)
@@ -718,19 +716,6 @@ curl "http://127.0.0.1:9117/cron/anifilm/parse?fullparse=true"
 ---
 
 ### Справочник по трекерам
-
-#### Rutor
-```
-GET /cron/rutor/parse
-  page=N   (по умолч. 0) — парсить страницу N по всем 11 категориям
-
-GET /cron/rutor/updatetasksparse      — обнаружить все страницы по категориям
-GET /cron/rutor/parsealltask          — парсить все обнаруженные задачи
-GET /cron/rutor/parselatest
-  pages=N   (по умолч. 5) — парсить последние N страниц по категориям
-```
-Парсит все 11 категорий: фильмы, музыка, сериалы, документальные, мультфильмы, аниме, спорт, украинский контент.
-Без параметров `parse` получает одну страницу (page 0) из всех категорий одновременно.
 
 #### Megapeer
 ```
@@ -1167,11 +1152,11 @@ curl --get --data-urlencode "query=The Matrix" --data "type=movie" --data "index
 
 Сколько ещё осталось каждому обходу ParseAll — читается с диска, из чекпоинтов
 цикла и карт задач, поэтому в отличие от `/health/background-jobs` переживает
-рестарт и отвечает, даже когда ничего не запущено. `?tracker=rutor` сужает.
+рестарт и отвечает, даже когда ничего не запущено. `?tracker=kinozal` сужает.
 
 ```json
 {"ok":true,"trackers":[{
-  "tracker":"rutor","cycleId":"20261113T142432-523c",
+  "tracker":"kinozal","cycleId":"20261113T142432-523c",
   "startedAt":"2026-11-13T14:24:32Z","mapCount":3990,
   "pages":3990,"done":1,"pending":3989,"percent":0
 }]}
@@ -1256,8 +1241,8 @@ curl "http://127.0.0.1:9117/stats/trackers?newtoday=1&limit=50"
 Статистика конкретного трекера.
 
 ```bash
-curl "http://127.0.0.1:9117/stats/trackers/Rutor"
-curl "http://127.0.0.1:9117/stats/trackers/Rutor?newtoday=1"
+curl "http://127.0.0.1:9117/stats/trackers/Kinozal"
+curl "http://127.0.0.1:9117/stats/trackers/Kinozal?newtoday=1"
 ```
 
 ### `GET /stats/trackers/{trackerName}/new`
@@ -1398,7 +1383,7 @@ curl "http://127.0.0.1:9117/sync/fdb/torrents?time=0&spidr=true"
 | `take` | `limit` | Нет | Размер пакета (по умолч. 2000) |
 
 ```bash
-curl "http://127.0.0.1:9117/sync/torrents?time=0&trackerName=Rutor"
+curl "http://127.0.0.1:9117/sync/torrents?time=0&trackerName=Kinozal"
 ```
 
 Ответ: плоский массив `{ "key": "name:originalname", "value": {...} }`
@@ -1633,7 +1618,7 @@ curl "http://127.0.0.1:9117/dev/fixSelezenUrls"
 
 | Параметр | По умолчанию | Описание |
 |----------|--------------|----------|
-| `tracker` | — | Обязателен: `megapeer`, `bitru`, `rutor` или `torrentby` |
+| `tracker` | — | Обязателен: `megapeer`, `bitru` или `torrentby` |
 | `nocookie` | `false` | Не отправлять cookie — чтобы увидеть, не заблокирован ли сам IP |
 | `ua` | Chrome 146 | Переопределить User-Agent |
 
@@ -1722,9 +1707,9 @@ jq '.log = true' current.json | curl -X POST -H 'Content-Type: application/json'
 Настройки одного парсера — то, что раскрывает шестерёнка у его строки на
 `/trackers`.
 
-* `GET ?name=Rutor` → `{"name":"Rutor","ok":true,"settings":{…}}` — секция
-  `Rutor` из `init.yaml` как есть;
-* `POST ?name=Rutor` с телом-объектом настроек (то, что вернул `GET`, с
+* `GET ?name=Kinozal` → `{"name":"Kinozal","ok":true,"settings":{…}}` — секция
+  `Kinozal` из `init.yaml` как есть;
+* `POST ?name=Kinozal` с телом-объектом настроек (то, что вернул `GET`, с
   правками) → `{"ok":true}`, `init.yaml` переписывается и конфиг применяется
   горячо, как после `/admin/config`.
 
@@ -1735,13 +1720,13 @@ jq '.log = true' current.json | curl -X POST -H 'Content-Type: application/json'
 вошедшему администратору.
 
 ```bash
-# посмотреть настройки Rutor
-curl -s "http://127.0.0.1:9117/admin/tracker-settings?name=Rutor"
+# посмотреть настройки Kinozal
+curl -s "http://127.0.0.1:9117/admin/tracker-settings?name=Kinozal"
 
 # поднять паузу между запросами парсера
 curl -s -X POST -H 'Content-Type: application/json' \
-  -d '{"host":"https://rutor.is","useproxy":false,"reqMinute":8,"parseDelay":10000}' \
-  "http://127.0.0.1:9117/admin/tracker-settings?name=Rutor"
+  -d '{"host":"https://kinozal.guru","useproxy":false,"reqMinute":8,"parseDelay":10000}' \
+  "http://127.0.0.1:9117/admin/tracker-settings?name=Kinozal"
 ```
 
 Поля, которые есть в форме страницы: `host`, `alias`, `fetchmode`, `parseDelay`,
@@ -1934,7 +1919,6 @@ middleware, которое строит состояние парсеров на
 
 ```cron
 # Лёгкое ежедневное обновление — только последние страницы
-0  6 * * *  root  curl -s "http://127.0.0.1:9117/cron/rutor/parselatest?pages=3" >/dev/null
 5  6 * * *  root  curl -s "http://127.0.0.1:9117/cron/kinozal/parselatest?pages=3" >/dev/null
 10 6 * * *  root  curl -s "http://127.0.0.1:9117/cron/rutracker/parselatest?pages=3" >/dev/null
 15 6 * * *  root  curl -s "http://127.0.0.1:9117/cron/nnmclub/parselatest?pages=3" >/dev/null
@@ -2065,7 +2049,7 @@ GET /settings        → settings.html (если web: true)
 
 ```json
 {"jobs":[{
-  "id": "rutor:parsealltask", "tracker": "rutor", "job": "parsealltask",
+  "id": "kinozal:parsealltask", "tracker": "kinozal", "job": "parsealltask",
   "startedAtUtc": "2026-11-13T13:14:22Z", "elapsedSeconds": 40,
   "pagesCompleted": 17, "pagesTotal": 3990, "percent": 0,
   "idleSeconds": 2, "stallsAtUtc": "2026-11-13T13:59:53Z",

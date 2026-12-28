@@ -41,7 +41,6 @@ var parserDefs = []ParserDef{
 	{Name: "megapeer", Section: "Megapeer", Default: trackerDefaults("https://megapeer.vip", 8, 7000, false), Config: func(c *Config) *TrackerSettings { return &c.Megapeer }},
 	{Name: "nnmclub", Section: "NNMClub", Default: trackerDefaults("https://nnmclub.to", 8, 7000, false), Config: func(c *Config) *TrackerSettings { return &c.NNMClub }},
 	{Name: "rudub", Section: "Rudub", Default: trackerDefaults("https://rudub.world", 8, 7000, false), Config: func(c *Config) *TrackerSettings { return &c.Rudub }},
-	{Name: "rutor", Section: "Rutor", Default: trackerDefaults("https://rutor.is", 8, 7000, false), Config: func(c *Config) *TrackerSettings { return &c.Rutor }},
 	{Name: "rutracker", Section: "Rutracker", Default: trackerDefaults("https://rutracker.org", 8, 7000, false), Config: func(c *Config) *TrackerSettings { return &c.Rutracker }},
 	{Name: "rutrackerru", Section: "RuTrackerRU", Aliases: []string{"rutracker-ru"}, Default: trackerDefaults("http://rutracker.ru", 8, 7000, false), Config: func(c *Config) *TrackerSettings { return &c.RuTrackerRU }},
 	{Name: "selezen", Section: "Selezen", Default: trackerDefaults("https://use.selezen.club", 8, 7000, false), Config: func(c *Config) *TrackerSettings { return &c.Selezen }},

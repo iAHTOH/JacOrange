@@ -5,7 +5,6 @@ import (
 )
 
 var (
-	rutorIDRe    = regexp.MustCompile(`/torrent/(\d+)`)
 	torrentByRe  = regexp.MustCompile(`https?://[^/]+/(\d+)/`)
 	torrentByRe2 = regexp.MustCompile(`/(\d+)/`)
 	megapeerIDRe = regexp.MustCompile(`/torrent/(\d+)`)
@@ -19,10 +18,6 @@ func GetTorrentIDFromURL(trackerName, url string) int {
 		return 0
 	}
 	switch trackerName {
-	case "rutor":
-		if m := rutorIDRe.FindStringSubmatch(url); len(m) == 2 {
-			return atoid(m[1])
-		}
 	case "torrentby":
 		if m := torrentByRe.FindStringSubmatch(url); len(m) == 2 {
 			return atoid(m[1])

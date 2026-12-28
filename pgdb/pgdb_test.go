@@ -369,7 +369,7 @@ func TestPGDBOpenReadMany(t *testing.T) {
 	key2 := "бета:beta"
 	bucket2 := map[string]storage.TorrentDetails{
 		"https://tracker.example/2": {
-			"trackerName": "rutor", "url": "https://tracker.example/2",
+			"trackerName": "kinozal", "url": "https://tracker.example/2",
 			"title": "Бета", "name": "Бета", "originalname": "Beta",
 			"magnet": "magnet:?xt=urn:btih:FEDCBA9876543210FEDCBA9876543210FEDCBA98",
 			"types":  []string{"movie"},

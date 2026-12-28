@@ -41,10 +41,10 @@ func newContractFixture(t *testing.T) http.Handler {
 
 	matrixKey := db.KeyDb("Matrix", "Matrix")
 	matrixBucket := map[string]storage.TorrentDetails{
-		"https://rutor.example/t/1": {
-			"trackerName":  "rutor",
+		"https://selezen.example/t/1": {
+			"trackerName":  "selezen",
 			"types":        []string{"movie"},
-			"url":          "https://rutor.example/t/1",
+			"url":          "https://selezen.example/t/1",
 			"title":        "Matrix (1999) 1080p BDRip",
 			"name":         "Matrix",
 			"originalname": "Matrix",
@@ -188,7 +188,7 @@ func TestAPIContractsGolden(t *testing.T) {
 		{"conf", "/api/v1.0/conf", nil},
 		{"torrents", "/api/v1.0/torrents?search=Matrix", nil},
 		{"qualitys", "/api/v1.0/qualitys?name=Matrix&originalname=Matrix", nil},
-		{"jackett_results", "/api/v2.0/indexers/rutor/results?q=Matrix", nil},
+		{"jackett_results", "/api/v2.0/indexers/selezen/results?q=Matrix", nil},
 		{"prowlarr_search", "/api/v1/search?query=Matrix", []string{"age", "ageHours", "ageMinutes"}},
 		{"sync_fdb", "/sync/fdb", nil},
 		{"sync_fdb_torrents", "/sync/fdb/torrents?time=1&limit=10", nil},

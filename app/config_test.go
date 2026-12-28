@@ -78,8 +78,8 @@ flaresolverr_go:          # CF solver
   headless: true          # no window
   browser_backend: geckodriver   # Camoufox
 
-Rutor:                    # 11 categories
-  host: "https://rutor.is"     # base url
+Selezen:                    # 11 categories
+  host: "https://use.selezen.club"     # base url
   parseDelay: 7000        # ms between categories
   reqMinute: 8            # soft cap
   login:                  # optional
@@ -116,19 +116,19 @@ Rutor:                    # 11 categories
 	if cfg.FlareSolverrGo.BrowserBackend != "geckodriver" {
 		t.Errorf("BrowserBackend = %q, want %q", cfg.FlareSolverrGo.BrowserBackend, "geckodriver")
 	}
-	if cfg.Rutor.Host != "https://rutor.is" {
-		t.Errorf("Rutor.Host = %q, want %q", cfg.Rutor.Host, "https://rutor.is")
+	if cfg.Selezen.Host != "https://use.selezen.club" {
+		t.Errorf("Selezen.Host = %q, want %q", cfg.Selezen.Host, "https://use.selezen.club")
 	}
-	if cfg.Rutor.ParseDelay != 7000 {
-		t.Errorf("Rutor.ParseDelay = %d, want 7000", cfg.Rutor.ParseDelay)
+	if cfg.Selezen.ParseDelay != 7000 {
+		t.Errorf("Selezen.ParseDelay = %d, want 7000", cfg.Selezen.ParseDelay)
 	}
-	if cfg.Rutor.ReqMinute != 8 {
-		t.Errorf("Rutor.ReqMinute = %d, want 8", cfg.Rutor.ReqMinute)
+	if cfg.Selezen.ReqMinute != 8 {
+		t.Errorf("Selezen.ReqMinute = %d, want 8", cfg.Selezen.ReqMinute)
 	}
 	// An empty credential must stay empty — a comment leaking in here makes
 	// parsers believe they are configured and attempt a login.
-	if cfg.Rutor.Login.U != "" || cfg.Rutor.Login.P != "" {
-		t.Errorf("Rutor.Login = %+v, want empty", cfg.Rutor.Login)
+	if cfg.Selezen.Login.U != "" || cfg.Selezen.Login.P != "" {
+		t.Errorf("Selezen.Login = %+v, want empty", cfg.Selezen.Login)
 	}
 }
 
@@ -177,7 +177,7 @@ globalproxy:
 func TestParseYAMLIntoConfigListsWithComments(t *testing.T) {
 	const src = `
 synctrackers:        # only these
-  - "Rutor"          # main
+  - "Selezen"          # main
   - Kinozal          # secondary
 
 disable_trackers:
@@ -186,7 +186,7 @@ disable_trackers:
 	cfg := DefaultConfig()
 	parseYAMLIntoConfig(src, &cfg)
 
-	want := []string{"Rutor", "Kinozal"}
+	want := []string{"Selezen", "Kinozal"}
 	if len(cfg.SyncTrackers) != len(want) {
 		t.Fatalf("SyncTrackers = %v, want %v", cfg.SyncTrackers, want)
 	}
@@ -218,14 +218,14 @@ func TestParseIntAtWarnsOnGarbage(t *testing.T) {
 	}
 	for _, tc := range tests {
 		var got int
-		out := captureLog(t, func() { got = parseIntAt("Rutor", "parseDelay", tc.in) })
+		out := captureLog(t, func() { got = parseIntAt("Selezen", "parseDelay", tc.in) })
 		if got != tc.want {
 			t.Errorf("parseIntAt(%q) = %d, want %d", tc.in, got, tc.want)
 		}
 		if warned := out != ""; warned != tc.wantWarn {
 			t.Errorf("parseIntAt(%q) warned = %v, want %v (log: %q)", tc.in, warned, tc.wantWarn, out)
 		}
-		if tc.wantWarn && !strings.Contains(out, "Rutor.parseDelay") {
+		if tc.wantWarn && !strings.Contains(out, "Selezen.parseDelay") {
 			t.Errorf("parseIntAt(%q) warning %q does not name the key", tc.in, out)
 		}
 	}
@@ -273,7 +273,7 @@ tracksinterval:
 flaresolverr_go:
   headless: 1
 
-Rutor:
+Selezen:
   parseDelay: 700O
 
 Kinozal:
@@ -288,7 +288,7 @@ Kinozal:
 		`log: "yes"`,
 		`tracksinterval.task0: "ninety"`,
 		`flaresolverr_go.headless: "1"`,
-		`Rutor.parseDelay: "700O"`,
+		`Selezen.parseDelay: "700O"`,
 		`Kinozal.insecureSkipVerify: "on"`,
 	} {
 		if !strings.Contains(out, want) {
@@ -299,8 +299,8 @@ Kinozal:
 	if strings.Contains(out, "reqMinute") {
 		t.Errorf("valid reqMinute warned:\n%s", out)
 	}
-	if cfg.Rutor.ParseDelay != 0 || cfg.Kinozal.ReqMinute != 6 {
-		t.Errorf("Rutor.ParseDelay=%d Kinozal.ReqMinute=%d", cfg.Rutor.ParseDelay, cfg.Kinozal.ReqMinute)
+	if cfg.Selezen.ParseDelay != 0 || cfg.Kinozal.ReqMinute != 6 {
+		t.Errorf("Selezen.ParseDelay=%d Kinozal.ReqMinute=%d", cfg.Selezen.ParseDelay, cfg.Kinozal.ReqMinute)
 	}
 }
 
@@ -310,8 +310,8 @@ func TestParseYAMLIntoConfigSilentOnValidInput(t *testing.T) {
 listenport: 9117          # port
 log: true                 # on
 synctrackers: []
-Rutor:
-  host: "https://rutor.is"
+Selezen:
+  host: "https://use.selezen.club"
   parseDelay: 7000
   login:
     u: ""
@@ -405,23 +405,23 @@ listenport: 9117
 // the file contains.
 func TestKeysTheFormOmitsSurviveAConfigSave(t *testing.T) {
 	cur := Config{}
-	parseYAMLIntoConfig("Rutor:\n  host: \"https://rutor.is\"\n  cookie: \"sid=abc\"\n  parseDelay: 7000\n", &cur)
-	if cur.Rutor.Cookie != "sid=abc" {
-		t.Fatalf("setup: cookie = %q", cur.Rutor.Cookie)
+	parseYAMLIntoConfig("Selezen:\n  host: \"https://use.selezen.club\"\n  cookie: \"sid=abc\"\n  parseDelay: 7000\n", &cur)
+	if cur.Selezen.Cookie != "sid=abc" {
+		t.Fatalf("setup: cookie = %q", cur.Selezen.Cookie)
 	}
 
 	// A POST that carries only the edited field.
-	if err := json.Unmarshal([]byte(`{"Rutor":{"parseDelay":5000}}`), &cur); err != nil {
+	if err := json.Unmarshal([]byte(`{"Selezen":{"parseDelay":5000}}`), &cur); err != nil {
 		t.Fatal(err)
 	}
-	if cur.Rutor.ParseDelay != 5000 {
-		t.Errorf("parseDelay = %d, want the edited 5000", cur.Rutor.ParseDelay)
+	if cur.Selezen.ParseDelay != 5000 {
+		t.Errorf("parseDelay = %d, want the edited 5000", cur.Selezen.ParseDelay)
 	}
-	if cur.Rutor.Cookie != "sid=abc" {
-		t.Errorf("cookie = %q — a save erased a field the POST omitted", cur.Rutor.Cookie)
+	if cur.Selezen.Cookie != "sid=abc" {
+		t.Errorf("cookie = %q — a save erased a field the POST omitted", cur.Selezen.Cookie)
 	}
-	if cur.Rutor.Host != "https://rutor.is" {
-		t.Errorf("host = %q", cur.Rutor.Host)
+	if cur.Selezen.Host != "https://use.selezen.club" {
+		t.Errorf("host = %q", cur.Selezen.Host)
 	}
 	if out := MarshalYAML(cur); !strings.Contains(out, "sid=abc") {
 		t.Errorf("cookie lost on write-back:\n%s", out)
@@ -436,9 +436,9 @@ func TestKeysTheFormOmitsSurviveAConfigSave(t *testing.T) {
 // init.yaml loads unchanged.
 func TestReqMinuteIsNotWrittenBack(t *testing.T) {
 	var cfg Config
-	parseYAMLIntoConfig("Rutor:\n  host: \"https://rutor.is\"\n  reqMinute: 8\n  parseDelay: 7000\n", &cfg)
-	if cfg.Rutor.ReqMinute != 8 {
-		t.Fatalf("setup: reqMinute = %d", cfg.Rutor.ReqMinute)
+	parseYAMLIntoConfig("Selezen:\n  host: \"https://use.selezen.club\"\n  reqMinute: 8\n  parseDelay: 7000\n", &cfg)
+	if cfg.Selezen.ReqMinute != 8 {
+		t.Fatalf("setup: reqMinute = %d", cfg.Selezen.ReqMinute)
 	}
 	out := MarshalYAML(cfg)
 	if strings.Contains(out, "reqMinute") {
@@ -473,8 +473,8 @@ func TestExampleConfigDoesNotShowLegacyReqMinute(t *testing.T) {
 	// And the template must still parse into a usable config.
 	var cfg Config
 	parseYAMLIntoConfig(string(raw), &cfg)
-	if cfg.Rutor.ParseDelay <= 0 {
-		t.Errorf("the example no longer yields a parseDelay for Rutor: %d", cfg.Rutor.ParseDelay)
+	if cfg.Selezen.ParseDelay <= 0 {
+		t.Errorf("the example no longer yields a parseDelay for Selezen: %d", cfg.Selezen.ParseDelay)
 	}
 }
 
@@ -483,12 +483,12 @@ func TestExampleConfigDoesNotShowLegacyReqMinute(t *testing.T) {
 // format change.
 func TestLegacyReqMinuteStillParses(t *testing.T) {
 	var cfg Config
-	parseYAMLIntoConfig("Rutor:\n  host: \"https://rutor.is\"\n  reqMinute: 8\n  parseDelay: 7000\n", &cfg)
-	if cfg.Rutor.ReqMinute != 8 {
-		t.Errorf("reqMinute = %d — an existing init.yaml would lose the value", cfg.Rutor.ReqMinute)
+	parseYAMLIntoConfig("Selezen:\n  host: \"https://use.selezen.club\"\n  reqMinute: 8\n  parseDelay: 7000\n", &cfg)
+	if cfg.Selezen.ReqMinute != 8 {
+		t.Errorf("reqMinute = %d — an existing init.yaml would lose the value", cfg.Selezen.ReqMinute)
 	}
-	if cfg.Rutor.ParseDelay != 7000 {
-		t.Errorf("parseDelay = %d", cfg.Rutor.ParseDelay)
+	if cfg.Selezen.ParseDelay != 7000 {
+		t.Errorf("parseDelay = %d", cfg.Selezen.ParseDelay)
 	}
 }
 
@@ -522,9 +522,9 @@ func TestEveryTrackerSectionIsWrittenBack(t *testing.T) {
 	// hosts survive.
 	var back Config
 	parseYAMLIntoConfig(out, &back)
-	if back.Rudub.Host == "" || back.SubsPlease.Host == "" || back.Rutor.Host == "" {
-		t.Errorf("a tracker host was lost on write-back: rudub=%q subsplease=%q rutor=%q",
-			back.Rudub.Host, back.SubsPlease.Host, back.Rutor.Host)
+	if back.Rudub.Host == "" || back.SubsPlease.Host == "" || back.Selezen.Host == "" {
+		t.Errorf("a tracker host was lost on write-back: rudub=%q subsplease=%q selezen=%q",
+			back.Rudub.Host, back.SubsPlease.Host, back.Selezen.Host)
 	}
 }
 
@@ -591,8 +591,8 @@ postgres:
   dsn: "postgres://user:pass@localhost:5432/jacorange?sslmode=disable"
   max_conns: 9
 listenport: 9117
-Rutor:
-  host: "https://rutor.is"
+Selezen:
+  host: "https://use.selezen.club"
   parseDelay: 7000
 `
 	dir := t.TempDir()
@@ -613,8 +613,8 @@ Rutor:
 	if cfg.ListenPort != 9117 || cfg.Postgres.DSN != "postgres://user:pass@localhost:5432/jacorange?sslmode=disable" || cfg.Postgres.MaxConns != 9 {
 		t.Errorf("live settings were not parsed: port=%d postgres=%+v", cfg.ListenPort, cfg.Postgres)
 	}
-	if cfg.Rutor.Host != "https://rutor.is" || cfg.Rutor.ParseDelay != 7000 {
-		t.Errorf("tracker settings were not parsed: %+v", cfg.Rutor)
+	if cfg.Selezen.Host != "https://use.selezen.club" || cfg.Selezen.ParseDelay != 7000 {
+		t.Errorf("tracker settings were not parsed: %+v", cfg.Selezen)
 	}
 
 	out := MarshalYAML(cfg)

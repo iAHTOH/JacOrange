@@ -91,7 +91,7 @@ var liveSearchEmptyCacheWindow = 60 * time.Second
 // in a stable order so the log lines and the config filter do not depend on
 // map iteration.
 func (s *Server) liveSearchTrackers() []string {
-	return []string{"kinozal", "nnmclub", "rutracker", "rutrackerru", "rutor", "uztracker"}
+	return []string{"kinozal", "nnmclub", "rutracker", "rutrackerru", "uztracker"}
 }
 
 // liveSearcher returns the parser behind a tracker name, or nil when that
@@ -103,10 +103,6 @@ func (s *Server) liveSearcher(name string) quickSearcher {
 		return qs
 	}
 	switch name {
-	case "rutor":
-		if s.RutorParser != nil {
-			return s.RutorParser
-		}
 	case "rutracker":
 		if s.RutrackerParser != nil {
 			return s.RutrackerParser
@@ -346,9 +342,9 @@ func liveSearchKey(queries []string) string {
 }
 
 // russianFirstTrackers are the trackers whose search box expects the Russian
-// spelling of a title: asking rutor for "Josephine" while the client also said
+// spelling of a title: asking them for "Josephine" while the client also said
 // "Джозефина" only brings back Josephine Odhil and Tape Five.
-var russianFirstTrackers = map[string]bool{"rutor": true, "rutracker": true, "nnmclub": true}
+var russianFirstTrackers = map[string]bool{"rutracker": true, "nnmclub": true}
 
 // looksRussian reports whether the string carries Cyrillic letters.
 func looksRussian(s string) bool {

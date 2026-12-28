@@ -10,7 +10,7 @@ func TestMergeTorrentNewRecordFillsNamesAndSearchKeys(t *testing.T) {
 		"magnet":      "magnet:?xt=urn:btih:abcdef",
 		"types":       []string{"movie"},
 		"title":       "  Matrix (1999) 1080p  ",
-		"trackerName": "rutor",
+		"trackerName": "kinozal",
 		"sid":         10,
 		"empty":       nil,
 	}
@@ -55,7 +55,7 @@ func TestMergeTorrentNewRecordWithoutMagnetOrTypesIsRejected(t *testing.T) {
 func TestMergeTorrentQuietUpdatesKeepUpdateTime(t *testing.T) {
 	const oldUpdate = "2020-01-01T00:00:00Z"
 	existing := TorrentDetails{
-		"trackerName":  "rutor",
+		"trackerName":  "kinozal",
 		"title":        "Matrix (1999) 1080p",
 		"name":         "Matrix",
 		"originalname": "Matrix",
@@ -63,7 +63,7 @@ func TestMergeTorrentQuietUpdatesKeepUpdateTime(t *testing.T) {
 		"_so":          "matrix",
 		"types":        []string{"movie"},
 		"magnet":       "magnet:?xt=urn:btih:old",
-		"url":          "https://rutor.example/t/1",
+		"url":          "https://kinozal.example/t/1",
 		"sid":          1,
 		"pir":          1,
 		"createTime":   "2020-01-01T00:00:00Z",
@@ -73,13 +73,13 @@ func TestMergeTorrentQuietUpdatesKeepUpdateTime(t *testing.T) {
 		"size":         int64(100),
 	}
 	incoming := TorrentDetails{
-		"trackerName":  "rutor",
+		"trackerName":  "kinozal",
 		"title":        "Matrix (1999) 1080p",
 		"name":         "Matrix",
 		"originalname": "Matrix",
 		"types":        []string{"movie"},
 		"magnet":       "magnet:?xt=urn:btih:old",
-		"url":          "https://rutor.example/t/1",
+		"url":          "https://kinozal.example/t/1",
 		"sid":          7,
 		"pir":          3,
 		"createTime":   "2024-06-01T12:00:00Z",
@@ -114,7 +114,7 @@ func TestMergeTorrentQuietUpdatesKeepUpdateTime(t *testing.T) {
 func TestMergeTorrentSignificantUpdateBumpsTimeAndClearsComputedFields(t *testing.T) {
 	const oldUpdate = "2020-01-01T00:00:00Z"
 	existing := TorrentDetails{
-		"trackerName":        "rutor",
+		"trackerName":        "kinozal",
 		"title":              "Matrix (1999) 1080p",
 		"name":               "Matrix",
 		"originalname":       "Matrix",
@@ -122,7 +122,7 @@ func TestMergeTorrentSignificantUpdateBumpsTimeAndClearsComputedFields(t *testin
 		"_so":                "matrix",
 		"types":              []string{"movie"},
 		"magnet":             "magnet:?xt=urn:btih:old",
-		"url":                "https://rutor.example/t/1",
+		"url":                "https://kinozal.example/t/1",
 		"sizeName":           "1 GB",
 		"createTime":         "2020-01-01T00:00:00Z",
 		"updateTime":         oldUpdate,
@@ -182,7 +182,7 @@ func TestMergeTorrentSignificantUpdateBumpsTimeAndClearsComputedFields(t *testin
 
 func TestMergeTorrentResetsFfprobeAttemptsWhenSeedersAppear(t *testing.T) {
 	existing := TorrentDetails{
-		"trackerName":        "rutor",
+		"trackerName":        "kinozal",
 		"title":              "Matrix",
 		"name":               "Matrix",
 		"originalname":       "Matrix",
@@ -190,7 +190,7 @@ func TestMergeTorrentResetsFfprobeAttemptsWhenSeedersAppear(t *testing.T) {
 		"_so":                "matrix",
 		"types":              []string{"movie"},
 		"magnet":             "magnet:?xt=urn:btih:x",
-		"url":                "https://rutor.example/t/1",
+		"url":                "https://kinozal.example/t/1",
 		"sid":                0,
 		"ffprobe_tryingdata": 5,
 		"updateTime":         "2020-01-01T00:00:00Z",

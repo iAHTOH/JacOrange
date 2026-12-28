@@ -79,7 +79,7 @@ func TestBrandingCachePolicy(t *testing.T) {
 		}
 	}
 	w := httptest.NewRecorder()
-	s.serveStaticBytes(w, httptest.NewRequest(http.MethodGet, "/img/ico/rutor.ico", nil), "img/ico/rutor.ico", []byte("x"), buildTime)
+	s.serveStaticBytes(w, httptest.NewRequest(http.MethodGet, "/img/ico/kinozal.ico", nil), "img/ico/kinozal.ico", []byte("x"), buildTime)
 	if got := w.Header().Get("Cache-Control"); !strings.Contains(got, "max-age=86400") {
 		t.Errorf("tracker icon: Cache-Control = %q, want the day-long cache", got)
 	}

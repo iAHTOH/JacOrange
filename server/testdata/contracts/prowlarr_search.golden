@@ -10,11 +10,11 @@
         "subCategories": []
       }
     ],
-    "commentUrl": "https://rutor.example/t/1",
+    "commentUrl": "https://selezen.example/t/1",
     "downloadUrl": "magnet:?xt=urn:btih:1111111111111111111111111111111111111111&dn=Matrix",
     "ffprobe": null,
     "guid": "1111111111111111111111111111111111111111",
-    "indexer": "rutor",
+    "indexer": "selezen",
     "indexerId": 1,
     "info": {
       "name": "Matrix",
@@ -30,7 +30,7 @@
       "voices": null
     },
     "infoHash": "1111111111111111111111111111111111111111",
-    "infoUrl": "https://rutor.example/t/1",
+    "infoUrl": "https://selezen.example/t/1",
     "languages": null,
     "leechers": 3,
     "magnetUrl": "magnet:?xt=urn:btih:1111111111111111111111111111111111111111&dn=Matrix",

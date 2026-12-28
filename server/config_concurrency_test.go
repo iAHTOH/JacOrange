@@ -31,7 +31,7 @@ func TestConcurrentConfigWritesPreserveEachOthersChanges(t *testing.T) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			req := httptest.NewRequest(http.MethodPost, "/admin/config", strings.NewReader(`{"Rutor":{"parseDelay":4321}}`))
+			req := httptest.NewRequest(http.MethodPost, "/admin/config", strings.NewReader(`{"Selezen":{"parseDelay":4321}}`))
 			req.RemoteAddr = "127.0.0.1:1234"
 			rec := httptest.NewRecorder()
 			s.handleAdminConfigSave(rec, req)
@@ -53,8 +53,8 @@ func TestConcurrentConfigWritesPreserveEachOthersChanges(t *testing.T) {
 		if err != nil {
 			t.Fatalf("round %d: reload: %v", round, err)
 		}
-		if reloaded.Rutor.ParseDelay != 4321 {
-			t.Fatalf("round %d: Rutor.parseDelay = %d, want 4321", round, reloaded.Rutor.ParseDelay)
+		if reloaded.Selezen.ParseDelay != 4321 {
+			t.Fatalf("round %d: Selezen.parseDelay = %d, want 4321", round, reloaded.Selezen.ParseDelay)
 		}
 		if reloaded.Kinozal.Host != "https://kinozal.new" || reloaded.Kinozal.ParseDelay != 1234 {
 			t.Fatalf("round %d: Kinozal = %+v, want saved settings", round, reloaded.Kinozal)

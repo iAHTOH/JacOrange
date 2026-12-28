@@ -16,7 +16,7 @@ func TestSearchUsesBatchBucketRead(t *testing.T) {
 	now := "2026-03-04T05:06:07Z"
 	rec := func(title string) storage.TorrentDetails {
 		return storage.TorrentDetails{
-			"trackerName": "rutor", "url": "https://example/" + title,
+			"trackerName": "kinozal", "url": "https://example/" + title,
 			"title": title, "name": title, "originalname": title,
 			"types":      []string{"movie"},
 			"magnet":     "magnet:?xt=urn:btih:1111111111111111111111111111111111111111",

@@ -142,8 +142,8 @@ func TestValidationRejectsUnusableJobs(t *testing.T) {
 	}
 
 	ok := []CrontabEntry{
-		{Kind: "job", Spec: "*/5 * * * *", URL: "http://127.0.0.1:9117/cron/rutor/parse", Flags: "-s"},
-		{Kind: "job", Spec: "0 9-17 * * 1-5", URL: "/cron/rutor/parse?page=1"},
+		{Kind: "job", Spec: "*/5 * * * *", URL: "http://127.0.0.1:9117/cron/kinozal/parse", Flags: "-s"},
+		{Kind: "job", Spec: "0 9-17 * * 1-5", URL: "/cron/kinozal/parse?page=1"},
 		{Kind: "text", Text: "# fine"},
 	}
 	if errs := ValidateCrontabEntries(ok); len(errs) != 0 {
@@ -165,7 +165,7 @@ func TestWriteIsAtomicAndReadsBack(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "crontab")
 	in := []CrontabEntry{
 		{Kind: "text", Text: "# schedule"},
-		{Kind: "job", Spec: "*/5 * * * *", URL: "http://127.0.0.1:9117/cron/rutor/parse", Flags: "-s"},
+		{Kind: "job", Spec: "*/5 * * * *", URL: "http://127.0.0.1:9117/cron/kinozal/parse", Flags: "-s"},
 		{Kind: "job", Spec: "30 4 * * *", URL: "http://127.0.0.1:9117/cron/rudub/parse?limit_page=20", Flags: "-s", Disabled: true},
 	}
 	if err := WriteCrontabEntries(path, in); err != nil {

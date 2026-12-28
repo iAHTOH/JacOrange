@@ -35,20 +35,20 @@ func backupServer(t *testing.T) (*Server, string) {
 
 	cfg := app.DefaultConfig()
 	cfg.SchedulerFile = filepath.Join(dir, "crontab")
-	cfg.Rutor.Login = app.LoginSettings{U: "live-user", P: "live-pass"}
-	cfg.Rutor.Cookie = "live_cookie=abc"
+	cfg.Kinozal.Login = app.LoginSettings{U: "live-user", P: "live-pass"}
+	cfg.Kinozal.Cookie = "live_cookie=abc"
 	cfg.DevKey = "live-devkey"
 	cfg.APIKey = "live-apikey"
 
 	if err := os.WriteFile(cfg.SchedulerFile,
-		[]byte("# измеренный тайминг: холодный прогон ~4.5 мин\n0 6 * * * curl -s \"http://127.0.0.1:9117/cron/rutor/parse\"\n"),
+		[]byte("# измеренный тайминг: холодный прогон ~4.5 мин\n0 6 * * * curl -s \"http://127.0.0.1:9117/cron/kinozal/parse\"\n"),
 		0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "Data", "temp", "cf_auto.json"), []byte(`{"rutracker.org":123}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "Data", "temp", "rutor_taskParse.json"), []byte(`{"1":{"page":0}}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "Data", "temp", "kinozal_taskParse.json"), []byte(`{"1":{"page":0}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "Data", "temp", "stats.json"), []byte(`{"derived":true}`), 0o644); err != nil {
@@ -98,7 +98,7 @@ func TestBackupCarriesSettingsAndStateButNotTheDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"init.yaml", "crontab", "temp/cf_auto.json", "temp/rutor_taskParse.json", backupManifest} {
+	for _, want := range []string{"init.yaml", "crontab", "temp/cf_auto.json", "temp/kinozal_taskParse.json", backupManifest} {
 		if _, ok := files[want]; !ok {
 			t.Errorf("в архиве нет %s", want)
 		}
@@ -198,25 +198,25 @@ func TestEveryTrackerIsStrippedOfCredentials(t *testing.T) {
 // quietly breaks 25 parsers.
 func TestRestoringACredentialFreeBackupKeepsLiveCredentials(t *testing.T) {
 	live := app.DefaultConfig()
-	live.Rutor.Login = app.LoginSettings{U: "live-user", P: "live-pass"}
-	live.Rutor.Cookie = "live_cookie=abc"
+	live.Kinozal.Login = app.LoginSettings{U: "live-user", P: "live-pass"}
+	live.Kinozal.Cookie = "live_cookie=abc"
 	live.DevKey = "live-devkey"
 
 	incoming := stripConfigCredentials(live)
-	incoming.Rutor.Host = "https://rutor.new" // a real setting change travels
+	incoming.Kinozal.Host = "https://kinozal.new" // a real setting change travels
 
 	merged := mergeConfigCredentials(incoming, live)
-	if merged.Rutor.Login.U != "live-user" || merged.Rutor.Login.P != "live-pass" {
-		t.Errorf("логин потерян при восстановлении: %+v", merged.Rutor.Login)
+	if merged.Kinozal.Login.U != "live-user" || merged.Kinozal.Login.P != "live-pass" {
+		t.Errorf("логин потерян при восстановлении: %+v", merged.Kinozal.Login)
 	}
-	if merged.Rutor.Cookie != "live_cookie=abc" {
-		t.Errorf("cookie потеряна при восстановлении: %q", merged.Rutor.Cookie)
+	if merged.Kinozal.Cookie != "live_cookie=abc" {
+		t.Errorf("cookie потеряна при восстановлении: %q", merged.Kinozal.Cookie)
 	}
 	if merged.DevKey != "live-devkey" {
 		t.Errorf("devkey потерян: %q", merged.DevKey)
 	}
-	if merged.Rutor.Host != "https://rutor.new" {
-		t.Errorf("настройка из архива не применилась: %q", merged.Rutor.Host)
+	if merged.Kinozal.Host != "https://kinozal.new" {
+		t.Errorf("настройка из архива не применилась: %q", merged.Kinozal.Host)
 	}
 }
 
@@ -224,14 +224,14 @@ func TestRestoringACredentialFreeBackupKeepsLiveCredentials(t *testing.T) {
 // the whole point of exporting with them.
 func TestArchiveCredentialsWinOverLiveOnes(t *testing.T) {
 	live := app.DefaultConfig()
-	live.Rutor.Login = app.LoginSettings{U: "old", P: "old"}
+	live.Kinozal.Login = app.LoginSettings{U: "old", P: "old"}
 
 	incoming := app.DefaultConfig()
-	incoming.Rutor.Login = app.LoginSettings{U: "new", P: "new"}
+	incoming.Kinozal.Login = app.LoginSettings{U: "new", P: "new"}
 
 	merged := mergeConfigCredentials(incoming, live)
-	if merged.Rutor.Login.U != "new" || merged.Rutor.Login.P != "new" {
-		t.Errorf("credentials из архива не победили: %+v", merged.Rutor.Login)
+	if merged.Kinozal.Login.U != "new" || merged.Kinozal.Login.P != "new" {
+		t.Errorf("credentials из архива не победили: %+v", merged.Kinozal.Login)
 	}
 }
 

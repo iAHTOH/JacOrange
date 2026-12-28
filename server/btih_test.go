@@ -24,7 +24,7 @@ func TestTorrentsSearchByBTIHOrMagnet(t *testing.T) {
 	now := time.Now().UTC()
 	err := s.DB.SaveBucket(bucketKey, map[string]storage.TorrentDetails{
 		"https://tracker.example/1": {
-			"trackerName": "rutor", "url": "https://tracker.example/1",
+			"trackerName": "kinozal", "url": "https://tracker.example/1",
 			"title": "Матрица (1999) HDRip", "name": "Матрица", "originalname": "The Matrix",
 			"magnet": magnet, "types": []string{"movie"}, "relased": 1999,
 			"createTime": now.Format(time.RFC3339), "updateTime": now.Format(time.RFC3339),

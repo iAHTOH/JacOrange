@@ -96,7 +96,7 @@ func TestBadSchedulesAreRejected(t *testing.T) {
 func TestOnlyCurlJobsAreAccepted(t *testing.T) {
 	in := `
 # a comment
-*/5 * * * *    curl -s "http://127.0.0.1:9117/cron/rutor/parse"
+*/5 * * * *    curl -s "http://127.0.0.1:9117/cron/kinozal/parse"
 30 4 * * *     curl -s "http://127.0.0.1:9117/cron/rudub/parse?limit_page=20"
 
 */5 * * * *    rm -rf /
@@ -108,7 +108,7 @@ func TestOnlyCurlJobsAreAccepted(t *testing.T) {
 	if len(jobs) != 2 {
 		t.Fatalf("got %d jobs, want 2: %+v", len(jobs), jobs)
 	}
-	if jobs[0].url != "http://127.0.0.1:9117/cron/rutor/parse" {
+	if jobs[0].url != "http://127.0.0.1:9117/cron/kinozal/parse" {
 		t.Errorf("url = %q", jobs[0].url)
 	}
 	if !strings.Contains(jobs[1].url, "limit_page=20") {
@@ -198,7 +198,7 @@ func TestJobFiresOverLoopbackHTTP(t *testing.T) {
 	defer srv.Close()
 
 	s := NewScheduler("", srv.URL, nil)
-	j := &job{url: srv.URL + "/cron/rutor/parse?limit_page=2", schedule: mustSchedule(t, "* * * * *")}
+	j := &job{url: srv.URL + "/cron/kinozal/parse?limit_page=2", schedule: mustSchedule(t, "* * * * *")}
 	s.jobs = []*job{j}
 	s.tick(t.Context(), time.Now())
 
@@ -210,7 +210,7 @@ func TestJobFiresOverLoopbackHTTP(t *testing.T) {
 	if gotMethod != http.MethodGet {
 		t.Errorf("method = %s", gotMethod)
 	}
-	if gotPath != "/cron/rutor/parse?limit_page=2" {
+	if gotPath != "/cron/kinozal/parse?limit_page=2" {
 		t.Errorf("path = %q", gotPath)
 	}
 }

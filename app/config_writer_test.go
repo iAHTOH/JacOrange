@@ -25,9 +25,9 @@ func TestMarshalYAMLRoundTripsSpecialCharacters(t *testing.T) {
 	}
 	for i, raw := range tricky {
 		cfg := DefaultConfig()
-		cfg.Rutor.Login.U = "user" + string(rune('a'+i))
-		cfg.Rutor.Login.P = raw
-		cfg.Rutor.Cookie = "sid=" + raw
+		cfg.Selezen.Login.U = "user" + string(rune('a'+i))
+		cfg.Selezen.Login.P = raw
+		cfg.Selezen.Cookie = "sid=" + raw
 		cfg.Postgres.DSN = "postgres://u:" + raw + "@localhost:5432/db?sslmode=disable"
 		cfg.Kinozal.Cookie = raw
 		cfg.Update.GitHubToken = raw
@@ -41,11 +41,11 @@ func TestMarshalYAMLRoundTripsSpecialCharacters(t *testing.T) {
 
 		var parsed Config
 		parseYAMLIntoConfig(out, &parsed)
-		if parsed.Rutor.Login.P != raw {
-			t.Errorf("case %d: Rutor.Login.P = %q, want %q", i, parsed.Rutor.Login.P, raw)
+		if parsed.Selezen.Login.P != raw {
+			t.Errorf("case %d: Selezen.Login.P = %q, want %q", i, parsed.Selezen.Login.P, raw)
 		}
-		if parsed.Rutor.Cookie != "sid="+raw {
-			t.Errorf("case %d: Rutor.Cookie = %q, want %q", i, parsed.Rutor.Cookie, "sid="+raw)
+		if parsed.Selezen.Cookie != "sid="+raw {
+			t.Errorf("case %d: Selezen.Cookie = %q, want %q", i, parsed.Selezen.Cookie, "sid="+raw)
 		}
 		if parsed.Postgres.DSN != cfg.Postgres.DSN {
 			t.Errorf("case %d: Postgres.DSN = %q, want %q", i, parsed.Postgres.DSN, cfg.Postgres.DSN)
@@ -62,7 +62,7 @@ func TestMarshalYAMLRoundTripsSpecialCharacters(t *testing.T) {
 func TestMarshalYAMLSpecialListsAndNestedSecretsRoundTrip(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.TrustedProxies = []string{"127.0.0.1", "10.0.0.0/8"}
-	cfg.LiveSearch.Trackers = []string{"rutor", "kinozal"}
+	cfg.LiveSearch.Trackers = []string{"selezen", "kinozal"}
 	cfg.P2P.Federation.BootstrapPeers = []string{"/ip4/1.2.3.4/tcp/6881/p2p/abc"}
 	cfg.GlobalProxy = []ProxySettings{{
 		Pattern:  `\.onion`,
@@ -78,7 +78,7 @@ func TestMarshalYAMLSpecialListsAndNestedSecretsRoundTrip(t *testing.T) {
 	if len(parsed.TrustedProxies) != 2 || parsed.TrustedProxies[1] != "10.0.0.0/8" {
 		t.Errorf("TrustedProxies = %v", parsed.TrustedProxies)
 	}
-	if len(parsed.LiveSearch.Trackers) != 2 || parsed.LiveSearch.Trackers[0] != "rutor" {
+	if len(parsed.LiveSearch.Trackers) != 2 || parsed.LiveSearch.Trackers[0] != "selezen" {
 		t.Errorf("LiveSearch.Trackers = %v", parsed.LiveSearch.Trackers)
 	}
 	if len(parsed.P2P.Federation.BootstrapPeers) != 1 || parsed.P2P.Federation.BootstrapPeers[0] != cfg.P2P.Federation.BootstrapPeers[0] {
@@ -91,7 +91,7 @@ func TestMarshalYAMLSpecialListsAndNestedSecretsRoundTrip(t *testing.T) {
 
 func TestMarshalYAMLLoadConfigRoundTripFromDisk(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Rutor.Cookie = "a=1; b=\"two\"; c='three'; d=back\\slash # tail\nnext"
+	cfg.Selezen.Cookie = "a=1; b=\"two\"; c='three'; d=back\\slash # tail\nnext"
 	cfg.Postgres.DSN = "postgres://u:p'a\"s\\s#@127.0.0.1:5432/db?sslmode=disable"
 	dir := t.TempDir()
 	path := filepath.Join(dir, "init.yaml")
@@ -102,8 +102,8 @@ func TestMarshalYAMLLoadConfigRoundTripFromDisk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
-	if loaded.Rutor.Cookie != cfg.Rutor.Cookie {
-		t.Errorf("Cookie = %q, want %q", loaded.Rutor.Cookie, cfg.Rutor.Cookie)
+	if loaded.Selezen.Cookie != cfg.Selezen.Cookie {
+		t.Errorf("Cookie = %q, want %q", loaded.Selezen.Cookie, cfg.Selezen.Cookie)
 	}
 	if loaded.Postgres.DSN != cfg.Postgres.DSN {
 		t.Errorf("DSN = %q, want %q", loaded.Postgres.DSN, cfg.Postgres.DSN)

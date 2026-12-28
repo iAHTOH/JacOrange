@@ -27,7 +27,7 @@ func TestFindByBTIHReturnsAllPostings(t *testing.T) {
 	// unrelated record in the same bucket.
 	if err := s.SaveBucket("matrix:matrix", map[string]storage.TorrentDetails{
 		"https://tracker.example/1": {
-			"trackerName": "rutor", "url": "https://tracker.example/1",
+			"trackerName": "kinozal", "url": "https://tracker.example/1",
 			"title": "Матрица (1999) HDRip", "name": "Матрица", "originalname": "The Matrix",
 			"magnet": magnetWithBTIH(h1, "&dn=matrix"), "types": []string{"movie"},
 			"createTime": now.Format(time.RFC3339), "updateTime": now.Format(time.RFC3339),
@@ -43,7 +43,7 @@ func TestFindByBTIHReturnsAllPostings(t *testing.T) {
 	}
 	if err := s.SaveBucket("dune:dune", map[string]storage.TorrentDetails{
 		"https://tracker.example/3": {
-			"trackerName": "rutor", "url": "https://tracker.example/3",
+			"trackerName": "kinozal", "url": "https://tracker.example/3",
 			"title": "Дюна (2021) 1080p", "name": "Дюна", "originalname": "Dune",
 			"magnet": magnetWithBTIH(h2, "&dn=dune"), "types": []string{"movie"},
 			"createTime": now.Format(time.RFC3339), "updateTime": now.Format(time.RFC3339),

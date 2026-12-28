@@ -11,14 +11,13 @@ func TestGetTorrentIDFromURL(t *testing.T) {
 		url     string
 		want    int
 	}{
-		{"rutor", "https://rutor.is/torrent/12345/matrix", 12345},
 		{"torrentby", "https://torrentby.org/6789/matrix", 6789},
 		{"torrentby", "https://torrentby.org/torrent/544/", 544},
 		{"megapeer", "https://megapeer.vip/torrent/555", 555},
 		{"selezen", "https://selezen.org/relizy-ot-selezen/77-matrix/", 77},
-		{"rutor", "", 0},
-		{"rutor", "https://rutor.is/torrent/abc", 0},
-		{"unknown", "https://rutor.is/torrent/12345/matrix", 0},
+		{"megapeer", "", 0},
+		{"megapeer", "https://megapeer.vip/torrent/abc", 0},
+		{"unknown", "https://megapeer.vip/torrent/555", 0},
 	}
 	for _, c := range cases {
 		if got := GetTorrentIDFromURL(c.tracker, c.url); got != c.want {
@@ -29,29 +28,29 @@ func TestGetTorrentIDFromURL(t *testing.T) {
 
 func TestFindByTrackerIDMatchesOnlySameTrackerAndNumericID(t *testing.T) {
 	bucket := map[string]TorrentDetails{
-		"https://rutor.is/torrent/100/old-slug": {
-			"trackerName": "rutor",
-			"url":         "https://rutor.is/torrent/100/old-slug",
+		"https://megapeer.vip/torrent/100/old-slug": {
+			"trackerName": "megapeer",
+			"url":         "https://megapeer.vip/torrent/100/old-slug",
 		},
 		"https://kinozal.example/details.php?id=100": {
 			"trackerName": "kinozal",
 		},
 	}
 
-	oldURL, ok := FindByTrackerID(bucket, "rutor", "https://rutor.is/torrent/100/new-slug")
-	if !ok || oldURL != "https://rutor.is/torrent/100/old-slug" {
-		t.Errorf("FindByTrackerID = (%q, %v), want old rutor URL and true", oldURL, ok)
+	oldURL, ok := FindByTrackerID(bucket, "megapeer", "https://megapeer.vip/torrent/100/new-slug")
+	if !ok || oldURL != "https://megapeer.vip/torrent/100/old-slug" {
+		t.Errorf("FindByTrackerID = (%q, %v), want old megapeer URL and true", oldURL, ok)
 	}
 
-	if oldURL, ok := FindByTrackerID(bucket, "rutor", "https://rutor.is/torrent/200/new-slug"); ok || oldURL != "" {
+	if oldURL, ok := FindByTrackerID(bucket, "megapeer", "https://megapeer.vip/torrent/200/new-slug"); ok || oldURL != "" {
 		t.Errorf("different numeric ID matched: (%q, %v)", oldURL, ok)
 	}
-	if oldURL, ok := FindByTrackerID(bucket, "rutor", "https://rutor.is/torrent/200/"); ok || oldURL != "" {
+	if oldURL, ok := FindByTrackerID(bucket, "megapeer", "https://megapeer.vip/torrent/200/"); ok || oldURL != "" {
 		t.Errorf("different numeric ID matched: (%q, %v)", oldURL, ok)
 	}
 
-	// Same numeric id under another tracker must not be confused with rutor.
-	if oldURL, ok := FindByTrackerID(bucket, "megapeer", "https://megapeer.vip/torrent/100"); ok || oldURL != "" {
+	// Same numeric id under another tracker must not be confused with megapeer.
+	if oldURL, ok := FindByTrackerID(bucket, "torrentby", "https://torrentby.org/100/matrix"); ok || oldURL != "" {
 		t.Errorf("other tracker matched: (%q, %v)", oldURL, ok)
 	}
 }
@@ -60,7 +59,7 @@ func TestUpdateFullDetailsQualityVoiceLanguageAndSeasons(t *testing.T) {
 	t.Run("1080p movie with NBSP size", func(t *testing.T) {
 		rec := TorrentDetails{
 			"title":       "Matrix (1999) 1080p BDRip",
-			"trackerName": "rutor",
+			"trackerName": "kinozal",
 			"types":       []string{"movie"},
 			"sizeName":    "2\u00a0GB",
 		}
@@ -113,7 +112,7 @@ func TestUpdateFullDetailsQualityVoiceLanguageAndSeasons(t *testing.T) {
 	t.Run("720p dub and voice studio from title", func(t *testing.T) {
 		rec := TorrentDetails{
 			"title":       "Фильм (2026) 720p дубляж, Горчаков",
-			"trackerName": "rutor",
+			"trackerName": "kinozal",
 			"types":       []string{"movie"},
 		}
 		UpdateFullDetails(rec)
@@ -132,7 +131,7 @@ func TestUpdateFullDetailsQualityVoiceLanguageAndSeasons(t *testing.T) {
 	t.Run("ukrainian language marker", func(t *testing.T) {
 		rec := TorrentDetails{
 			"title":       "Фільм (2026) 1080p українськ",
-			"trackerName": "rutor",
+			"trackerName": "kinozal",
 			"types":       []string{"movie"},
 		}
 		UpdateFullDetails(rec)
@@ -144,7 +143,7 @@ func TestUpdateFullDetailsQualityVoiceLanguageAndSeasons(t *testing.T) {
 	t.Run("multi season range", func(t *testing.T) {
 		rec := TorrentDetails{
 			"title":       "Show 1-3 сезон (2024) 720p",
-			"trackerName": "rutor",
+			"trackerName": "kinozal",
 			"types":       []string{"serial"},
 		}
 		UpdateFullDetails(rec)
@@ -176,7 +175,7 @@ func TestUpdateFullDetailsMinesVoicesFromFFProbe(t *testing.T) {
 
 	rec := TorrentDetails{
 		"title":       "Film (2026) 1080p",
-		"trackerName": "rutor",
+		"trackerName": "kinozal",
 		"types":       []string{"movie"},
 		"magnet":      "magnet:?xt=urn:btih:abc",
 	}

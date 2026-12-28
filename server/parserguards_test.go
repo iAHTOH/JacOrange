@@ -51,8 +51,8 @@ func TestParsersKeepOneRunFlag(t *testing.T) {
 				name, len(names), names)
 		}
 	}
-	if checked < 12 {
-		t.Errorf("проверено парсеров: %d, ожидалось не меньше 12 — тест перестал их находить", checked)
+	if checked < 11 {
+		t.Errorf("проверено парсеров: %d, ожидалось не меньше 11 — тест перестал их находить", checked)
 	}
 }
 

@@ -21,7 +21,6 @@ import (
 	"jacorange/cron/megapeer"
 	"jacorange/cron/nnmclub"
 	"jacorange/cron/rudub"
-	"jacorange/cron/rutor"
 	"jacorange/cron/rutracker"
 	"jacorange/cron/rutrackerru"
 	"jacorange/cron/selezen"
@@ -202,16 +201,6 @@ var parserRuntimeDefs = []parserRuntimeDef{
 		New:    func(cfg app.Config, db storage.Store, dataDir string) any { return rudub.New(cfg, db, dataDir) },
 		Bind:   func(s *Server, p any) { s.RudubParser = p.(*rudub.Parser) },
 		Routes: []parserRoute{route("/cron/rudub/parse", func(s *Server) http.HandlerFunc { return s.handleCronRudubParse })},
-	},
-	{
-		Def:  parserDef("rutor"),
-		New:  func(cfg app.Config, db storage.Store, dataDir string) any { return rutor.New(cfg, db, dataDir) },
-		Bind: func(s *Server, p any) { s.RutorParser = p.(*rutor.Parser) },
-		Routes: crudRoutes("rutor",
-			func(s *Server) http.HandlerFunc { return s.handleCronRutorParse },
-			func(s *Server) http.HandlerFunc { return s.handleCronRutorUpdateTasksParse },
-			func(s *Server) http.HandlerFunc { return s.handleCronRutorParseAllTask },
-			func(s *Server) http.HandlerFunc { return s.handleCronRutorParseLatest }),
 	},
 	{
 		Def:  parserDef("rutracker"),

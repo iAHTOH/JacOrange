@@ -135,7 +135,7 @@ func TestRecordCronRunsIgnoresOtherRequests(t *testing.T) {
 	}))
 	for _, req := range []*http.Request{
 		httptest.NewRequest(http.MethodGet, "/stats/parsers", nil),
-		httptest.NewRequest(http.MethodPost, "/cron/rutor/parse", nil),
+		httptest.NewRequest(http.MethodPost, "/cron/kinozal/parse", nil),
 	} {
 		h.ServeHTTP(httptest.NewRecorder(), req)
 	}

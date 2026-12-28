@@ -40,7 +40,7 @@ func (c *countingStore) StorageStats(ctx context.Context) (storage.StorageStats,
 			{Name: "torrent_sources", Rows: 428385, Bytes: 129_000_000, TableBytes: 100_000_000, IndexBytes: 29_000_000},
 		},
 		Trackers: []storage.StorageTracker{
-			{Tracker: "rutor", Torrents: 361597},
+			{Tracker: "kinozal", Torrents: 361597},
 			{Tracker: "nnmclub", Torrents: 51596},
 		},
 	}, nil
@@ -73,7 +73,7 @@ func TestStatsDBIsCachedForAMinute(t *testing.T) {
 		if got.Torrents != 410875 || got.Sources != 428385 || got.Bytes != 829_000_000 {
 			t.Fatalf("numbers did not survive the round trip: %+v", got)
 		}
-		if len(got.Tables) != 2 || got.Tables[0].Name != "torrents" || got.Trackers[0].Tracker != "rutor" {
+		if len(got.Tables) != 2 || got.Tables[0].Name != "torrents" || got.Trackers[0].Tracker != "kinozal" {
 			t.Fatalf("tables/trackers missing: %+v", got)
 		}
 	}
