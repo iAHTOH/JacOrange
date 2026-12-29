@@ -416,6 +416,24 @@ func TestStatsDBPageHasNoPerTrackerBreakdown(t *testing.T) {
 	}
 }
 
+// Колонки таблицы статистики сортируются кликом по заголовку (и с клавиатуры
+// через кнопку внутри th), с переключением направления и aria-sort.
+func TestStatsTableHasClickableColumnSorting(t *testing.T) {
+	body := readWWW(t, "stats.html")
+	if got := strings.Count(body, `data-sort="`); got != 8 {
+		t.Errorf("stats.html: сортируемых столбцов %d, ожидалось 8", got)
+	}
+	for _, want := range []string{
+		`data-sort="name"`, `data-sort="lastnewtor"`, `data-sort="alltorrents"`,
+		`aria-sort="ascending"`, `handleSortHeaderClick`, `sort-btn`, `sort-arrow`,
+		`updateSortIndicators`, `compareSortItems`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("stats.html: сортировка по клику потеряла %q", want)
+		}
+	}
+}
+
 func TestSettingsListsEveryConfigurableTracker(t *testing.T) {
 	// Секции трекеров теперь читает и сохраняет /trackers (см. выше), поэтому
 	// список из settings.html ушёл; тест оставлен, чтобы поймать возврат
