@@ -867,20 +867,6 @@
             </tbody>
           </table>` : '';
 
-        const trackers = (db.trackers || []);
-        const trackersHtml = trackers.length ? `
-          <div class="mt-5">
-            <div class="text-xs text-gray-600 dark:text-gray-400 mb-2 font-medium">По трекерам</div>
-            <div class="flex flex-wrap gap-2">
-              ${trackers.map(t => `
-                <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs bg-gray-50 dark:bg-gray-800/60
-                             border border-gray-200 dark:border-gray-700/60 text-gray-700 dark:text-gray-300">
-                  <span class="font-medium">${escapeHtml(t.tracker || '—')}</span>
-                  <span class="stat-number text-gray-900 dark:text-gray-100">${num(t.torrents)}</span>
-                </span>`).join('')}
-            </div>
-          </div>` : '';
-
         const stamp = db.newest
           ? `<div class="mt-4 text-xs text-gray-500 dark:text-gray-400">
                Самая свежая запись: ${escapeHtml(formatLocalDateTime(new Date(db.newest)))}${db.oldest ? `, самая старая: ${escapeHtml(formatLocalDateTime(new Date(db.oldest)))}` : ''}
@@ -903,7 +889,6 @@
             </div>
             <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">${boxes.join('')}</div>
             ${tablesHtml}
-            ${trackersHtml}
             ${stamp}
           </div>`;
       };

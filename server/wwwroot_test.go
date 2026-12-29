@@ -405,6 +405,17 @@ func TestEveryTrackerHasLocalIcon(t *testing.T) {
 	}
 }
 
+// Карточка БД показывает только сводку по базе; разбивка «По трекерам»
+// дублировала таблицу статистики трекеров и была убрана.
+func TestStatsDBPageHasNoPerTrackerBreakdown(t *testing.T) {
+	body := readWWW(t, "stats.html")
+	for _, gone := range []string{"По трекерам", "db.trackers", "trackersHtml"} {
+		if strings.Contains(body, gone) {
+			t.Errorf("stats.html: в карточке БД снова появился блок «По трекерам» (%q)", gone)
+		}
+	}
+}
+
 func TestSettingsListsEveryConfigurableTracker(t *testing.T) {
 	// Секции трекеров теперь читает и сохраняет /trackers (см. выше), поэтому
 	// список из settings.html ушёл; тест оставлен, чтобы поймать возврат
