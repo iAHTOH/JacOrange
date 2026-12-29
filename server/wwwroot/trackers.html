@@ -318,10 +318,13 @@
       function routeCell(t) {
         var out = '';
         if (t.route === 'flare') {
-          out += '<span class="tk-tag" style="color:var(--st-info-fg);background:var(--st-info-bg)">flare</span>';
-          if (t.cfSince) out += ' <span class="tk-tag text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-gray-800">CF</span>';
+          var tip = t.cfSince
+            ? 'Маршрут через Byparr: сайт отдаёт Cloudflare-проверку, определённую автоматически'
+            : 'Маршрут через Byparr: включено в настройках (fetchmode: flaresolverr)';
+          out += '<span class="tk-tag" title="' + esc(tip) + '" style="color:var(--st-info-fg);background:var(--st-info-bg)">flare</span>';
+          if (t.cfSince) out += ' <span class="tk-tag text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-gray-800" title="Cloudflare-проверка определена автоматически">CF</span>';
         } else {
-          out += '<span class="tk-tag text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-gray-800">standard</span>';
+          out += '<span class="tk-tag text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-gray-800" title="Запросы идут напрямую, без браузера">standard</span>';
         }
         if (t.auth === 'session') out += ' <span class="tk-tag" style="color:var(--st-ok-fg);background:var(--st-ok-bg)">auth</span>';
         else if (t.auth !== 'none') out += ' <span class="tk-tag text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-gray-800">' + esc(t.auth) + '</span>';
@@ -333,13 +336,14 @@
         '<path d="M12 3.5v2.2M12 18.3v2.2M4.2 7.9l1.9 1.1M17.9 15l1.9 1.1M4.2 16.1l1.9-1.1M17.9 9l1.9-1.1"/></svg>';
 
       // Иконки трекеров лежат локально в img/ico и раздаются с суточным кэшем.
-      // bitruapi использует логотип bitru; для остальных без отдельного файла
-      // сразу показываем нейтральную заглушку, не создавая лишний 404.
-      var TRACKER_ICONS = { bitruapi: 'bitru', rudub: '', subsplease: '', rutrackerru: '', uztracker: '' };
+      // bitruapi использует логотип bitru; слитные имена вида
+      // "nnmclub, kinozal" берут иконку первого трекера, остальное — default.
+      var TRACKER_ICONS = { bitruapi: 'bitru', 'rutracker-ru': 'rutrackerru' };
       function trackerIconPath(name) {
-        var safe = String(name || '').toLowerCase().replace(/[^a-z0-9_-]/g, '');
+        var raw = String(name || '').split(/[,\s+]+/).filter(Boolean)[0] || '';
+        var safe = raw.toLowerCase().replace(/[^a-z0-9_-]/g, '');
         if (Object.prototype.hasOwnProperty.call(TRACKER_ICONS, safe)) safe = TRACKER_ICONS[safe];
-        return safe ? './img/ico/' + safe + '.ico' : '';
+        return './img/ico/' + (safe || 'default') + '.ico';
       }
       function trackerIconHTML(name) {
         var path = trackerIconPath(name);
@@ -511,8 +515,9 @@
       var FIELDS = [
         { k: 'host', label: 'Адрес трекера', hint: 'Основной адрес сайта трекера' },
         { k: 'alias', label: 'Зеркало трекера', hint: 'Заменяет основной адрес в запросах, если задано' },
-        { k: 'fetchmode', label: 'Способ подключения', kind: 'select',
-          options: [['', 'Напрямую (по умолчанию)'], ['flaresolverr', 'Через Byparr / FlareSolverr']] },
+        { k: 'fetchmode', label: 'Способ подключения (подсказка)', kind: 'select',
+          options: [['', 'Авто: напрямую, при CF — через Byparr'], ['flaresolverr', 'Всегда через Byparr / FlareSolverr']],
+          hint: 'Фактический маршрут определяется автоматически и показан в столбце «Маршрут»: CF-домены идут через flare.' },
         { k: 'parseDelay', label: 'Пауза между запросами, мс', kind: 'number',
           hint: 'Пауза между запросами внутри одного прогона парсера' },
         { k: 'login.u', label: 'Логин на трекере' },

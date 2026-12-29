@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"jacorange/app"
 )
 
 // pages are the documents served to a browser.
@@ -376,6 +378,30 @@ func TestTrackersPageShowsLocalTrackerIcons(t *testing.T) {
 		if !strings.Contains(page, want) {
 			t.Errorf("trackers.html: иконки трекеров потеряли %q", want)
 		}
+	}
+}
+
+// Every tracker the server can serve must have a bundled icon; pages must
+// resolve merged names ("nnmclub, kinozal") to the first tracker's icon
+// instead of requesting a nonexistent combined filename from the network.
+func TestEveryTrackerHasLocalIcon(t *testing.T) {
+	for _, def := range app.ParserDefs() {
+		path := "img/ico/" + strings.ToLower(def.Name) + ".ico"
+		if _, err := fs.Stat(staticFS(), path); err != nil {
+			t.Errorf("нет локальной иконки %s для трекера %s: %v", path, def.Name, err)
+		}
+	}
+	for _, page := range []string{"index.html", "stats.html", "trackers.html"} {
+		body := readWWW(t, page)
+		if !strings.Contains(body, "TRACKER_ICON") {
+			t.Errorf("%s: нет таблицы/хелпера локальных иконок трекеров", page)
+		}
+	}
+	if body := readWWW(t, "index.html"); !strings.Contains(body, "split(/[,\\s+]+/)") {
+		t.Error("index.html: составное имя трекера не разбирается для выбора иконки")
+	}
+	if body := readWWW(t, "stats.html"); !strings.Contains(body, "split(/[,\\s+]+/)") {
+		t.Error("stats.html: составное имя трекера не разбирается для выбора иконки")
 	}
 }
 

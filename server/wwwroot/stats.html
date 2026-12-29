@@ -599,24 +599,18 @@
         skip: Number(item.tracks?.skip) || 0
       });
 
-      const toSafeIconName = (name) => {
-        const base = (name || '').toString().toLowerCase();
-        const safe = base.replace(/[^a-z0-9_-]/g, '-');
-        return safe.replace(/-+/g, '-').replace(/^-|-$/g, '') || 'default';
+      const TRACKER_ICON_ALIASES = { bitruapi: 'bitru', 'rutracker-ru': 'rutrackerru' };
+      const trackerIconSlug = (name) => {
+        const first = String(name || '').split(/[,\s+]+/).filter(Boolean)[0] || '';
+        const safe = first.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+        return TRACKER_ICON_ALIASES[safe] || safe || 'default';
       };
-
-      const getSafeIconPath = (item) => {
-        const rawName = (item.trackerName || '').toLowerCase();
-        const safeName = rawName.replace(/[^a-z0-9_-]/g, '');
-        const finalName = safeName || 'default';
-        return `./img/ico/${finalName}.ico`;
-      };
+      const getSafeIconPath = (item) => `./img/ico/${trackerIconSlug(item.trackerName)}.ico`;
 
       const renderCard = (item) => {
         const tracks = getTracksData(item);
         const name = item.trackerName || '—';
         const nameSafe = escapeHtml(name);
-        const icoName = toSafeIconName(item.trackerName);
         const ico = escapeAttr(getSafeIconPath(item));
 
         return `
