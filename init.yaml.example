@@ -7,8 +7,8 @@
 # after a space put the value in double quotes (`p: "pa # word"`).
 # Comments are written on their own line throughout this file for readability.
 #
-# Note: parsing is NOT scheduled by jacorange itself. Use the `crontab` file in the
-# repo root (system cron -> curl to /cron/<tracker>/...) to drive parse runs.
+# Set postgres.dsn before starting. For scheduled parsing, use the built-in
+# scheduler or system cron, not both. See the Scheduler section below.
 
 # ── Server ────────────────────────────────────────────────────────────────────
 
@@ -67,7 +67,7 @@ logParsers: false
 
 # ── API access ────────────────────────────────────────────────────────────────
 
-# Enable /stats/* endpoints without API key
+# Generate stats.json and serve tracker/torrent statistics. Panel auth still applies.
 openstats: true
 # Enable /sync/fdb/torrents (V2 protocol) without API key
 opensync: true
@@ -97,7 +97,7 @@ timeStatsUpdate: 90
 #   100 = GC when heap doubles since last collection (Go default).
 #    50 = GC when heap grows 50% — twice as frequent, lower peak usage.
 #    20 = very aggressive; suitable for very tight memory budgets.
-#   -1  = disable GC entirely (not recommended).
+#   Non-positive values use the JacOrange default of 50.
 
 memlimit: 0
 gcpercent: 50
@@ -206,8 +206,9 @@ auth:
 # приложение не стартует. Схема и индексы (включая pg_trgm) создаются при
 # старте автоматически.
 #
-#   dsn       — стандартная строка подключения libpq
-#   max_conns — размер pgxpool (0 = 4 × CPU)
+#   dsn       — строка подключения libpq; пароль можно передать через PGPASSWORD
+#   max_conns — размер pgxpool (0 = значение по умолчанию pgxpool)
+# Изменение обоих параметров требует перезапуска JacOrange.
 
 postgres:
   dsn: ""
@@ -215,7 +216,7 @@ postgres:
 
 # ── Hybrid P2P node (see internal/p2p) ────────────────────────────────────────
 # The local DHT participant, the ut_metadata spider and the BEP 44 federation.
-# Uses the PostgreSQL info-hash-keyed schema. external_addr is what the outside world sees ("host:port");
+# PostgreSQL indexes publications by info-hash. external_addr is the public "host:port";
 # it is also the &x.pe= hint put into the magnets handed to clients, so a
 # client can reach this node even when every tracker is blocked.
 
@@ -366,6 +367,8 @@ Kinozal:
 
 # ── NNMClub ───────────────────────────────────────────────────────────────────
 # Auth: REQUIRED for magnet links  |  CF-protected
+# Optional: JACORANGE_NNMCLUB_PASSKEY enables the local announce proxy for
+# TorrServer. Set it in the server environment, not in this file.
 # Either set login: u/p (preferred — the session is renewed automatically),
 # or paste a static cookie ("bb_session=...; bb_data=...").
 # Without either, only metadata is available.
@@ -639,8 +642,9 @@ Anibelka:
 # and then remove the system crontab entry.
 #
 # schedulerfile is read relative to the working directory. It is the same file
-# system cron would use, so there is nothing to migrate and no second place to
-# describe a schedule. Only `curl -s "<url>"` lines are accepted and nothing is
+# system cron would use. The built-in scheduler adds devkey or apikey to
+# 127.0.0.1:<listenport> jobs. Configure one of these keys; system cron must
+# supply credentials itself. Only `curl -s "<url>"` lines are accepted and nothing is
 # passed to a shell; anything else is logged and skipped.
 #
 # The file is re-read when it changes, so an edit needs no restart, and this
@@ -704,15 +708,16 @@ SubsPlease:
 #
 # The index only holds what a parse sweep has already walked past, so a client
 # browsing a fresh release got an empty answer. With this on, Lampa requests
-# (/api/v1.0/torrents, /api/v1.0/qualitys and /api/v2.0/indexers/.../results)
-# return the current index snapshot immediately and refresh it in the
-# background; the next request sees fresh rows, including new trackers.
+# (/api/v1.0/torrents and /api/v2.0/indexers/.../results) return visible rows
+# immediately and refresh in the background. With no visible rows they wait
+# up to timeout_ms. /api/v1.0/qualitys always returns the current table first.
 # Response caching is bypassed while live search is on so the refreshed index
 # is visible right away. Torznab/Prowlarr still only look up an empty result
 # synchronously and wait up to timeout_ms.
 #
-# timeout_ms is the synchronous wait budget; a background lookup may run up to
-# twice as long on its own context. cache_seconds memoises one lookup per query
+# timeout_ms is the synchronous wait budget; the background budget is twice
+# that, with a minimum of 2 × (solver timeout + 20s) when the solver is on.
+# cache_seconds memoises one lookup per query
 # (the refresh interval on the next request); 0 disables the memo.
 # trackers: omit the key (or set empty) = every tracker that supports on-demand
 # search (rutracker, rutrackerru, nnmclub, kinozal, bitru, uztracker). A

@@ -1,9 +1,10 @@
 # JacOrange
 
-A multi-tracker torrent aggregator in a single Go binary. 26 parsers cover 25
-trackers — mostly Russian and Ukrainian, plus one English-language anime release
-group — feeding one database behind search, sync and stats APIs, with
-a Jackett-compatible endpoint for clients that expect one.
+[Русский](README.ru.md) · [PostgreSQL schema (Russian)](doc/01-database.md)
+
+JacOrange indexes torrents from 25 trackers in PostgreSQL. One Go binary
+includes 26 parsers (two for Bitru), a web UI, Lampa search, Jackett JSON,
+Torznab XML, the Prowlarr API, statistics and synchronization.
 
 Three things it does that a plain indexer proxy does not:
 
@@ -12,11 +13,8 @@ Three things it does that a plain indexer proxy does not:
   automatic — a tracker that goes behind Cloudflare starts being routed through
   it without a config change. The official Docker image ships Byparr and a local
   gost proxy; an external FlareSolverr/Byparr is still supported.
-- **One binary, and it works offline.** The web UI, every parser and the
-  database engine are compiled in; the host binary needs no Node, no Python and
-  no companion service. The admin UI loads nothing from a CDN, so it renders on
-  a box with no outbound internet. The Docker image is self-contained too: the
-  solver and proxy run inside the same container.
+- **Embedded UI.** Pages, styles, fonts and icons ship with the application.
+  The panel needs no CDN. PostgreSQL runs separately.
 - **Parser health is visible.** `/trackers` shows every parser's last run, the
   route it actually took and whether its session still authorizes — so a tracker
   that quietly stopped returning records shows up without anyone reading a log.
@@ -33,7 +31,7 @@ itself a port of the C# project [jacred](https://github.com/jacred-fdb/jacred).
 The license is the GNU General Public License v3; `LICENSE` is the original text
 of the upstream project, unchanged, and stays that way — this fork is
 distributed under the same terms. What the fork changes: the storage engine
-(PostgreSQL keyed by info-hash instead of the bucket files), the Cloudflare
+(PostgreSQL with unique publication URLs and merging by info-hash at query time), the Cloudflare
 solver (Byparr speaking the FlareSolverr protocol, bundled into the Docker
 image) and the P2P module.
 
@@ -54,7 +52,7 @@ image) and the P2P module.
 - [Parser Logging](#parser-logging)
 - [Cron Examples](#cron-examples)
 - [Debug and Profiling](#debug-and-profiling)
-- [Database Structure](#database-structure)
+- [Data Directory](#data-directory)
 - [Utility Endpoints](#utility-endpoints)
 - [Releases (CI)](#releases-ci)
 
@@ -68,21 +66,39 @@ image) and the P2P module.
 
 ## Quick Start
 
+You need **PostgreSQL** and a binary from [Releases](https://github.com/iAHTOH/JacOrange/releases)
+or Go 1.26.12 or later to build from source. From the repository root:
+
 ```bash
-# Build for current platform
 go build -o ./Dist/jacorange ./cmd
-./Dist/jacorange
-# Listens on :9117 by default
-
-# Health check
-curl http://127.0.0.1:9117/health
-
-# Parse first page of kinozal
-curl http://127.0.0.1:9117/cron/kinozal/parse
-
-# Search
-curl "http://127.0.0.1:9117/api/v1.0/torrents?search=Interstellar"
+cp -n init.yaml.example init.yaml
 ```
+
+Create a database named `jacorange` owned by the `jacorange` role. Edit the
+existing section of `init.yaml`. Example for a local PostgreSQL server:
+
+```yaml
+postgres:
+  dsn: "host=127.0.0.1 port=5432 dbname=jacorange user=jacorange"
+  max_conns: 15
+```
+
+If a password is required, pass `PGPASSWORD` in the process environment.
+JacOrange creates tables and indexes on startup. For trigram search, the role
+needs permission to create `pg_trgm`, or a database administrator can install it
+beforehand. Startup fails with an empty `postgres.dsn` or an unreachable database.
+
+Run `./Dist/jacorange` from the directory containing `init.yaml`. In another terminal:
+
+```bash
+curl -fsS http://127.0.0.1:9117/health
+curl -fsS "http://127.0.0.1:9117/api/v1.0/torrents?search=Interstellar"
+```
+
+Open the [panel](http://127.0.0.1:9117/), change the temporary password on
+first login and run a parser from `/trackers`. An empty array `[]` means no
+matches yet. The example enables live search and disables scheduled parsing.
+For automatic collection, configure [cron](#cron-examples).
 
 ## Build for all platforms
 
@@ -111,7 +127,7 @@ jacorange-{version}-{gitSHA}.tar.gz   ← binaries + init.yaml.example
                                      (the web UI is embedded into each binary via //go:embed)
 ```
 
-Requires Go 1.21+. All binaries are statically linked (`CGO_ENABLED=0`), no external dependencies.
+Build with Go 1.26.12 or later (`CGO_ENABLED=0`). PostgreSQL is required at runtime.
 
 ---
 
@@ -124,7 +140,7 @@ Configuration file: `init.yaml` in working directory.
 ```yaml
 listenip: "any"              # IP to bind; "any" or empty = every interface
 listenport: 9117             # Listening port
-apikey: ""                   # API key required for /api/v1.0/* (empty = no auth)
+apikey: ""                   # Search key for Lampa, Jackett, Torznab and Prowlarr
 devkey: ""                   # Key for /dev, /debug, /cron, /jsondb (X-Dev-Key or ?devkey=)
 allow_unauthenticated_local: false # true — legacy: local IPs without a key (closed by default)
 trusted_proxies: []          # Reverse-proxy IP/CIDRs trusted for X-Forwarded-For/Proto
@@ -132,14 +148,15 @@ allowed_origins: []          # Allowed CORS origins; empty = same-origin only
 log: true                    # Enable logging
 logParsers: false            # Global gate for per-tracker parser logs (both must be true)
 maxreadfile: 200             # Cap on index keys one search may read (0 = no cap)
+search_timeout_ms: 10000     # Time limit for one local index search
 mergeduplicates: true        # Merge duplicate torrents from different trackers
 mergenumduplicates: true     # Merge numeric ID variations
-openstats: true              # Enable /stats/* endpoints (no auth)
+openstats: true              # Collect stats and serve tracker and torrent data
 opensync: true               # Enable /sync/fdb/torrents (V2 protocol, no auth)
 opensync_v1: false           # Enable /sync/torrents (V1 protocol, no auth)
 web: true                    # Serve web UI (index.html, stats.html, settings.html)
 timeStatsUpdate: 90          # Rebuild stats.json every N minutes
-memlimit: 0                  # Hard cap on Go heap in MB (0 = no limit)
+memlimit: 0                  # Soft Go memory target in MB (0 = no limit)
 gcpercent: 50                # GC frequency: lower = more GC, less peak RAM (default 50)
 ```
 
@@ -165,7 +182,7 @@ Where the login and password come from (first match wins):
        image: ghcr.io/iahtoh/jacorange:latest
        environment:
          - JACORANGE_AUTH_USER=admin
-         - JACORANGE_AUTH_PASSWORD=your-password
+         - JACORANGE_AUTH_PASSWORD
    ```
 
    While `JACORANGE_AUTH_PASSWORD` is set the panel cannot change the password —
@@ -199,7 +216,7 @@ variables) and log in as `admin`/`admin`.
 Control Go runtime memory usage. Essential on VPS with limited RAM.
 
 ```yaml
-memlimit: 1500   # Hard cap on Go heap in MB; GC becomes very aggressive near the limit
+memlimit: 1500   # Soft Go memory target in MB; GC becomes very aggressive near the limit
 gcpercent: 50    # Go's GOGC knob: 50 = GC at +50% heap growth (default 50, Go default is 100)
 ```
 
@@ -211,7 +228,8 @@ gcpercent: 50    # Go's GOGC knob: 50 = GC at +50% heap growth (default 50, Go d
 | 2 GB    | `1500`    | `30`        |
 | 4 GB+   | `0`       | `50`        |
 
-`memlimit: 0` disables the hard cap (Go default behaviour).
+`memlimit: 0` leaves the Go runtime setting intact. This soft target excludes
+Byparr, gost and PostgreSQL. The server uses 50 for `gcpercent <= 0`.
 
 `maxreadfile` bounds the cost of a single search: a very broad query can match
 thousands of index keys, and the cap limits how many of them one request may
@@ -260,17 +278,26 @@ How it works:
 
 The fast path is **not** `net/http`: it uses [bogdanfinn/tls-client](https://github.com/bogdanfinn/tls-client) with a Chrome TLS fingerprint. CloudFlare fingerprints the TLS ClientHello (JA3/JA4) and the HTTP/2 header order, so a Go handshake replaying a cookie that a real Chrome earned is a visible mismatch — the cookie is valid and the request still gets challenged. This applies to every CF tracker, not just the hard ones.
 
-A minimal compose setup is one container with no sidecars:
+Compose example for an existing PostgreSQL server. Put `init.yaml` and
+`crontab` in `./jacorange-data` and grant UID/GID `1000:1000` write access.
+Set `listenip: "any"` inside the container and use a database host reachable
+from the container in `postgres.dsn` (`127.0.0.1` points to the container itself).
 
 ```yaml
 services:
   jacorange:
     image: ghcr.io/iahtoh/jacorange:latest
     shm_size: "1gb"
+    ports:
+      - "127.0.0.1:9117:9117"
+    volumes:
+      - ./jacorange-data:/data
     environment:
-      # Optional upstream for embedded gost (SOCKS5/HTTP). Without it gost
-      # serves as a direct local proxy on 127.0.0.1:1080.
-      - JACORANGE_UPSTREAM_PROXY=socks5://user:password@proxy.example:1080
+      - PGPASSWORD
+      - JACORANGE_AUTH_USER
+      - JACORANGE_AUTH_PASSWORD
+      - JACORANGE_UPSTREAM_PROXY
+      - JACORANGE_NNMCLUB_PASSKEY
     restart: unless-stopped
 ```
 
@@ -364,7 +391,7 @@ update:
   auto: false              # install without asking, in the 03:00–05:00 window; a failed version is not retried
 ```
 
-Endpoints (local requests only, like every `/admin/*`):
+Administrator endpoints:
 
 | Endpoint | Description |
 |---|---|
@@ -380,17 +407,12 @@ curl -X POST "http://127.0.0.1:9117/admin/update/apply"
 
 ### On-Demand Search (livesearch)
 
-The index only holds what a parse sweep has already walked past. A client asking
-for a title nobody parsed yet — Lampa browsing a fresh release — used to get an
-empty answer, because the request never left the process. With `livesearch`
-enabled Lampa endpoints (`/api/v1.0/torrents`, `/api/v1.0/qualitys`,
-`/api/v2.0/indexers/.../results`) return the current index snapshot immediately
-and refresh it in the background. The client does not wait; whatever the
-trackers return is stored through the ordinary save path, so the next request
-sees fresh rows, including new trackers. Lampa responses are not cached while
-`livesearch` is on so the refreshed index is visible right away. Torznab and
-Prowlarr keep the synchronous path: trackers are asked only for an empty result
-and the client waits up to `timeout_ms`.
+Live search is enabled in `init.yaml.example` and disabled if the section is
+absent. By default it uses `bitru`, `kinozal`, `nnmclub`, `rutracker`,
+`rutrackerru` and `uztracker`. Set `livesearch.trackers` to restrict the list.
+Lampa card searches use year and content type hints. `/api/v1.0/qualitys`
+always returns the current table immediately and refreshes it in the background
+when live search is enabled.
 
 ```yaml
 livesearch:
@@ -474,6 +496,14 @@ How it behaves:
    internally when checking UzTracker. Torznab/Prowlarr and `/sync` keep
    getting cleaned magnets.
 
+10. **NNM-Club and TorrServer.** Set `JACORANGE_NNMCLUB_PASSKEY` in the JacOrange
+    environment to add `/tracker/nnmclub/announce` to NNM-Club magnets for Lampa.
+    TorrServer must be able to reach the JacOrange address in the magnet.
+    The proxy accepts local/private requests only and adds the key server-side.
+    Without the variable the proxy is omitted. A passkey error alone does not
+    mark a torrent dead. NNM-Club and Kinozal releases can also use public
+    fallback trackers for peer discovery.
+
 Per-tracker budget: the search page is one request, and up to
 `liveSearchRows` (4–12) results are stored per lookup — the rest the sweep will
 pick up.
@@ -517,6 +547,13 @@ nothing: **`trackscategory`** and **`tsuri`**. Both belonged to the TorrServer
 era, before the native analyzer; `tsuri` still defaults to
 `http://127.0.0.1:8090`, which is not contacted.
 
+### P2P node
+
+`p2p.enable: true` starts a DHT node. The [example](init.yaml.example) uses
+UDP port `6881`; publish `6881:6881/udp` in Docker to accept incoming traffic.
+Set `p2p.external_addr` to a reachable `host:port` for the `x.pe` magnet hint.
+Inspect the node with `GET /admin/p2p/status`.
+
 ### Sync (Multi-Instance)
 
 ```yaml
@@ -538,13 +575,13 @@ Kinozal:
   host: "https://kinozal.guru"   # Override default host; also what stored record URLs are keyed by
   alias: ""                      # Mirror to send requests to, while host stays the record key.
                                  # Honoured by kinozal, korsars, animelayer, torrentby, rutracker.
-  cookie: "uid=abc123; pass=..." # Session cookie (required for login-only trackers)
+  cookie: ""                     # Session cookie as an alternative to login
   useragent: ""                  # Override the UA on standard-mode requests. Required when cookie
                                  # holds a cf_clearance copied from a browser: CF binds that cookie
                                  # to the exact UA that earned it.
   login:
-    u: "username"
-    p: "password"
+    u: ""
+    p: ""
   parseDelay: 7000              # Delay between category/page requests in ms — the only pacing knob
   fetchmode: ""                 # "flaresolverr" skips the first CF-detection roundtrip (a hint only)
   insecureSkipVerify: false     # Accept invalid/expired TLS certificates
@@ -564,6 +601,8 @@ Kinozal:
 | Toloka | `https://toloka.to` |
 | Mazepa | `https://mazepa.to` |
 | Rutracker | `https://rutracker.org` |
+| RuTrackerRU | `http://rutracker.ru` |
+| UzTracker | `https://uztracker.me` |
 | Selezen | `https://use.selezen.club` |
 | Lostfilm | `https://www.lostfilm.tv` |
 | Animelayer | `https://animelayer.ru` |
@@ -626,7 +665,9 @@ tracker sets `useproxy`.
 
 ## Parser Endpoints
 
-All parser endpoints return:
+`/cron/*` requires an administrator session, `devkey` or `apikey`. With a
+configured `devkey`, pass it from the environment: `curl -H "X-Dev-Key: $DEVKEY" URL`.
+Examples below omit credentials. A typical `parse` response:
 
 ```json
 {
@@ -962,6 +1003,16 @@ GET /cron/rutracker/parselatest
 ```
 Login required (`Rutracker.login.u/p`). CF-gated since Jul 2026: a managed challenge covers every forum path except `/forum/index.php`, login included. No `fetchmode` hint is set — auto-detect promotes the domain on the first challenge — and the external solver (the `flaresolverr` section) is what clears it in practice. A challenged run reports `status: "cf-challenge"` with HTTP 500 rather than a silent empty result.
 
+#### RuTracker.RU
+
+`GET /cron/rutrackerru/parse?page=1` is separate from rutracker.org.
+Use `RuTrackerRU` for settings. Login is optional. Supports live search.
+
+#### UzTracker
+
+`GET /cron/uztracker/parse?page=1` requires authentication (`UzTracker.login`).
+Supports live search and the local TorrServer announce proxy.
+
 #### Korsars
 ```
 GET /cron/korsars/parse
@@ -1262,7 +1313,7 @@ Public discovery endpoint and API key probe (query `apikey`/`apiKey`,
 `X-Api-Key` header or `Authorization: Bearer`).
 
 ```bash
-curl "http://127.0.0.1:9117/api/v1.0/conf?apikey=your-key"
+curl -H "X-Api-Key: $API_KEY" http://127.0.0.1:9117/api/v1.0/conf
 # Response: {"jacred":true,"configured":true,"apikey":true,"version":"2.3.x"}
 ```
 
@@ -1273,7 +1324,14 @@ provided key is accepted (or none is required); `version` matches `/version`.
 
 ## Stats API
 
-Stats endpoints are open (no API key required) when `openstats: true`.
+With `auth.enable: true`, `/stats/*` requires a panel session. `openstats: false`
+disables `stats.json` generation and makes `/stats/torrents` and `/stats/trackers`
+return `[]`. This flag does not bypass authentication.
+
+### `GET /stats/db`
+
+PostgreSQL size, record counts and collection time. Cached for one minute.
+Use `/stats/db?refresh=1` to force a fresh measurement.
 
 ### `GET /stats/refresh`
 
@@ -1488,7 +1546,8 @@ for its legacy guards).
 
 ## Dev/Maintenance Endpoints
 
-Available from **local IP only** (127.0.0.1, ::1, fe80::/10 link-local, fc00::/7 ULA, IPv4-mapped IPv6).
+Use an administrator session, `devkey` or `apikey` regardless of IP. Local/private
+requests without credentials require `allow_unauthenticated_local: true`.
 
 ### Data Integrity
 
@@ -1732,29 +1791,35 @@ curl "http://127.0.0.1:9117/dev/removeBucket?key=матрица:the+matrix&migra
 
 ## Web UI
 
-When `web: true`, five pages are served. The UI assets (HTML, icons, manifest) are embedded into the binary at build time via `//go:embed all:wwwroot` in `server/embed.go` — no external `wwwroot/` directory is required at runtime. If a `wwwroot/` directory exists alongside the binary, individual files in it override the embedded copy (handy for live-editing during development).
+The UI assets (HTML, icons, manifest) are embedded into the binary at build time via `//go:embed all:wwwroot` in `server/embed.go` — no external `wwwroot/` directory is required at runtime. If a `wwwroot/` directory exists alongside the binary, individual files in it override the embedded copy (handy for live-editing during development).
 
 | Path | Purpose |
 |------|---------|
 | `/` | `index.html` — torrent search (Kinopoisk / IMDB / title), filters, magnet links, TorrServer launcher |
-| `/stats` | `stats.html` — per-tracker statistics dashboard (new/updated/checked counts, last run time) |
-| `/settings` | `settings.html` — editor for the full `init.yaml` config (server, logging, sync, trackers, proxies) |
-| `/trackers` | `trackers.html` — health of all 27 parsers: last run, route, authorization, run-now |
+| `/stats` | Database size, record counts and per-tracker statistics. Click a column header to sort |
+| `/docs` | Embedded documentation: list at `/api/v1.0/docs`, article at `/api/v1.0/docs/database` |
+| `/settings` | Global settings for search, scheduling, connections, storage, P2P, access and maintenance |
+| `/trackers` | All 26 parsers: last run, route details, authorization, manual runs and individual settings via the gear icon |
 | `/schedule` | `schedule.html` — editor for the `crontab` file, with a run button per rule (see [Cron Examples](#cron-examples)) |
 | `/opensearch.xml` | OpenSearch description, so the browser can search this instance from its address bar |
 | `/login` | `login.html` — the login and forced password change form (see [Panel Account](#panel-account-login)) |
 
-Every panel page and `/admin/*` requires the login (a single account, the administrator) while `auth.enable: true`, which is the default.
+With `auth.enable: true` (default), the panel, docs and `/admin/*` require an
+administrator session even on localhost. With login disabled, `/admin/*` is
+restricted to local/private addresses. The `curl` examples below assume a
+session cookie supplied with `-b "$COOKIE_FILE"`.
 
-The Settings page talks to `/admin/config` (GET to load, POST to save) and is local-only (`127.0.0.1` / RFC1918 / link-local / ULA). On save the server writes `init.yaml` atomically, re-parses it with the same loader used on startup, and calls `UpdateConfig` to apply new values to the running server, DB, and all 27 parsers — no restart needed.
+Use `/settings` for global options and `/trackers` for individual parsers.
+`GET /admin/tracker-settings?name=kinozal` reads a parser's settings;
+`POST /admin/tracker-settings` saves changes to one parser.
 
 ### `GET /admin/config`
 
-Returns the current in-memory config as JSON. **Local IPs only.**
+Returns the current in-memory config as JSON.
 
 ### `POST /admin/config`
 
-Accepts a full config JSON body, overlays it on top of the current config, writes `init.yaml` (atomic temp-file + rename), then reloads. **Local IPs only.**
+Accepts a full config JSON body, overlays it on top of the current config, writes `init.yaml` (atomic temp-file + rename), then reloads.
 
 ```bash
 # Example: dump current config
@@ -1770,7 +1835,7 @@ Responses: `{"ok": true}` on success, `{"ok": false, "error": "..."}` on failure
 ### `GET /admin/backup`, `POST /admin/backup/restore`
 
 Exports and restores the settings and state — the half of an installation that
-nothing can re-derive. Local-only, and reachable from **Settings → Бэкап
+nothing can re-derive. Reachable from **Settings → Бэкап
 настроек**.
 
 The archive is a `tar.gz` of kilobytes holding `init.yaml`, the scheduler file
@@ -1829,7 +1894,7 @@ could not be written, so a partial restore is not mistaken for a complete one.
 
 ### `GET /admin/cf-domains`
 
-Returns the auto-detected CloudFlare domain registry — domains that returned a CF challenge during a standard fetch and were promoted to flaresolverr routing automatically. **Local IPs only.**
+Returns the auto-detected CloudFlare domain registry — domains that returned a CF challenge during a standard fetch and were promoted to flaresolverr routing automatically.
 
 ```bash
 curl -s "http://127.0.0.1:9117/admin/cf-domains"
@@ -1848,7 +1913,7 @@ curl -s "http://127.0.0.1:9117/admin/cf-domains"
 
 ### `DELETE /admin/cf-domains`
 
-Clears one entry (when `?domain=` is supplied) or the whole registry (when omitted). Useful when a site stops using CloudFlare. Returns `{"ok": true, "removed": N}`. **Local IPs only.**
+Clears one entry (when `?domain=` is supplied) or the whole registry (when omitted). Useful when a site stops using CloudFlare. Returns `{"ok": true, "removed": N}`.
 
 ```bash
 # Clear a single domain
@@ -1888,13 +1953,20 @@ live in `web/` (`app.src.css`, `tailwind.config.js`).
 
 ## Config Hot-Reload
 
-The `init.yaml` file is checked for changes every 10 seconds. When the file modification time changes, the config is reloaded automatically — no restart needed. Saves from the Settings page use the same reload path.
+JacOrange watches `init.yaml` with `fsnotify`, falling back to polling every
+10 seconds. Access keys, tracker configuration, live search, P2P, updates and
+the `scheduler` switch apply at runtime.
 
-Hot-reloadable settings include: API keys, logging flags, sync settings, stats update interval, tracker hosts/cookies/credentials, rate limits.
+**Restart the process** after changing `listenip`, `listenport`, `postgres.dsn`,
+`postgres.max_conns`, `schedulerfile`, `flaresolverr` service settings, `tracks`,
+`memlimit` or `gcpercent`. Editing the schedule itself needs no restart.
 
 ## Search Result Caching
 
-Search endpoints (`/api/v1.0/torrents` and `/api/v2.0/indexers/*/results`) cache results in memory with a 5-minute TTL. Cache hits return an `X-Cache: HIT` header. The cache is keyed by the full query string.
+With `livesearch` off, `/api/v1.0/torrents`, Jackett JSON, Torznab and Prowlarr
+search responses are cached in memory for five minutes (`X-Cache: HIT`).
+Live search bypasses this cache. `cache_seconds` limits repeated tracker
+lookups, not reads from the index.
 
 ## Parser Logging
 
@@ -1910,8 +1982,13 @@ Both must be `true` for logs to be written. Log files are stored in `Data/log/{t
 
 Scheduling is driven by the `crontab` file at the repo root. Two ways to run it:
 
-**System cron** (the default). Install the file the usual way; each line is a
-plain `curl` of a local endpoint.
+**System cron.** Pass `X-Dev-Key` or `X-Api-Key` to `curl` from the job
+environment. Without a key the default configuration returns `401` even
+on localhost.
+
+**Built-in scheduler authentication.** For `127.0.0.1:<listenport>` it adds
+`devkey` or, if empty, `apikey`. Configure one of these keys. A key already
+present in the URL is preserved.
 
 **In-process scheduler** (opt-in). Set `scheduler: true` in `init.yaml` and the
 binary runs the very same file itself — no system cron, no shell. Then remove
@@ -1944,7 +2021,7 @@ while a full sweep can take hours.
 
 `GET /admin/scheduler` reports what is loaded, with per-job run and skip counts.
 
-Typical external crontab (`/etc/cron.d/jacorange` or `Data/crontab`):
+Built-in scheduler example (same format as [crontab](crontab)):
 
 ```cron
 # Lightweight daily update — latest pages only
@@ -1962,17 +2039,14 @@ Typical external crontab (`/etc/cron.d/jacorange` or `Data/crontab`):
 # Weekly full re-parse (task-based trackers)
 0  2 * * 0  root  curl -s "http://127.0.0.1:9117/cron/kinozal/updatetasksparse" >/dev/null
 30 2 * * 0  root  curl -s "http://127.0.0.1:9117/cron/kinozal/parsealltask" >/dev/null
-
-# Force DB save after heavy parse
-0  8 * * *  root  curl -s "http://127.0.0.1:9117/jsondb/save" >/dev/null
 ```
 
 ---
 
 ## Debug and Profiling
 
-Go's standard profiling handlers, plus two of our own. All of them are
-local-only, like `/dev/*` and `/admin/*`.
+Go profiling and the additional `/debug/*` handlers follow the same access
+rules as `/dev/*`: an administrator session, `devkey` or `apikey`.
 
 | Endpoint | Purpose |
 |----------|---------|
@@ -2007,6 +2081,7 @@ Torrents live in PostgreSQL; the local `Data/` directory holds runtime state:
 
 ```
 Data/
+  p2p/                       # P2P node state and keys
   cookie/
     <domain>.json            # Per-domain session: login cookie + flare cookie/UA
   temp/
@@ -2110,8 +2185,8 @@ standard tools such as `pg_dump` and `psql` to back up, check and restore data.
 
 ## Releases (CI)
 
-Releases are cut by GitHub Actions (`.github/workflows/release.yml`). The
-workflow has a single trigger — pushing a version tag:
+GitHub Actions ([release.yml](.github/workflows/release.yml)) starts a release
+automatically when a tag matching `X.Y.Z` or `vX.Y.Z` is pushed:
 
 ```bash
 git tag -a v1.2.3 -m "release 1.2.3"
@@ -2121,7 +2196,7 @@ git push origin v1.2.3
 Nothing runs on ordinary branch pushes or pull requests. The job verifies
 `go.mod`/`go.sum` are tidy, runs `go vet` and `go test`, cross-compiles every
 target via `build_all.sh`, then publishes a release containing each binary,
-`SHA256SUMS` and `init.yaml.example`.
+`checksums.txt` and `init.yaml.example`.
 
 A run can also be started by hand from the Actions tab, or with:
 
